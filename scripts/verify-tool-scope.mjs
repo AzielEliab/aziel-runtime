@@ -16,7 +16,6 @@ import { PAID_SATELLITE_HELD } from "../src/qnm-honesty.js";
 import {
   ACK_CLOCK_SPEC,
   CONFIRM_REQUIRED,
-  COST_FIXTURE_NAME,
   COST_HELD,
   COST_INCURRING_TOOLS,
   PAID_PROVIDER_ENABLED,
@@ -30,10 +29,12 @@ import {
   assessDeclared,
   boundary,
   declareToolScope,
-  runCostFixture,
+  setTestCostTool,
 } from "../src/tool-scope.js";
 import { sha256Hex } from "../src/session-core.js";
 import { boundRequestedTool, sealRefusal } from "../src/receipt-guard.js";
+import { isSessionMutatePath, setScopeMutant } from "../src/production.js";
+import { resolveCallerWorkspace } from "../src/workspace.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const READ = "read-scope-token";
@@ -294,17 +295,170 @@ assert.equal(readOpen.data.code, TOOL_OUT_OF_SCOPE);
 const writeOpen = await http(gated, "POST", "/v1/session/open", {}, { authorization: `Bearer ${WRITE}` });
 assert.equal(writeOpen.status, 200, JSON.stringify(writeOpen.data).slice(0, 240));
 
-const unpaid = runCostFixture({});
-assert.equal(unpaid.code, CONFIRM_REQUIRED);
-assert.equal(unpaid.provider_called, false);
-assert.equal(unpaid.paid_provider_enabled, false);
-assert.equal(unpaid.executed, false);
-const paid = runCostFixture({ confirm: true, dry_run: true });
-assert.equal(paid.code, COST_HELD);
-assert.equal(paid.provider_called, false);
-assert.equal(paid.paid_provider_enabled, false);
-assert.equal(PUBLIC_MCP_TOOLS.includes(COST_FIXTURE_NAME), false);
-assert.equal(COST_INCURRING_TOOLS.includes(COST_FIXTURE_NAME), false);
+setTestCostTool("fraggate_call");
+const unpaid = await http(anonEnv, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health" });
+assert.equal(unpaid.data.code, CONFIRM_REQUIRED);
+assert.equal(unpaid.data.paid_provider_enabled, false);
+assert.equal(unpaid.data.executed, false);
+const paid = await http(anonEnv, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true });
+assert.equal(paid.data.code, COST_HELD);
+assert.equal(paid.data.paid_provider_enabled, false);
+assert.equal(paid.data.executed, false);
+assert.notEqual(paid.data.code, "FG-OK");
+setTestCostTool(null);
+assert.equal(COST_INCURRING_TOOLS.length, 0);
+
+const loose = await http(anonEnv, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health" });
+assert.notEqual(loose.data.code, CONFIRM_REQUIRED);
+const notBool = sc(await mcp(anonEnv, "tools/call", { name: "chainlock_seal", arguments: { confirm: "true" } }));
+assert.equal(notBool.code, CONFIRM_REQUIRED);
+const numConfirm = sc(await mcp(anonEnv, "tools/call", { name: "chainlock_seal", arguments: { confirm: 1 } }));
+assert.equal(numConfirm.code, CONFIRM_REQUIRED);
+const yesConfirm = sc(await mcp(anonEnv, "tools/call", { name: "chainlock_seal", arguments: { confirm: "yes" } }));
+assert.equal(yesConfirm.code, CONFIRM_REQUIRED);
+
+const opHeaders = { authorization: `Bearer ${OPERATOR}` };
+const readHeaders = { authorization: `Bearer ${READ}` };
+const writeHeaders = { authorization: `Bearer ${WRITE}` };
+const owned = await http(gated, "POST", "/v1/session/open", {}, opHeaders);
+assert.equal(owned.status, 200, JSON.stringify(owned.data).slice(0, 180));
+const ownedId = owned.data.session.id;
+const sessionRoutes = ["policy", "exec", "close", "pause", "resume", "stale", "revoke", "stop", "change", "audit", "party", "counterparty", "probe", "aer"];
+for (const action of sessionRoutes) {
+  assert.equal(isSessionMutatePath(`/v1/session/${ownedId}/${action}`, "POST"), true, action);
+}
+for (const [label, headers] of [["read", readHeaders], ["write", writeHeaders]]) {
+  for (const action of sessionRoutes) {
+    const beforeReceipts = (await http(gated, "GET", `/v1/session/${ownedId}/receipts`, undefined, opHeaders)).data.receipts.length;
+    const beforeRefusals = (await storeFor(gated).loadRecords("refusals")).length;
+    const res = await http(gated, "POST", `/v1/session/${ownedId}/${action}`, {
+      confirm: true,
+      party_id: "scope-probe",
+      slug: "foldlock",
+      op: "health",
+      payload: {},
+      statement: "scope probe",
+    }, { ...headers, "x-azrt-issuer-key": "not-the-issuer" });
+    const code = res.data && res.data.code;
+    const writePolicy = label === "write" && action === "policy";
+    if (writePolicy) {
+      assert.notEqual(res.status, 401, "write token reaches policy through the scope check");
+      assert.notEqual(code, "token_mismatch");
+      continue;
+    }
+    assert.ok(res.status === 401 || code === TOOL_OUT_OF_SCOPE, `${label} ${action} -> ${res.status} ${code}`);
+    const afterReceipts = (await http(gated, "GET", `/v1/session/${ownedId}/receipts`, undefined, opHeaders)).data.receipts.length;
+    assert.equal(afterReceipts, beforeReceipts, `${label} ${action} sealed a session receipt`);
+    if (res.status === 401) {
+      assert.equal((await storeFor(gated).loadRecords("refusals")).length, beforeRefusals, `${label} ${action} sealed a refusal`);
+    }
+  }
+}
+gated.LATTICE_REMOTE = "1";
+for (const headers of [readHeaders, writeHeaders]) {
+  const push = await http(gated, "POST", "/v1/tether/push", {}, headers);
+  assert.equal(push.status, 401);
+  assert.equal(push.data.code, "token_mismatch");
+  const wrap = await http(gated, "POST", "/v1/lattice/wrap", { entry_hash: "ab".repeat(32) }, headers);
+  assert.equal(wrap.status, 401);
+  assert.equal(wrap.data.code, "token_mismatch");
+  const wsReq = new Request("https://aziel-runtime.example/v1/session/open", { method: "POST", headers });
+  const ws = await resolveCallerWorkspace({ request: wsReq, env: gated, sessionId: ownedId });
+  assert.equal(ws.ok, false);
+  assert.equal(ws.status, 401);
+  assert.equal(ws.body && ws.body.code, "token_mismatch");
+}
+
+const writeCall = await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true }, writeHeaders);
+assert.notEqual(writeCall.data.code, "token_mismatch");
+assert.notEqual(writeCall.status, 401);
+const writeBg = await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true, background: true }, writeHeaders);
+assert.equal(writeBg.data.code, "FG-BACKGROUND");
+assert.notEqual(writeBg.status, 401);
+const writeMcp = sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: { slug: "foldlock", op: "health", confirm: true } }, writeHeaders));
+assert.notEqual(writeMcp.code, "token_mismatch");
+const writeMem = await http(gated, "POST", "/v1/memory/observe", { subject: "scope", fact: "a write token can observe", confirm: true }, writeHeaders);
+assert.notEqual(writeMem.status, 401);
+assert.notEqual(writeMem.data.code, "token_mismatch");
+for (const headers of [readHeaders]) {
+  assert.equal((await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true }, headers)).data.code, TOOL_OUT_OF_SCOPE);
+  assert.equal((await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true, background: true }, headers)).data.code, TOOL_OUT_OF_SCOPE);
+  assert.equal(sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: { slug: "foldlock", op: "health", confirm: true } }, headers)).code, TOOL_OUT_OF_SCOPE);
+  assert.equal((await http(gated, "POST", "/v1/memory/observe", { subject: "scope", fact: "read cannot observe", confirm: true }, headers)).data.code, TOOL_OUT_OF_SCOPE);
+}
+
+const readJoin = await http(gated, "POST", "/v1/mesh/join", { product: "foldlock", node_id: "read-scope-join" }, readHeaders);
+assert.equal(readJoin.data.code, TOOL_OUT_OF_SCOPE);
+const writeJoinLoose = await http(gated, "POST", "/v1/mesh/join", { product: "foldlock", node_id: "write-string-join", confirm: "true" }, writeHeaders);
+assert.equal(writeJoinLoose.data.code, CONFIRM_REQUIRED);
+const writeJoin = await http(gated, "POST", "/v1/mesh/join", { product: "foldlock", node_id: "write-scope-join1", confirm: true }, writeHeaders);
+assert.notEqual(writeJoin.data.code, TOOL_OUT_OF_SCOPE);
+assert.notEqual(writeJoin.data.code, CONFIRM_REQUIRED);
+assert.notEqual(writeJoin.data.code, "token_mismatch");
+const writeLeave = await http(gated, "POST", "/v1/mesh/leave", { node_id: "write-scope-join1", confirm: true }, writeHeaders);
+assert.equal(writeLeave.data.code, TOOL_OUT_OF_SCOPE);
+
+const mutants = [
+  ["session-auth", async () => {
+    const res = await http(gated, "POST", `/v1/session/${ownedId}/party`, { party_id: "mutant" }, readHeaders);
+    assert.equal(res.status, 401);
+  }],
+  ["session:runtime_session_open", async () => {
+    const res = await http(gated, "POST", "/v1/session/open", {}, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["session:runtime_session_policy", async () => {
+    const res = await http(gated, "POST", `/v1/session/${ownedId}/policy`, { allow_slugs: ["foldlock"] }, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["session:runtime_session_exec", async () => {
+    const res = await http(gated, "POST", `/v1/session/${ownedId}/exec`, { slug: "foldlock", op: "health", payload: {}, confirm: true }, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["session:runtime_session_close", async () => {
+    const res = await http(gated, "POST", `/v1/session/${ownedId}/close`, { confirm: true }, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["fraggate-background", async () => {
+    const res = await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", background: true }, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["mcp-call", async () => {
+    const res = sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: { slug: "foldlock", op: "health", confirm: true } }, readHeaders));
+    assert.equal(res.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["mesh:mesh_join", async () => {
+    const res = await http(gated, "POST", "/v1/mesh/join", { product: "foldlock", node_id: "mutant-join" }, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["mesh:mesh_leave", async () => {
+    const res = await http(gated, "POST", "/v1/mesh/leave", { node_id: "mutant-leave", confirm: true }, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["memory-observe", async () => {
+    const res = await http(gated, "POST", "/v1/memory/observe", { subject: "m", fact: "m", confirm: true }, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["workspace-scope", async () => {
+    const res = await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true }, writeHeaders);
+    assert.notEqual(res.data.code, "token_mismatch");
+  }],
+];
+let killed = 0;
+for (const [id, check] of mutants) {
+  setScopeMutant(id);
+  let failed = false;
+  try {
+    await check();
+  } catch {
+    failed = true;
+  } finally {
+    setScopeMutant(null);
+  }
+  if (!failed) throw new Error(`mutant survived: ${id}`);
+  killed += 1;
+}
+console.log(`mutants killed ${killed} / total ${mutants.length}`);
 
 const longName = "tool-" + "n".repeat(200);
 const capped = await boundRequestedTool(longName);

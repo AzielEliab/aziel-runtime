@@ -95,8 +95,15 @@ export function riskTierFor(name) {
   return RISK_READ;
 }
 
+/** Test hook. Not a catalog tool and not a paid provider. Unset in production. */
+let testCostTool = null;
+export function setTestCostTool(name) {
+  testCostTool = name ? resolvePublicToolName(name) : null;
+}
+
 export function costIncurringFor(name) {
   const n = resolvePublicToolName(name);
+  if (testCostTool && n === testCostTool) return true;
   return COST_INCURRING_TOOLS.includes(n);
 }
 
@@ -273,38 +280,10 @@ export function assessCall({ name, args, request, env }) {
     cost_incurring: costIncurringFor(requested),
     effective_risk: effectiveRisk(requested, args),
     in_scope: toolInScope(requested, who.scope),
-    confirm: isTruthyFlag(args && args.confirm),
-    dry_run: isTruthyFlag(args && args.dry_run),
+    // Scope confirm is boolean true only. "true", "yes", 1, and "1" do not confirm.
+    confirm: !!(args && args.confirm === true),
+    dry_run: !!(args && args.dry_run === true),
   });
-}
-
-/** Test-only cost declaration. Not a listed tool. Does not enable a paid provider. */
-export const COST_FIXTURE_NAME = "cost-fixture";
-
-export function assessCostFixture({ confirm = false, dry_run = false } = {}) {
-  return assessDeclared({
-    requested_tool: COST_FIXTURE_NAME,
-    risk_tier: RISK_LOW,
-    cost_incurring: true,
-    effective_risk: RISK_LOW,
-    in_scope: true,
-    confirm: confirm === true,
-    dry_run: dry_run === true,
-  });
-}
-
-export function runCostFixture(opts = {}) {
-  const decision = assessCostFixture(opts);
-  if (decision.ok !== false) {
-    return { ok: false, code: COST_HELD, executed: false, provider_called: false, paid_provider_enabled: false };
-  }
-  return {
-    ...scopeRefuseEnvelope(decision),
-    executed: false,
-    provider_called: false,
-    paid_provider_enabled: false,
-    paid_satellite: "HELD",
-  };
 }
 
 export function scopeRefuseEnvelope(decision) {

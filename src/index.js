@@ -3905,6 +3905,17 @@ async function meshAdaptMcp(env, name, args, origin, request) {
   return out;
 }
 
+async function workspaceBlock(request, env, args) {
+  const { claimedSessionId, resolveCallerWorkspace, workspaceRefuseEnvelope } = await import("./workspace.js");
+  const resolved = await resolveCallerWorkspace({
+    request,
+    env,
+    sessionId: claimedSessionId(args && typeof args === "object" ? args : {}),
+  });
+  if (resolved.ok) return null;
+  return workspaceRefuseEnvelope(resolved);
+}
+
 async function callTool(env, name, args, origin, request, ctx) {
   name = resolvePublicToolName(name);
   if ((name === "runtime_run" || name === "runtime_session_exec") && meshQuestionOf(args) && !explicitRouteTarget(args)) {
@@ -3947,6 +3958,8 @@ async function callTool(env, name, args, origin, request, ctx) {
     }
   }
   if (name === "fraggate_call" && (isTruthyFlag(args && args.background) || (args && args.job_id))) {
+    const ws = await workspaceBlock(request, env, args);
+    if (ws) return { status: ws.status || 401, text: JSON.stringify(ws), envelope: ws };
     const outcome = await beginBackground({
       env,
       ctx,
@@ -4247,17 +4260,25 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
     }
     // Scope and confirm run before background, job_id, and dry_run. A read token
     // cannot start a job that MCP would refuse TOOL-OUT-OF-SCOPE.
+    const backgroundAsk = isTruthyFlag(args.background) || args.job_id;
+    const skipHttpScope = backgroundAsk && (await import("./production.js")).scopeMutantSkips("fraggate-background");
     const scopeGuard = await import("./receipt-guard.js");
-    const blocked = await scopeGuard.refuseIfOutOfScope({
-      store: env && env.CHAINLOCK ? storeFor(env) : null,
-      request,
-      name: "fraggate_call",
-      args,
-      schemaHash: await toolsSchemaHash(),
-      env,
-    });
+    const blocked = skipHttpScope
+      ? null
+      : await scopeGuard.refuseIfOutOfScope({
+          store: env && env.CHAINLOCK ? storeFor(env) : null,
+          request,
+          name: "fraggate_call",
+          args,
+          schemaHash: await toolsSchemaHash(),
+          env,
+        });
     if (blocked) {
       return json({ ...blocked.body, infra: refuseInfra(), ...confirmConsentHonesty() }, blocked.status, extra);
+    }
+    if ((isTruthyFlag(args.background) || args.job_id) && !(await import("./production.js")).scopeMutantSkips("fraggate-background")) {
+      const ws = await workspaceBlock(request, env, args);
+      if (ws) return json({ ...ws, infra: refuseInfra(), ...confirmConsentHonesty() }, ws.status || 401, extra);
     }
     if (isTruthyFlag(args.dry_run) && (isTruthyFlag(args.background) || args.job_id)) {
       const preview = previewCatalogAdmission(args, registry, BY_SLUG);
@@ -4949,6 +4970,43 @@ async function handleRequest(request, env, ctx) {
         }
       }
       let meshRole = "";
+      if (
+        request.method === "POST" &&
+        (url.pathname === "/v1/mesh/join" || url.pathname === "/v1/mesh/leave")
+      ) {
+        const meshTool = url.pathname.endsWith("/join") ? "mesh_join" : "mesh_leave";
+        const { extractRuntimeToken, scopeMutantSkips } = await import("./production.js");
+        const presented = extractRuntimeToken(request);
+        const authHeader = request.headers.get("authorization") || request.headers.get("x-aziel-runtime-token") || "";
+        if ((presented || String(authHeader).trim()) && !scopeMutantSkips("mesh:" + meshTool)) {
+          const scopeGuard = await import("./receipt-guard.js");
+          const blocked = await scopeGuard.refuseIfOutOfScope({
+            store: env && env.CHAINLOCK ? storeFor(env) : null,
+            request,
+            name: meshTool,
+            args: payload,
+            schemaHash: await toolsSchemaHash(),
+            env,
+          });
+          if (blocked) {
+            return asHead(
+              request,
+              json({ ...blocked.body, ...confirmConsentHonesty() }, blocked.status, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+          const { effectiveScope, SCOPE_OPERATOR, scopeRefuseEnvelope, CONFIRM_REQUIRED } = await import("./tool-scope.js");
+          const who = effectiveScope(request, env);
+          if (who.scope !== SCOPE_OPERATOR && payload.confirm !== true) {
+            const body = scopeRefuseEnvelope({
+              code: CONFIRM_REQUIRED,
+              requested_tool: meshTool,
+              risk_tier: meshTool === "mesh_leave" ? "high_risk" : "low_risk_write",
+              cost_incurring: false,
+            });
+            return asHead(request, json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)));
+          }
+        }
+      }
       if (request.method === "POST") {
         const entered = await enterMeshPost({
           pathname: url.pathname,
@@ -5022,6 +5080,23 @@ async function handleRequest(request, env, ctx) {
         "/v1/memory/rebuild-index": "rebuild-index",
       };
       if (memPost[memPath] && request.method === "POST") {
+        if (memPath === "/v1/memory/observe" && !(await import("./production.js")).scopeMutantSkips("memory-observe")) {
+          const scopeGuard = await import("./receipt-guard.js");
+          const blocked = await scopeGuard.refuseIfOutOfScope({
+            store: env && env.CHAINLOCK ? storeFor(env) : null,
+            request,
+            name: "memory_observe",
+            args: payload,
+            schemaHash: await toolsSchemaHash(),
+            env,
+          });
+          if (blocked) {
+            return asHead(
+              request,
+              json({ ...blocked.body, ...confirmConsentHonesty() }, blocked.status, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+        }
         if (isTruthyFlag(payload && payload.dry_run)) {
           const preview = memoryDryRunPreview(memPost[memPath], payload);
           return asHead(

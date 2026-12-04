@@ -494,7 +494,8 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
     };
   } else {
     const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
-    scopeDecision = assessCall({ name, args: src, request, env: runtimeEnv });
+    const { scopeMutantSkips } = await import("./production.js");
+    scopeDecision = scopeMutantSkips("mcp-call") ? { ok: true } : assessCall({ name, args: src, request, env: runtimeEnv });
     if (scopeDecision.ok === false) {
       const body = scopeRefuseEnvelope(scopeDecision);
       out = { status: 400, text: JSON.stringify(body, null, 2), envelope: body };

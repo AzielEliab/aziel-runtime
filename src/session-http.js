@@ -22,11 +22,14 @@ import {
   withConfirmProperties,
 } from "./mcp-schema.js";
 import {
+  configuredScopeToken,
   copyTokenHeaders,
+  extractRuntimeToken,
   isSessionMutatePath,
   rateLimitDecision,
   rateLimitFailBody,
   rateLimitFailHeaders,
+  scopeMutantSkips,
   sessionMutateAuth,
 } from "./production.js";
 import { attachWorkspace, sessionWorkspaceView } from "./workspace.js";
@@ -96,7 +99,20 @@ function bodyHasOperatorToken(body) {
   return Boolean(body.runtime_token || body.RUNTIME_TOKEN || body.operator_token || body.aziel_runtime_token);
 }
 
+function scopedSessionTool(pathname) {
+  const path = String(pathname || "");
+  if (path === "/v1/session/open") return "runtime_session_open";
+  const hit = path.match(/^\/v1\/session\/sess_[a-f0-9]{32}\/(policy|exec|close)$/i);
+  if (!hit) return null;
+  return {
+    policy: "runtime_session_policy",
+    exec: "runtime_session_exec",
+    close: "runtime_session_close",
+  }[hit[1].toLowerCase()];
+}
+
 async function scopeBlock(request, env, name, args, json) {
+  if (scopeMutantSkips("session:" + name)) return null;
   const { refuseIfOutOfScope } = await import("./receipt-guard.js");
   const { storeFor } = await import("./chainlock/store.js");
   const blocked = await refuseIfOutOfScope({
@@ -115,7 +131,16 @@ function gateSessionMutate(request, env, json) {
   const url = new URL(request.url);
   if (!isSessionMutatePath(url.pathname, request.method)) return null;
   const auth = sessionMutateAuth(request, env);
-  if (!auth.ok) {
+  const presented = extractRuntimeToken(request);
+  const scopedDoor = scopedSessionTool(url.pathname);
+  const scopeInstead =
+    !auth.ok &&
+    auth.body &&
+    auth.body.code === "token_mismatch" &&
+    scopedDoor &&
+    configuredScopeToken(presented, env) &&
+    !scopeMutantSkips("session-auth");
+  if (!auth.ok && !scopeInstead) {
     if (auth.body && auth.body.code === "token_required") {
       const decision = rateLimitDecision(env, request, "anon_mutate");
       if (!decision.ok) {
