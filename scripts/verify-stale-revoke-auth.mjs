@@ -105,7 +105,7 @@ for (const action of ["revoke", "stale"]) {
   }
   assert.deepEqual(await receipts(id), frozen, `${action}: no row appended while paused`);
   // Still paused: exec refuses SESSION-PAUSED (the refused stamp did not unpause or alter the session).
-  const exPaused = await req("POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, { token: TOKEN });
+  const exPaused = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, { token: TOKEN });
   assert.equal(exPaused.status, 409); assert.equal((await exPaused.json()).code, "SESSION-PAUSED");
   assert.deepEqual(await receipts(id), frozen);
   assert.equal((await spec(id)).revoked, false);
@@ -115,7 +115,7 @@ for (const action of ["revoke", "stale"]) {
   r = await req("POST", `/v1/session/${id}/${action}`, BODY[action], auth);
   assert.equal(r.status, 200, `${action} after resume`); assert.equal((await r.json()).receipt.event, action);
   if (action === "revoke") {
-    const ex = await req("POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, { token: TOKEN });
+    const ex = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, { token: TOKEN });
     assert.equal(ex.status, 409); assert.equal((await ex.json()).code, "SPEC-REVOKED");
   }
   assert.equal((await verifyChainStrict(await receipts(id))).ok, true); n++;

@@ -284,17 +284,32 @@ export async function boundedSlugOp(slug, op) {
  * capped per door there. Otherwise (MCP / POST /v1/fraggate/call): slug/op are bounded to the registry,
  * the dedupe key leaves the args digest out, and MCP_SEAL_CAP_PER_MIN applies per isolate.
  */
+/** Cap a caller-supplied tool name before it is sealed. The hash is of the full value. */
+export async function boundRequestedTool(value) {
+  if (typeof value !== "string" || value.length === 0) return null;
+  return {
+    requested_tool: value.slice(0, 128),
+    requested_tool_sha256: await sha256Hex(value),
+  };
+}
+
 export async function sealRefusal(store, { code, tool, slug, op, args, goal, prior, context, schemaHash, minuteBucket = Math.floor(Date.now() / 60000), extra = null, trustedNames = false, env = null }) {
   const digest = await argsDigest(args);
   const b = trustedNames ? { slug: slug || null, op: op || null } : await boundedSlugOp(slug, op);
+  let extras = extra && typeof extra === "object" ? { ...extra } : null;
+  let boundTool = null;
+  if (extras && typeof extras.requested_tool === "string") {
+    boundTool = await boundRequestedTool(extras.requested_tool);
+    if (boundTool) extras = { ...extras, ...boundTool };
+  }
   // Addendum (RIB-018 gaps, src/refusal-doors.js): additive kind/surface/door/reason/status/route.
-  const refusal = { spec: REFUSAL_SPEC, code, tool: tool || null, slug: b.slug, op: b.op, args_digest: digest, ...(b.slug_sha256 ? { slug_sha256: b.slug_sha256 } : {}), ...(b.op_sha256 ? { op_sha256: b.op_sha256 } : {}), ...(extra && typeof extra === "object" ? extra : {}) };
+  const refusal = { spec: REFUSAL_SPEC, code, tool: tool || null, slug: b.slug, op: b.op, args_digest: digest, ...(b.slug_sha256 ? { slug_sha256: b.slug_sha256 } : {}), ...(b.op_sha256 ? { op_sha256: b.op_sha256 } : {}), ...(extras || {}) };
   // Bounded key: REST/peer doors keep their finite key; the MCP door keys on code + tool + registry slug/op
   // (or "other") + goal + the prior refusal it follows + minute. The args digest is left out. The goal stays
   // (RIB-018 goal links need one row per goal), so MCP_SEAL_CAP_PER_MIN is the hard per-isolate bound.
   const keyParts = trustedNames
     ? { code, tool, slug, op, digest, goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket }
-    : { code, tool, slug: b.slug || "other", op: b.op || "other", goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket, v: 2 };
+    : { code, tool, slug: b.slug || "other", op: b.op || "other", goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket, v: boundTool ? 3 : 2, ...(boundTool ? { requested_tool_sha256: boundTool.requested_tool_sha256 } : {}) };
   const input = {
     c: REFUSAL_CHAIN,
     k: "refusal",
@@ -355,6 +370,8 @@ export async function sealRefusal(store, { code, tool, slug, op, args, goal, pri
       chain: REFUSAL_CHAIN,
       seq: out.seq + 1,
       h: out.stamp.stamp_sha256,
+      ...(extras && extras.risk_tier ? { risk_tier: extras.risk_tier, cost_incurring: extras.cost_incurring === true } : {}),
+      ...(boundTool ? boundTool : {}),
       lattice: out.lattice ? { primary: out.lattice.primary, secondary: out.lattice.secondary } : null,
       replayed: Boolean(out.replayed),
       goal_key: goal ? goal.key : null,
@@ -686,6 +703,7 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   const meta = { goal_key: goal ? goal.key : null, context, schema_hash: schemaHash || null };
   const obs = await import("./run-observability.js");
   let out;
+  let scopeDecision = null;
   let inputCheck = null;
   if (!drift) {
     try {
@@ -729,8 +747,6 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   } else if (argElevation && !argAllowed) {
     const body = elevationStop(false);
     out = { status: 422, text: JSON.stringify(body), envelope: body };
-  } else if (inputCheck && inputCheck.ok === false) {
-    out = { status: inputCheck.status || 400, text: JSON.stringify(inputCheck), envelope: inputCheck };
   } else if (policyScreen && policyScreen.ok === false) {
     out = {
       status: policyScreen.status || 403,
@@ -738,61 +754,74 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       envelope: policyScreen.envelope,
     };
   } else {
-    const invoke = () => runWithCallMeta(meta, () => call());
-    const { runScreened } = await import("./x-reply-policy.js");
-    out = policyScreen.engaged ? await runScreened(invoke) : await invoke();
-    if (policyScreen.engaged && policyScreen.attribution) attachToResult(out, "attribution", policyScreen.attribution);
-    if (policyScreen.engaged && policyScreen.hook_tip) attachToResult(out, "hook_tip", policyScreen.hook_tip);
-    const produced = envelopeOf(out);
-    const producedElevation = selfSuppliedElevation(produced);
-    const producedAllowed = producedElevation ? await elevationAllowed(producedElevation, request, runtimeEnv) : false;
-    if (producedElevation && producedElevation.unreadable) {
-      const body = unreadAbort(obs, "output", true);
-      out = { status: 422, text: JSON.stringify(body), envelope: body };
-    } else if (producedElevation && !producedAllowed) {
-      const body = elevationStop(true);
-      out = { status: 422, text: JSON.stringify(body), envelope: body };
-    } else if (produced && obs.hostileInput(produced)) {
-      const body = {
-        ok: false,
-        code: obs.SCHEMA_OUTPUT_ABORT,
-        disposition: "abort",
-        spec: obs.SCHEMA_DISPOSITION_SPEC,
-        executed: true,
-        accepted: false,
-        returned: false,
-        message: "The tool result could not be read.",
-        result: null,
-      };
-      out = { status: 422, text: JSON.stringify(body), envelope: body };
-    } else if (produced && typeof produced === "object" && !Array.isArray(produced)) {
-      let producedClean;
-      try {
-        producedClean = obs.stripResultTaint(produced);
-      } catch {
-        producedClean = { redacted: true, code: "LOG-LEAK-CLOSED", spec: obs.OBS_SPEC };
-      }
-      let outputCheck = null;
-      try {
-        outputCheck = await obs.validateToolInvocation({ name, args: src, phase: "output", output: producedClean });
-      } catch {
-        outputCheck = {
+    const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
+    const { scopeMutantSkips } = await import("./production.js");
+    scopeDecision = scopeMutantSkips("mcp-call") || scopeMutantSkips("session:" + name)
+      ? { ok: true }
+      : assessCall({ name, args: src, request, env: runtimeEnv });
+    if (scopeDecision.ok === false) {
+      const body = scopeRefuseEnvelope(scopeDecision);
+      out = { status: 400, text: JSON.stringify(body, null, 2), envelope: body };
+    } else if (inputCheck && inputCheck.ok === false) {
+      out = { status: inputCheck.status || 400, text: JSON.stringify(inputCheck), envelope: inputCheck };
+    } else {
+      const invoke = () => runWithCallMeta(meta, () => call());
+      const { runScreened } = await import("./x-reply-policy.js");
+      out = policyScreen.engaged ? await runScreened(invoke) : await invoke();
+      if (policyScreen.engaged && policyScreen.attribution) attachToResult(out, "attribution", policyScreen.attribution);
+      if (policyScreen.engaged && policyScreen.hook_tip) attachToResult(out, "hook_tip", policyScreen.hook_tip);
+      const produced = envelopeOf(out);
+      const producedElevation = selfSuppliedElevation(produced);
+      const producedAllowed = producedElevation ? await elevationAllowed(producedElevation, request, runtimeEnv) : false;
+      if (producedElevation && producedElevation.unreadable) {
+        const body = unreadAbort(obs, "output", true);
+        out = { status: 422, text: JSON.stringify(body), envelope: body };
+      } else if (producedElevation && !producedAllowed) {
+        const body = elevationStop(true);
+        out = { status: 422, text: JSON.stringify(body), envelope: body };
+      } else if (produced && obs.hostileInput(produced)) {
+        const body = {
           ok: false,
           code: obs.SCHEMA_OUTPUT_ABORT,
           disposition: "abort",
           spec: obs.SCHEMA_DISPOSITION_SPEC,
-          status: 422,
+          executed: true,
+          accepted: false,
+          returned: false,
           message: "The tool result could not be read.",
           result: null,
         };
-      }
-      if (outputCheck && outputCheck.ok === false) {
-        const body = { ...obs.stripResultTaint(outputCheck), result: null };
-        delete body.result_taint;
-        out = { status: outputCheck.status || 422, text: JSON.stringify(body), envelope: body };
+        out = { status: 422, text: JSON.stringify(body), envelope: body };
+      } else if (produced && typeof produced === "object" && !Array.isArray(produced)) {
+        let producedClean;
+        try {
+          producedClean = obs.stripResultTaint(produced);
+        } catch {
+          producedClean = { redacted: true, code: "LOG-LEAK-CLOSED", spec: obs.OBS_SPEC };
+        }
+        let outputCheck = null;
+        try {
+          outputCheck = await obs.validateToolInvocation({ name, args: src, phase: "output", output: producedClean });
+        } catch {
+          outputCheck = {
+            ok: false,
+            code: obs.SCHEMA_OUTPUT_ABORT,
+            disposition: "abort",
+            spec: obs.SCHEMA_DISPOSITION_SPEC,
+            status: 422,
+            message: "The tool result could not be read.",
+            result: null,
+          };
+        }
+        if (outputCheck && outputCheck.ok === false) {
+          const body = { ...obs.stripResultTaint(outputCheck), result: null };
+          delete body.result_taint;
+          out = { status: outputCheck.status || 422, text: JSON.stringify(body), envelope: body };
+        }
       }
     }
   }
+  const scopeStamp = (await import("./tool-scope.js")).scopeReceiptFields(name);
   await installPlainEnvelope(out, obs, name);
   const env = envelopeOf(out);
   let code = refusalCodeOf(env, out);
@@ -805,7 +834,11 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   if (code) {
     const alreadySealed = env && env.refusal_receipt && env.refusal_receipt.sealed === true ? env.refusal_receipt : null;
     const policyAttr = env && env.attribution ? { attribution: env.attribution } : null;
-    const receipt = alreadySealed || await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
+    const scopeExtra = scopeStamp.risk_tier ? { risk_tier: scopeStamp.risk_tier, cost_incurring: scopeStamp.cost_incurring } : {};
+    const requestedTool = scopeDecision && typeof scopeDecision.requested_tool === "string" && scopeDecision.requested_tool
+      ? scopeDecision.requested_tool
+      : (env && typeof env.requested_tool === "string" ? env.requested_tool : null);
+    const receipt = alreadySealed || await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...scopeExtra, ...(requestedTool ? { requested_tool: requestedTool } : {}), ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
     const policyReceipt = env && env.refusal_receipt && env.refusal_receipt.hash ? env.refusal_receipt : null;
     if (policyReceipt && (!receipt || receipt.sealed !== true)) {
       attachToResult(out, "refusal_receipt", { ...receipt, policy_receipt: policyReceipt, h: policyReceipt.hash, hash: policyReceipt.hash });
@@ -845,5 +878,49 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
     });
     if (toolErr) attachToResult(out, "tool_error", toolErr);
   }
+  // After the result taint is minted. The stamp is receipt metadata and is
+  // not part of the tool-result hash.
+  if (scopeStamp.risk_tier && out && typeof out === "object") {
+    out.risk_tier = scopeStamp.risk_tier;
+    out.cost_incurring = scopeStamp.cost_incurring;
+    attachToResult(out, "risk_tier", scopeStamp.risk_tier);
+    attachToResult(out, "cost_incurring", scopeStamp.cost_incurring);
+  }
   return out;
+}
+
+/**
+ * Same scope and confirm gate as MCP tools/call. Returns a sealed refusal body
+ * when the call is outside scope, high_risk without confirm, or cost-incurring.
+ * Returns null when the call may proceed.
+ */
+export async function refuseIfOutOfScope({ store, request, name, args, schemaHash, env }) {
+  const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
+  const decision = assessCall({ name, args, request, env });
+  if (decision.ok !== false) return null;
+  const body = scopeRefuseEnvelope(decision);
+  const receipt = await sealRefusal(store, {
+    code: decision.code,
+    tool: name,
+    args,
+    schemaHash,
+    env,
+    extra: {
+      risk_tier: decision.risk_tier,
+      cost_incurring: decision.cost_incurring === true,
+      requested_tool: typeof decision.requested_tool === "string" ? decision.requested_tool : "",
+      spec: "AZRT-TOOL-SCOPE-1.0",
+    },
+  });
+  return {
+    status: 400,
+    body: {
+      ...body,
+      ...(receipt && receipt.requested_tool_sha256 ? { requested_tool_sha256: receipt.requested_tool_sha256 } : {}),
+      refusal_receipt: receipt,
+      mutated: false,
+      written: false,
+      executed: false,
+    },
+  };
 }

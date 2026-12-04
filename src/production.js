@@ -227,6 +227,32 @@ export function timingSafeEqualString(a, b) {
   return diff === 0 && left.length > 0 && right.length > 0;
 }
 
+function trimmedSecret(raw) {
+  return raw == null ? "" : String(raw).trim();
+}
+
+/**
+ * Test-only. A set id skips that one scope door so a probe can prove the
+ * door's check is what makes the refusal. Unset in production.
+ */
+let scopeMutant = null;
+export function setScopeMutant(id) {
+  scopeMutant = id || null;
+}
+export function scopeMutantSkips(id) {
+  return scopeMutant != null && (scopeMutant === id || scopeMutant === "*");
+}
+
+/** Configured read or write scope secret. Not the operator token. */
+export function configuredScopeToken(presented, env) {
+  if (!presented) return false;
+  const read = trimmedSecret(env && env.RUNTIME_READ_TOKEN);
+  const write = trimmedSecret(env && env.RUNTIME_WRITE_TOKEN);
+  if (read && timingSafeEqualString(presented, read)) return "read";
+  if (write && timingSafeEqualString(presented, write)) return "write";
+  return false;
+}
+
 export function sessionMutateAuth(request, env) {
   if (tokenPresentedInQuery(request)) {
     return {
@@ -270,6 +296,10 @@ export function sessionMutateAuth(request, env) {
     };
   }
   if (!timingSafeEqualString(presented, tokenSecret(env))) {
+    // Mutation probe only: widen this gate so the party/aer test fails.
+    if (scopeMutantSkips("session-auth") && configuredScopeToken(presented, env)) {
+      return { ok: true };
+    }
     return {
       ok: false,
       status: 401,

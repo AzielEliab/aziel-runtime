@@ -137,7 +137,7 @@ assert.equal(attached.session_sealed_by_ui, false);
 const quiet = await refreshUiHolds(env);
 assert.equal(quiet.beats.some((row) => row.client_key === clientKey && row.mesh === "shell-open"), true);
 
-const sealed = await (await post("/v1/session/" + sessionId + "/close", {})).json();
+const sealed = await (await post("/v1/session/" + sessionId + "/close", { confirm: true })).json();
 assert.equal(sealed.ok, true);
 assert.equal(sealed.session.closed, true);
 const afterSeal = await (await get("/v1/ui/resume?client_key=" + clientKey)).json();

@@ -117,11 +117,11 @@ const sid = open.data.session?.id || open.data.id;
 assert.ok(sid, "session id");
 const policy = await jsonPost(`/v1/session/${sid}/policy`, { allow_slugs: ["godlock"], allow_ops: ["score"] });
 assert.equal(policy.status, 200);
-const denied = await jsonPost(`/v1/session/${sid}/exec`, { slug: "azos", op: "status", payload: {} });
+const denied = await jsonPost(`/v1/session/${sid}/exec`, { confirm: true,  slug: "azos", op: "status", payload: {} });
 assert.equal(denied.status, 403);
-const deniedOp = await jsonPost(`/v1/session/${sid}/exec`, { slug: "godlock", op: "submit", payload: { text: "no" } });
+const deniedOp = await jsonPost(`/v1/session/${sid}/exec`, { confirm: true,  slug: "godlock", op: "submit", payload: { text: "no" } });
 assert.equal(deniedOp.status, 403);
-const allowed = await jsonPost(`/v1/session/${sid}/exec`, { slug: "godlock", op: "score", payload: { text: "ABAD does not layer on phi." } });
+const allowed = await jsonPost(`/v1/session/${sid}/exec`, { confirm: true,  slug: "godlock", op: "score", payload: { text: "ABAD does not layer on phi." } });
 assert.equal(allowed.status, 200);
 
 // --- replay: a prior receipt is not an exec ticket ---

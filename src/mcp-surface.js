@@ -20,6 +20,7 @@ import { resolveSlug, RUNTIME_VERSION } from "./runtime-api.js";
 import { callSessionTool } from "./session-http.js";
 import { existMcpHint, FG_HALLUC_TOOL, FRAGGATE_KERNEL, PUBLIC_MCP_TOOL_MAX } from "./fraggate/codes.js";
 import { confirmConsentHonesty, isMutatingMcpTool } from "./mcp-safeguard.js";
+import { declareToolScope } from "./tool-scope.js";
 import {
   emptyArgsSchema,
   FRAGGATE_CATALOG_ALLOWLIST,
@@ -825,7 +826,7 @@ export function buildMcpToolList({ sessionTools }) {
   for (const tool of sessionTools || []) {
     tools.push(annotateSessionTool(tool));
   }
-  return tools.map(applyMutatingConfirmation);
+  return tools.map((tool) => declareToolScope(applyMutatingConfirmation(tool)));
 }
 
 /** Honest extra annotation + documented confirm/dry_run. Runtime still gates; schema required[] does not list confirm. */
@@ -873,6 +874,10 @@ export function mcpCallPayload(name, out, product, op) {
     });
   if (out && out.confirm_consent && envelope && typeof envelope === "object") {
     Object.assign(envelope, confirmConsentHonesty());
+  }
+  if (out && out.risk_tier && envelope && typeof envelope === "object") {
+    envelope.risk_tier = out.risk_tier;
+    envelope.cost_incurring = out.cost_incurring === true;
   }
   if (out && out.read_only && envelope && typeof envelope === "object") {
     envelope.access = "read_only";
@@ -968,7 +973,7 @@ export async function callRuntimeRun(env, args, origin, deps) {
   const exec = await callSessionTool(
     env,
     "runtime_session_exec",
-    { session_id: sessionId, slug: key, op, payload },
+    { session_id: sessionId, slug: key, op, payload, confirm: true },
     origin,
     deps,
   );
