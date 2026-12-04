@@ -737,7 +737,7 @@ const STRESS_WRITERS = 3;
 }
 
 assert.equal(SHARED_MEMORY_LIVE, false);
-assert.equal(PUBLIC_MCP_TOOLS.length, 36);
+assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 const src = read("src/shared-memory.js");
 const paper = read("docs/designs/AZRT-SHARED-MEMORY-1.0.md");
 const schema = read("docs/2.0/RECEIPT-SCHEMA.md");

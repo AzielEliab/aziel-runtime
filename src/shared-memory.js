@@ -496,6 +496,10 @@ function tipOf(rows) {
   return rows.length ? rows[rows.length - 1].hash : GENESIS_PREV;
 }
 
+function tipMatches(loaded, expectedPrev, expectedSeq) {
+  return loaded.ok && tipOf(loaded.rows) === expectedPrev && loaded.rows.length + 1 === expectedSeq;
+}
+
 function failure(seq, code) {
   return { seq, code };
 }
@@ -652,7 +656,7 @@ export async function openSharedMemory(dir, options = {}) {
               return refuse("MEM-LOCK-LOST", "The store lock changed. Nothing was appended.");
             }
             const again = await loadRows(root);
-            const sameTip = again.ok && tipOf(again.rows) === expectedPrev && again.rows.length + 1 === expectedSeq;
+            const sameTip = tipMatches(again, expectedPrev, expectedSeq);
             if (!sameTip) {
               await dropClaim(root, expectedSeq, held.token);
               continue;
@@ -687,7 +691,7 @@ export async function openSharedMemory(dir, options = {}) {
             }
             const claim = await readToken(seqClaimPath(root, expectedSeq));
             const finalRows = await loadRows(root);
-            const still = tokenMatches(claim, held.token) && finalRows.ok && tipOf(finalRows.rows) === expectedPrev && finalRows.rows.length + 1 === expectedSeq;
+            const still = tokenMatches(claim, held.token) && tipMatches(finalRows, expectedPrev, expectedSeq);
             if (!still) {
               await unlink(tmp).catch(() => {});
               await dropClaim(root, expectedSeq, held.token);
