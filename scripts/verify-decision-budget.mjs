@@ -551,6 +551,26 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   ok(threw === false && heldGate.promote === false && heldGate.canary_hold === true && heldGate.code === "BUDGET-GATE-HOLD", "a malformed gate returns a hold");
 }
 
+// Verify refuses a chain past the cap before the walk, and folds each decision once per window.
+{
+  const over = createLedger();
+  over.receipts = Array.from({ length: DECISION_CHAIN_CAP + 1 }, () => ({}));
+  const refused = await verifyDecisionChain(over);
+  ok(refused.ok === false && refused.errors.length === 1 && refused.errors[0].error === "BUDGET-CHAIN-CAP" && refused.folds === 0, "verify refuses a chain past the cap before it walks");
+  const linear = createLedger();
+  for (let i = 0; i < 4; i++) {
+    const recorded = await recordDecision(linear, { agent_version: "agent-linear", class: "action", now: T0 + i, decision_id: `lin-${i}` });
+    ok(recorded.ok === true, "linear prefix seals");
+  }
+  const firstReport = await sealBudgetReport(linear, { window_ms: HOUR, budget: { max_refusal_rate: 0.1 }, now: T0 + 10 });
+  ok(firstReport.ok === true, "first linear report seals");
+  await recordDecision(linear, { agent_version: "agent-linear", class: "action", now: T0 + 11, decision_id: "lin-4" });
+  const secondReport = await sealBudgetReport(linear, { window_ms: HOUR, budget: { max_refusal_rate: 0.1 }, now: T0 + 12 });
+  ok(secondReport.ok === true, "second linear report seals");
+  const walked = await verifyDecisionChain(linear);
+  ok(walked.ok === true && walked.folds === 5, "each decision is folded once for one window, not once per report");
+}
+
 // Session seals from before this kind still verify.
 {
   const fixture = JSON.parse(readFileSync(new URL("../fixtures/session-receipt-chain.json", import.meta.url), "utf8"));

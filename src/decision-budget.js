@@ -273,29 +273,24 @@ function emptyCounts() {
   return { actions: 0, refusals: 0, rollbacks: 0, checkpoint_misses: 0, reversed: 0 };
 }
 
-/**
- * Read-only counts from decision receipts. Budget-report receipts are not actions.
- * @param {object[]} receipts
- * @param {number} windowMs
- * @param {object} budget normalized ppm caps
- */
-export function computeBudgetRows(receipts, windowMs, budget) {
-  const groups = new Map();
-  for (const rec of receipts || []) {
-    if (!rec || rec.event !== "decision") continue;
-    const version = cleanVersion(rec.agent_version);
-    const field = COUNT_FIELD[rec.decision_class];
-    if (!version || version !== rec.agent_version || !field) continue;
-    if (!Number.isInteger(rec.ts_ms) || rec.ts_ms < 0) continue;
-    const start = Math.floor(rec.ts_ms / windowMs) * windowMs;
-    const key = `${version}\0${start}`;
-    let row = groups.get(key);
-    if (!row) {
-      row = { agent_version: version, window_start: start, window_end: start + windowMs, ...emptyCounts() };
-      groups.set(key, row);
-    }
-    row[field] += 1;
+function foldDecision(groups, rec, windowMs) {
+  if (!rec || rec.event !== "decision") return false;
+  const version = cleanVersion(rec.agent_version);
+  const field = COUNT_FIELD[rec.decision_class];
+  if (!version || version !== rec.agent_version || !field) return false;
+  if (!Number.isInteger(rec.ts_ms) || rec.ts_ms < 0) return false;
+  const start = Math.floor(rec.ts_ms / windowMs) * windowMs;
+  const key = `${version}\0${start}`;
+  let row = groups.get(key);
+  if (!row) {
+    row = { agent_version: version, window_start: start, window_end: start + windowMs, ...emptyCounts() };
+    groups.set(key, row);
   }
+  row[field] += 1;
+  return true;
+}
+
+function rowsFromGroups(groups, budget) {
   const rows = [];
   for (const row of groups.values()) {
     const total_actions =
@@ -336,6 +331,18 @@ export function computeBudgetRows(receipts, windowMs, budget) {
     return a.window_start - b.window_start;
   });
   return rows;
+}
+
+/**
+ * Read-only counts from decision receipts. Budget-report receipts are not actions.
+ * @param {object[]} receipts
+ * @param {number} windowMs
+ * @param {object} budget normalized ppm caps
+ */
+export function computeBudgetRows(receipts, windowMs, budget) {
+  const groups = new Map();
+  for (const rec of receipts || []) foldDecision(groups, rec, windowMs);
+  return rowsFromGroups(groups, budget);
 }
 
 async function hashBody(rec) {
@@ -463,10 +470,13 @@ export async function verifyDecisionChain(ledger) {
       live: false,
       spec: DECISION_BUDGET_SPEC,
       cached: false,
+      folds: 0,
     };
   }
   const seenIds = new Set();
   const decisions = [];
+  const windows = new Map();
+  let folds = 0;
   let prev = ZERO_HASH;
   for (let i = 0; i < receipts.length; i++) {
     const rec = receipts[i];
@@ -505,7 +515,16 @@ export async function verifyDecisionChain(ledger) {
       } else if (canonicalize(budget) !== canonicalize(rec.budget)) {
         errors.push({ seq, error: "BUDGET-REPORT-SHAPE" });
       } else {
-        const rows = computeBudgetRows(decisions, windowMs, budget);
+        let state = windows.get(windowMs);
+        if (!state) {
+          state = { next: 0, groups: new Map() };
+          windows.set(windowMs, state);
+        }
+        for (; state.next < decisions.length; state.next += 1) {
+          foldDecision(state.groups, decisions[state.next], windowMs);
+          folds += 1;
+        }
+        const rows = rowsFromGroups(state.groups, budget);
         if (canonicalize(rows) !== canonicalize(rec.rows)) {
           errors.push({ seq, error: "BUDGET-REPORT-DIVERGE" });
         }
@@ -522,6 +541,7 @@ export async function verifyDecisionChain(ledger) {
     live: false,
     spec: DECISION_BUDGET_SPEC,
     cached: false,
+    folds,
   };
 }
 
