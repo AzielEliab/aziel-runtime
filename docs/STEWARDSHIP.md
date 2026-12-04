@@ -157,7 +157,7 @@ Outcome receipt `STEWARD-ENSEMBLE-OUTCOME-1.0` carries:
 - `majority_vote: false` always
 - `outcome_hash` set to the shared output hash only when every hash matches, otherwise null
 
-A 2-of-3 split is disagreement. The outcome hash stays null. The hash of the larger group is not chosen. `verifyStewardReceipt` refuses a disagreement that still carries an outcome hash. `verifyStewardChain` does the same. `verifyEnsembleBundle` recomputes agreement, that hash, and the input hash from the per-model receipts before it trusts the chain. A unanimous label on a split fails. A thrown diversity miss returns `{ ok: false }`.
+A 2-of-3 split is disagreement. The outcome hash stays null. The hash of the larger group is not chosen. `verifyStewardReceipt` accepts one typed set. Agree is `agreement: "agree"`, `disagreement: false`, `human_review: false`, `decision: "unanimous"`, and a 64-hex `outcome_hash`. Disagree is `agreement: "disagree"`, `disagreement: true`, `human_review: true`, `decision: "human-review"`, and `outcome_hash: null`. A string or a number does not stand in for those booleans. It refuses a disagreement that still carries an outcome hash. `verifyStewardChain` does the same. `verifyEnsembleBundle` recomputes agreement, that hash, and the input hash from the per-model receipts before it trusts the chain. A unanimous label on a split fails. A thrown diversity miss returns `{ ok: false }`.
 
 Correlated-error rule, checked before any receipt is sealed: the run has two to eight models, at least one with `local: true`, and at least two makers. A set that fails the rule throws `STEWARD-ENSEMBLE-CORRELATED` and seals nothing.
 
