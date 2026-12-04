@@ -74,7 +74,7 @@ The body carries the action, a short actor handle (`human` or `bot`), the detail
 
 The receipt is online. The username is empty. Actor ids are short handles. A handle is not a scan for personal names.
 
-Free-text scanning is best-effort. It looks for an email, a phone number, a PO Box line, a street line that ends on the street word, and some name shapes (title case, all capitals, a dotted pair, a name after "named"). An allowlist keeps suite terms such as Digital Guardian and Lamb Lens. Lowercase names with no cue still pass. Do not rely on this scan before any public append. Public append of these receipts stays spec. A heuristic hit refuses with `STEWARD-HEURISTIC`. An email, a phone number, or a key block refuses with `STEWARD-IDENTITY`.
+Free-text scanning is best-effort. It looks for an email at any length, a phone number, a PO Box line, a numbered street (including an abbreviation or a hyphen, even when another word follows), and some name shapes (title case, all capitals, a dotted pair, or a name after "name is"). An allowlist keeps suite terms such as Digital Guardian and Lamb Lens. Lowercase names with no cue still pass. Do not rely on this scan before any public append. Public append of these receipts stays spec. A heuristic hit refuses with `STEWARD-HEURISTIC`. An email, a phone number, or a key block refuses with `STEWARD-IDENTITY`.
 
 This seal does not append https://www.azielcorpuslibrary.net/receipts . ACT-RECEIPT-1.0 remains the public four-field chain. Writing steward rows there is the spec for a later slice. Fail-open append stays as that paper already states. This slice does not set `RECEIPT_APPEND_TOKEN`.
 

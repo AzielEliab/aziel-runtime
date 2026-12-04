@@ -69,12 +69,16 @@ const FORBIDDEN_KEYS = new Set([
 ]);
 const PEM_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const STREET_STOP = "day|the|a|an|to|of|for|and|or|map|time|step|way|forward|checks|new|old|this|that";
+const STREET_WORD = "street|road|lane|avenue|drive|close|court|place|terrace|boulevard";
+const STREET_ABBR = "st|rd|ln|ave|dr|way|blvd";
+const STREET_NAME = `(?!${STREET_STOP}\\b)[a-z][a-z0-9.']{1,}`;
 const STREET_RE = new RegExp(
-  `\\b\\d{1,5}[a-z]?\\s+(?:(?!${STREET_STOP}\\b)[a-z0-9.'-]{2,}\\s+){1,4}(?:street|road|lane|avenue|drive|close|court|place|terrace|boulevard)\\b` +
-  `|\\b\\d{1,5}[a-z]?\\s+(?:(?!${STREET_STOP}\\b)[a-z0-9.'-]{2,}\\s+){0,3}(?:st|rd|ln|ave|dr|way|blvd)\\b(?!\\s+[a-z])`,
+  `\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}(?:\\s+${STREET_NAME}){0,3}\\s+(?:${STREET_WORD})\\b` +
+  `|\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}(?:\\s+${STREET_NAME}){0,2}\\s+(?:${STREET_ABBR})\\b` +
+  `|\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}-(?:${STREET_WORD}|${STREET_ABBR})\\b`,
   "i",
 );
-const PHONE_RE = /(?:\(\d{3}\)|\b\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/;
+const PHONE_RE = /(?:\(\d{3}\)[-.\s]?\d{3}[-.\s]?\d{4}|\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b|\+\d{1,3}(?:[\s.-]\d{2,4}){2,4}|\b\d{10}\b)/;
 const PO_BOX_RE = /\b(?:p\.?\s*o\.?|post\s+office)\s+box\s+#?\d{1,6}\b/i;
 const NAME_RE = /\b\p{Lu}[\p{Ll}\p{M}]{1,}[ \t]+\p{Lu}[\p{Ll}\p{M}]{1,}\b/gu;
 const CAPS_NAME_RE = /\b[A-Z]{2,}(?:[ \t]+[A-Z]{2,})+\b/g;
@@ -504,8 +508,16 @@ function dottedLeak(text) {
 }
 
 function emailLeak(text) {
-  if (text.length > 2000 || !text.includes("@")) return false;
-  return /(?:^|[^a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}(?![a-z])/i.test(text);
+  const local = /[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}/i;
+  let from = 0;
+  while (from < text.length) {
+    const at = text.indexOf("@", from);
+    if (at < 0) return false;
+    const window = text.slice(Math.max(0, at - 64), Math.min(text.length, at + 320));
+    if (local.test(window)) return true;
+    from = at + 1;
+  }
+  return false;
 }
 
 /** Best-effort free-text scan. Not a gate for a public append. */
@@ -581,8 +593,8 @@ function witnessIds(list) {
     throw new StewardError("STEWARD-ACTOR", "Witnesses are a short list of handles. Nothing was sealed.");
   }
   return list.map((item) => {
-    if (typeof item !== "string" || !HANDLE_RE.test(item)) {
-      throw new StewardError("STEWARD-ACTOR", "A witness id is a short handle. A legal name is not stored.");
+    if (typeof item !== "string" || !HANDLE_RE.test(item) || dottedLeak(item)) {
+      throw new StewardError("STEWARD-ACTOR", "A witness id is a short handle. A dotted personal handle is not stored.");
     }
     return item;
   });
@@ -645,7 +657,7 @@ function wantsRuleChange(value, depth) {
   if (Array.isArray(value)) return value.some((item) => wantsRuleChange(item, depth + 1));
   for (const [key, child] of Object.entries(value)) {
     const folded = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if ((folded === "live" || folded === "marklive") && (child === true || String(child).toLowerCase() === "true")) return true;
+    if ((folded === "live" || folded === "marklive") && (child === true || child === 1 || (typeof child === "string" && child.toLowerCase() === "true"))) return true;
     if ((folded === "constitution" || folded === "rules" || folded === "invariants") && child != null) return true;
     if (folded === "status" && typeof child === "string" && /^(implemented|live)$/i.test(child)) return true;
   }
@@ -721,7 +733,7 @@ export function assertDiversity(models) {
 }
 
 function assertAdapterRunnable(adapter) {
-  if (!adapter || adapter.kind !== "stub" || adapter.live === true || adapter.wired === true || adapter.calls_network !== false || REAL_IDS.has(adapter.id)) {
+  if (!adapter || adapter.kind !== "stub" || adapter.live !== false || adapter.wired !== false || adapter.calls_network !== false || REAL_IDS.has(adapter.id)) {
     throw new StewardError("STEWARD-ADAPTER-NOT-LIVE", "A real model adapter is not wired. Nothing was called.");
   }
   if (!HANDLE_RE.test(String(adapter.id || "")) || !HANDLE_RE.test(String(adapter.maker || "")) || typeof adapter.version !== "string" || !adapter.version || adapter.version.length > 40) {
