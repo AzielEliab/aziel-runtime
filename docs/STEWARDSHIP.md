@@ -4,7 +4,7 @@ Author: Aziel Eliab only.
 
 Status: **mixed**. The protocol is spec. The checks and local receipts below are implemented in this tree. This paper is not LIVE fabric. It is not a Softwares card. It is not an MCP tool. `tools/list` stays 36. Softwares stay 42.
 
-Public identity: **Aziel Eliab**. The README already records one aka, Aziel Elroi Eliab. A legal name and a home address stay off public surfaces.
+Public identity: **Aziel Eliab**. The aka Aziel Elroi Eliab appears in `docs/steward-constitution.json` and `src/steward-constitution.js`. A legal name and a home address stay off public surfaces.
 
 Machine copy: [`steward-constitution.json`](steward-constitution.json). Checker and receipts: `src/steward-constitution.js`. Close test: `node scripts/verify-stewardship.mjs` (wired into `npm test`).
 
