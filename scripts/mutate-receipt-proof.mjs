@@ -1,0 +1,75 @@
+/**
+ * Local mutation check for AZRT-RECEIPT-PROOF-1.0.
+ * Not part of test:suite. One replacement per run, then the proof tests.
+ */
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+
+const targets = {
+  proof: new URL("../src/receipt-proof.js", import.meta.url),
+  taint: new URL("../src/taint-key.js", import.meta.url),
+};
+
+const mutants = [
+  ["proof", "to - from + 1 > ROW_WALK_MAX", "to - from + 1 > 1000000"],
+  ["proof", "rowPrev(item.row) !== prev", "false"],
+  ["proof", "!h || again !== h", "false"],
+  ["proof", "if (prev !== lastHash)", "if (false)"],
+  ["proof", "if (!validAnchorTime(observed))", "if (false)"],
+  ["proof", 'body.witness_source !== "runtime"', "false"],
+  ["proof", "!knownKeys(anchor, ANCHOR_KEYS)", "false"],
+  ["proof", 'host.endsWith(".local")', "false"],
+  ["proof", "(hextets[0] & 0xffc0) === 0xfe80", "false"],
+  ["proof", "a === 100 && b >= 64 && b <= 127", "false"],
+  ["taint", "return SUFFIX.some((suffix) => name.endsWith(suffix));", "return false;"],
+  ["proof", 'typeof node[key] === "string" && hasTokenText(node[key])', "false"],
+  ["proof", "a === 0 || a === 10 || a === 127", "false"],
+  ["proof", "a === 169 && b === 254", "false"],
+  ["proof", "a === 172 && b >= 16 && b <= 31", "false"],
+  ["proof", "a === 192 && b === 168", "false"],
+  ["proof", "a >= 224 && a <= 239", "false"],
+  ["proof", "a === 198 && b >= 18 && b <= 19", "false"],
+  ["proof", "hextets[0] === 0x2002", "false"],
+  ["proof", "hextets[0] === 0x2001 && hextets[1] === 0", "false"],
+  ["proof", "(hextets[0] & 0xffc0) === 0xfec0", "false"],
+  ["proof", "hextets[0] >= 0xff00", "false"],
+  ["proof", 'host === "metadata"', "false"],
+  ["proof", 'host === "instance-data"', "false"],
+  ["proof", 'host.endsWith(".internal")', "false"],
+  ["proof", 'host === "localhost"', "false"],
+  ["proof", "year < 1 ||", ""],
+  ["proof", "bundle.proves !== PROOF_PROVES", "false"],
+  ["proof", "bundle.rib !== PROOF_RIB", "false"],
+  ["proof", "!knownKeys(bundle, BUNDLE_KEYS)", "false"],
+  ["proof", "!knownKeys(bundle.links, LINKS_KEYS)", "false"],
+  ["proof", "!knownKeys(bundle.merkle, MERKLE_KEYS)", "false"],
+  ["proof", "!TIME_ROLES.includes(body.time_role)", "false"],
+  ["proof", "hasTokenText(pathText) || hasTokenText(fragText)", "false"],
+  ["proof", 'while (host.endsWith("."))', 'if (host.endsWith("."))'],
+  ["proof", "(hextets[0] & 0xfe00) === 0xfc00", "false"],
+];
+
+const original = Object.fromEntries(Object.entries(targets).map(([name, url]) => [name, readFileSync(url, "utf8")]));
+let killed = 0;
+const survivors = [];
+
+for (const [file, from, to] of mutants) {
+  const source = original[file];
+  const hits = source.split(from).length - 1;
+  if (hits !== 1) {
+    survivors.push(file + " :: " + from + " (hits " + hits + ")");
+    continue;
+  }
+  writeFileSync(targets[file], source.replace(from, to));
+  const run = spawnSync(process.execPath, ["scripts/verify-receipt-proof.mjs"], { encoding: "utf8" });
+  writeFileSync(targets[file], source);
+  if (run.status === 0) survivors.push(file + " :: " + from);
+  else killed += 1;
+}
+
+for (const [name, url] of Object.entries(targets)) writeFileSync(url, original[name]);
+console.log("mutants " + killed + "/" + mutants.length + " killed");
+if (survivors.length) {
+  console.log(survivors.join("\n"));
+  process.exit(1);
+}

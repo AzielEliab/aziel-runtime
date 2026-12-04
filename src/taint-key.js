@@ -64,16 +64,52 @@ const EXACT = new Set([
   "dateofbirth",
 ]);
 
+const SEGMENT = new Set([
+  "username",
+  "login",
+  "handle",
+  "phone",
+  "email",
+  "pem",
+  "authorization",
+  "hmac",
+  "mnemonic",
+  "passwd",
+  "password",
+  "passphrase",
+  "passcode",
+  "pwd",
+  "secret",
+  "token",
+  "jwt",
+  "cookie",
+  "seed",
+  "bearer",
+  "credential",
+  "credentials",
+  "ssn",
+  "cvv",
+]);
+
 const SUFFIX = [
+  "username",
+  "login",
+  "handle",
+  "phonenumber",
+  "emailaddress",
+  "emailaddr",
+  "privatekeypem",
+  "privatekey",
+  "apikeyid",
+  "apikey",
+  "authorizationheader",
+  "authorization",
   "password",
   "passwd",
   "passphrase",
   "secretkey",
   "secret",
-  "apikey",
-  "privatekey",
   "token",
-  "emailaddress",
   "email",
   "hmac",
   "mnemonic",
@@ -83,6 +119,7 @@ const SUFFIX = [
   "bearer",
   "credential",
   "credentials",
+  "pem",
 ];
 
 const TOKEN_TEXT = Object.freeze([
@@ -111,11 +148,34 @@ export function normalizeTaintKey(key) {
   return folded(key).replace(/[._-]+/gu, "");
 }
 
-/** True for a secret or username name, including camelCase and snake suffixes. Hash names stay. */
+function segmentsOf(key) {
+  const raw = String(key == null ? "" : key)
+    .normalize("NFKC")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "");
+  const splitCamel = raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2");
+  let foldedText = "";
+  for (const ch of splitCamel.toLowerCase()) foldedText += CONFUSABLE[ch] || ch;
+  return foldedText.split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/** True for a secret or identity name. Segments, adjacent pairs, and suffixes all count. Hash names stay. */
 export function isTaintedKey(key) {
-  const snake = folded(key).replace(/-/g, "_").replace(/\.+/g, "_");
-  if (/(_hash|_sha256|_digest|_present|_len|_bytes|_count|_mode)$/.test(snake)) return false;
-  const name = snake.replace(/_+/g, "");
+  const parts = segmentsOf(key);
+  if (!parts.length) return false;
+  if (parts.length > 1 && ["hash", "sha256", "digest", "present", "len", "bytes", "count", "mode"].includes(parts[parts.length - 1])) return false;
+  if (parts.some((part) => SEGMENT.has(part))) return true;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const pair = parts[i] + parts[i + 1];
+    if (pair === "username" || pair === "phonenumber" || pair === "emailaddr" || pair === "emailaddress" || pair === "privatekey" || pair === "apikey" || pair === "secretkey") return true;
+    if (i + 2 < parts.length && parts[i] === "private" && parts[i + 1] === "key" && parts[i + 2] === "pem") return true;
+    if (i + 2 < parts.length && parts[i] === "api" && parts[i + 1] === "key" && parts[i + 2] === "id") return true;
+  }
+  const name = parts.join("");
   if (!name) return false;
   if (EXACT.has(name)) return true;
   return SUFFIX.some((suffix) => name.endsWith(suffix));

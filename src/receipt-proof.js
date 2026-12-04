@@ -38,6 +38,8 @@ export const PROOF_LIVE = false;
 export const PROOF_RIB = "RIB-068";
 export const PROOF_PROVES = "internal consistency of this bundle. No later edit holds only when head_hash matches an independently published or witnessed value the verifier compares against";
 export const PROOF_DOES_NOT_PROVE = "that the original entry was honest";
+export const PROOF_RIB_NOTE = "Receipt proof from @interchained (2026-12-02). Not the model-provenance use of RIB-068.";
+export const TIME_ROLES = Object.freeze(["", "caller supplied", "witness observed_at"]);
 export const PROOF_MAX_DEPTH = 24;
 export const PROOF_MAX_NODES = 2000;
 
@@ -146,6 +148,8 @@ function ipv4Private(parts) {
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224 && a <= 239) return true;
+  if (a === 198 && b >= 18 && b <= 19) return true;
   return false;
 }
 
@@ -199,11 +203,15 @@ function ipv6LiteralRefused(host) {
   if (hextets.every((n) => n === 0) || (hextets.slice(0, 7).every((n) => n === 0) && hextets[7] === 1)) return true;
   if ((hextets[0] & 0xffc0) === 0xfe80) return true;
   if ((hextets[0] & 0xfe00) === 0xfc00) return true;
+  if ((hextets[0] & 0xffc0) === 0xfec0) return true;
+  if (hextets[0] === 0x2002) return true;
+  if (hextets[0] === 0x2001 && hextets[1] === 0) return true;
+  if (hextets[0] >= 0xff00) return true;
   return ipv4Private(embeddedIpv4(hextets));
 }
 
 function metadataHost(host) {
-  return host === "metadata.google.internal" || host.endsWith(".internal") || host.endsWith(".local");
+  return host === "metadata" || host === "instance-data" || host === "metadata.google.internal" || host.endsWith(".internal") || host.endsWith(".local");
 }
 
 export function validAnchorLocation(location) {
@@ -220,8 +228,17 @@ export function validAnchorLocation(location) {
   for (const [key, value] of url.searchParams) {
     if (isTaintedKey(key) || hasTokenText(key) || hasTokenText(value)) return false;
   }
+  let pathText = url.pathname;
+  let fragText = url.hash.startsWith("#") ? url.hash.slice(1) : "";
+  try {
+    pathText = decodeURIComponent(pathText);
+    fragText = decodeURIComponent(fragText);
+  } catch {
+    return false;
+  }
+  if (hasTokenText(pathText) || hasTokenText(fragText)) return false;
   let host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (host.endsWith(".")) host = host.slice(0, -1);
+  while (host.endsWith(".")) host = host.slice(0, -1);
   if (!host || host === "localhost" || host.endsWith(".localhost") || metadataHost(host)) return false;
   if (host.includes(":")) return !ipv6LiteralRefused(host);
   if (ipv4Private(ipv4Parts(host))) return false;
@@ -477,6 +494,10 @@ const HEAD_KEYS = new Set([
   "witness_n", "witness_stamp", "witness_covers_tip", "time_role", "witness_source", "head_hash",
 ]);
 const ANCHOR_KEYS = new Set(["location", "time", "head_hash", "witness_covers_tip", "time_role", "witness_source"]);
+const BUNDLE_KEYS = new Set(["spec", "live", "rib", "rib_note", "proves", "does_not_prove", "cap7_is_icann", "paid_sat", "record", "record_hash", "links", "merkle", "head", "anchor"]);
+const LINKS_KEYS = new Set(["prev", "next"]);
+const MERKLE_KEYS = new Set(["index", "leaf", "root", "path"]);
+const PATH_STEP_KEYS = new Set(["side", "hash"]);
 
 function knownKeys(obj, allowed) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
@@ -513,7 +534,8 @@ export async function buildReceiptProof({ receipts, seq = null, hash = null, cha
       }
     }
     const citeWitness = runtimeWitness && isWitnessLogLocation(location);
-    const timeRole = anchor.time_role ? String(anchor.time_role).slice(0, 160) : "";
+    const timeRole = anchor.time_role ? String(anchor.time_role) : "";
+    if (!TIME_ROLES.includes(timeRole)) return fail(400, "PROOF-ANCHOR-ABSENT", "anchor time role is not one of the allowed labels");
     const covers = citeWitness ? true : "not_claimed";
     const witnessSource = citeWitness ? "runtime" : (witness ? "caller_asserted" : "");
     const picked = selectIndex(receipts, seq, hash);
@@ -568,7 +590,7 @@ export async function buildReceiptProof({ receipts, seq = null, hash = null, cha
       spec: PROOF_SPEC,
       live: false,
       rib: PROOF_RIB,
-      rib_note: "Receipt proof from @interchained (2026-12-02). Not the model-provenance use of RIB-068.",
+      rib_note: PROOF_RIB_NOTE,
       proves: PROOF_PROVES,
       does_not_prove: PROOF_DOES_NOT_PROVE,
       cap7_is_icann: false,
@@ -623,6 +645,12 @@ function emptyVerdict(reason) {
 export async function verifyReceiptProof(bundle, { expectHead = undefined } = {}) {
   try {
     if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) return emptyVerdict("bundle is not an object");
+    if (!knownKeys(bundle, BUNDLE_KEYS)) return emptyVerdict("bundle contains an unknown field");
+    if (bundle.rib !== PROOF_RIB || bundle.rib_note !== PROOF_RIB_NOTE) return emptyVerdict("bundle claim text was edited");
+    if (!knownKeys(bundle.links, LINKS_KEYS)) return emptyVerdict("bundle links contain an unknown field");
+    if (!knownKeys(bundle.merkle, MERKLE_KEYS) || !Array.isArray(bundle.merkle.path) || bundle.merkle.path.some((step) => !knownKeys(step, PATH_STEP_KEYS))) {
+      return emptyVerdict("bundle merkle path contains an unknown field");
+    }
     const limited = collectTaint(bundle);
     if (limited.overflow) return emptyVerdict("bundle is too deep or too wide");
     const steps = [];
@@ -687,7 +715,7 @@ export async function verifyReceiptProof(bundle, { expectHead = undefined } = {}
       again = null;
     }
     let anchorReason = null;
-    if (!anchor || !knownKeys(anchor, ANCHOR_KEYS) || !body || !validAnchorLocation(anchor.location) || !validAnchorTime(anchor.time)) {
+    if (!anchor || !knownKeys(anchor, ANCHOR_KEYS) || !body || !TIME_ROLES.includes(body.time_role) || !validAnchorLocation(anchor.location) || !validAnchorTime(anchor.time)) {
       anchorReason = "sealed head does not match its anchor";
     } else if (anchor.location !== body.anchor_location || anchor.time !== body.anchor_time || anchor.time_role !== body.time_role || anchor.witness_covers_tip !== body.witness_covers_tip || anchor.witness_source !== body.witness_source) {
       anchorReason = "sealed head does not match its anchor";

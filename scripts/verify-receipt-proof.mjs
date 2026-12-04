@@ -11,8 +11,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resetAnchorMemo, seedAnchorMemo, WITNESS_LOG_URL } from "../src/anchor.js";
-import { append as clAppend } from "../src/chainlock/ops.js";
+import { ROW_WALK_MAX, resetAnchorMemo, seedAnchorMemo, WITNESS_LOG_URL } from "../src/anchor.js";
+import { append as clAppend, stampSha256 } from "../src/chainlock/ops.js";
 import { MemoryStore } from "../src/chainlock/store.js";
 import { freezeFact } from "../src/resume-anchor.js";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
@@ -22,6 +22,7 @@ import {
   PROOF_LIVE,
   PROOF_PROVES,
   PROOF_SPEC,
+  anchorForProofExport,
   buildReceiptProof,
   isTaintedKey,
   normalizeTaintKey,
@@ -165,6 +166,25 @@ for (const bad of [
 for (const good of ["https://fcc.gov/", "https://fcm.googleapis.com/", "https://fdic.gov/", "https://[2001:db8::1]/"]) {
   ok(validAnchorLocation(good) === true, "allows " + good);
 }
+for (const bad of [
+  "https://foo.local/",
+  "https://[fe80::1]/",
+  "https://172.16.0.1/",
+  "https://100.64.1.1/",
+  "https://224.0.0.1/",
+  "https://198.18.0.1/",
+  "https://[2002:abcd::]/",
+  "https://[2001:0:1::]/",
+  "https://[fec0::1]/",
+  "https://[ff02::1]/",
+  "https://metadata/",
+  "https://instance-data/",
+  "https://localhost../",
+  "https://example.com/sk-abcdefghij",
+  "https://example.com/a#Bearer%20abcdefgh",
+]) {
+  ok(validAnchorLocation(bad) === false, "refuses " + bad);
+}
 ok(validAnchorTime("0000-01-01T00:00:00.000Z") === false, "year 0000 is refused");
 ok(validAnchorLocation("https://example.com/a?token=abc") === false, "token query is refused");
 n += 1;
@@ -187,6 +207,21 @@ const cleaned = redactRecord(dirty);
 ok(cleaned.note === "keep" && Object.keys(cleaned).length === 1, "redaction keeps only the untainted field");
 ok(normalizeTaintKey("u\u200bsername") === "username" && isTaintedKey("apiKey") && isTaintedKey("Authorization"), "taint normalization");
 ok(isTaintedKey("usern\u0430me") && isTaintedKey("secretKey") && isTaintedKey("email_address") && isTaintedKey("hmac") && isTaintedKey("mnemonic") && isTaintedKey("passwd"), "look-alike and suffix names");
+ok(isTaintedKey("mysecret") === true, "suffix rule catches a trailing secret");
+for (const name of [
+  "github_username", "githubUsername", "github-username",
+  "submitter_username", "submitterUsername", "submitter-username",
+  "user_name", "userName", "user-name",
+  "login", "Login",
+  "handle", "Handle",
+  "phone", "phone_number", "phoneNumber", "phone-number",
+  "email", "emailAddr", "email_addr", "email-addr",
+  "private_key", "privateKey", "private-key", "private_key_pem", "privateKeyPem", "private-key-pem",
+  "api_key", "apiKey", "api-key", "api_key_id", "apiKeyId", "api-key-id",
+  "authorization", "authorizationHeader", "authorization_header", "authorization-header",
+]) {
+  ok(isTaintedKey(name) === true, "taint " + name);
+}
 ok(isTaintedKey("tr\u2066ust") === false || isTaintedKey("secret\u2066Key"), "format characters do not hide a secret name");
 ok(normalizeTaintKey("secret\u2066Key") === "secretkey" && normalizeTaintKey("a\u061Cc") === "ac" && isTaintedKey("email\u{E0020}address"), "bidi and tag characters fold away");
 ok(isTaintedKey("document_hash") === false, "hash names stay");
@@ -233,6 +268,16 @@ const role = structuredClone(bundle);
 role.anchor.time_role = "LIVE";
 role.head.time_role = "LIVE";
 ok((await verifyReceiptProof(role, { expectHead: bundle.head.head_hash })).ok === false, "edited time_role fails");
+{
+  const liveRole = structuredClone(bundle);
+  liveRole.head.time_role = "LIVE";
+  liveRole.anchor.time_role = "LIVE";
+  const { head_hash: _ignored, ...body } = liveRole.head;
+  const hash = await sha256Hex(canonicalize(body));
+  liveRole.head.head_hash = hash;
+  liveRole.anchor.head_hash = hash;
+  ok((await verifyReceiptProof(liveRole, { expectHead: hash })).ok === false, "time_role must be an allowed label");
+}
 const coversEdit = structuredClone(bundle);
 coversEdit.anchor.witness_covers_tip = true;
 coversEdit.head.witness_covers_tip = true;
@@ -240,6 +285,37 @@ ok((await verifyReceiptProof(coversEdit, { expectHead: bundle.head.head_hash }))
 const extra = structuredClone(bundle);
 extra.head.extra = true;
 ok((await verifyReceiptProof(extra, { expectHead: bundle.head.head_hash })).ok === false, "unknown head key fails");
+for (const [label, edit] of [
+  ["rib", (copy) => { copy.rib = "RIB-000"; }],
+  ["rib_note", (copy) => { copy.rib_note = "rewritten note"; }],
+  ["verdict", (copy) => { copy.verdict = "pass"; }],
+  ["links.verified_by", (copy) => { copy.links.verified_by = "auditor"; }],
+  ["merkle.attested", (copy) => { copy.merkle.attested = true; }],
+]) {
+  const copy = structuredClone(bundle);
+  edit(copy);
+  const verdict = await verifyReceiptProof(copy, { expectHead: bundle.head.head_hash });
+  ok(verdict.ok === false && verdict.later_edit !== "checked", label + " cannot be asserted");
+}
+const anchorExtra = structuredClone(bundle);
+anchorExtra.anchor.extra = true;
+ok((await verifyReceiptProof(anchorExtra, { expectHead: bundle.head.head_hash })).ok === false, "unknown anchor key fails");
+const sourceLie = structuredClone(bundle);
+sourceLie.head.witness_source = "caller_asserted";
+sourceLie.anchor.witness_source = "caller_asserted";
+sourceLie.head.witness_covers_tip = true;
+sourceLie.anchor.witness_covers_tip = true;
+sourceLie.head.witness_n = 4;
+sourceLie.anchor.location = WITNESS_LOG_URL + "#n=4";
+sourceLie.head.anchor_location = sourceLie.anchor.location;
+{
+  const { head_hash: _drop, ...body } = sourceLie.head;
+  const hash = await sha256Hex(canonicalize(body));
+  sourceLie.head.head_hash = hash;
+  sourceLie.anchor.head_hash = hash;
+  const lied = await verifyReceiptProof(sourceLie, { expectHead: hash });
+  ok(lied.ok === false, "witness_source runtime is required when coverage is claimed");
+}
 
 const edited = structuredClone(bundle);
 edited.record.payload.note = "tampered";
@@ -314,6 +390,16 @@ look[2] = { ...look[2], prev_hash: look[1].hash };
 look[2].hash = await chainHash(look[2]);
 const lookExport = await buildReceiptProof({ receipts: look, seq: "2", sealed: true, tip: tipOf(look), anchor: ANCHOR });
 ok(lookExport.ok === false && lookExport.code === "PROOF-REDACT" && !JSON.stringify(lookExport).includes("hidden-name"), "look-alike username does not leak on export");
+const named = structuredClone(receipts);
+named[1] = { ...named[1], github_username: "hidden-login" };
+named[1].hash = await chainHash(named[1]);
+named[2] = { ...named[2], prev_hash: named[1].hash };
+named[2].hash = await chainHash(named[2]);
+const namedExport = await buildReceiptProof({ receipts: named, seq: "2", sealed: true, tip: tipOf(named), anchor: ANCHOR });
+ok(namedExport.ok === false && !JSON.stringify(namedExport).includes("hidden-login"), "identity suffix does not export");
+const tokenNotes = await rechain(["alpha", "Bearer aaaaaaaa", "gamma"]);
+const tokenExport = await buildReceiptProof({ receipts: tokenNotes, seq: "2", sealed: true, tip: tipOf(tokenNotes), anchor: ANCHOR });
+ok(tokenExport.ok === false && tokenExport.code === "PROOF-REDACT", "token-shaped value is refused");
 
 const witness = {
   chain: "session",
@@ -458,6 +544,112 @@ try {
   const httpVerdict = await verifyReceiptProof(covered.data.bundle);
   ok(httpVerdict.ok === true && httpVerdict.consistency_only === true, "http bundle is consistency until an independent head is supplied");
 } finally {
+  resetAnchorMemo();
+}
+
+async function stampFacts(facts) {
+  const store = new MemoryStore();
+  const stamps = [];
+  for (const fact of facts) {
+    const row = await clAppend(store, { c: "session", f: fact });
+    if (!row.ok) throw new Error("stamp failed " + JSON.stringify(row));
+    stamps.push(row);
+  }
+  return { store, stamps };
+}
+
+function proofBody(id, hash, clSeq) {
+  const chain = "session:" + id;
+  return {
+    session: { closed: true, id, head_hash: hash },
+    receipts: [{ seq: 1, hash, prev_hash: ZERO_HASH }],
+    freeze: {
+      freeze_head: { chain, seq: 1, hash },
+      queue: { queued: true, cl_seq: clSeq, stamp_sha256: "00".repeat(32) },
+    },
+  };
+}
+
+function seedWitness(seq, hash) {
+  seedAnchorMemo("anchors", {
+    ok: true,
+    n: 1,
+    entries: [{
+      statement: { n: 4, observed_at: ANCHOR.time, heads: { chains: [{ c: "session", seq, h: hash }] } },
+      statement_hash: "cd".repeat(32),
+    }],
+  });
+}
+
+{
+  const id = "sess_" + "a1".repeat(16);
+  const hash = "aa".repeat(32);
+  const facts = [freezeFact({ chain: "session:" + id, seq: 1, hash })];
+  for (let i = 0; i < ROW_WALK_MAX + 1; i++) facts.push("pad " + i);
+  const built = await stampFacts(facts);
+  const last = built.stamps[built.stamps.length - 1];
+  seedWitness(built.stamps.length, last.stamp.stamp_sha256);
+  const far = await anchorForProofExport(proofBody(id, hash, 1), { store: built.store });
+  ok(far.ok === false && /too far/.test(far.error || ""), "walk bound refuses a long gap");
+  resetAnchorMemo();
+}
+{
+  const id = "sess_" + "b2".repeat(16);
+  const hash = "bb".repeat(32);
+  const built = await stampFacts([
+    freezeFact({ chain: "session:" + id, seq: 1, hash }),
+    "second row",
+  ]);
+  const rows = await built.store.loadRecords("session");
+  rows[1].prev = "11".repeat(32);
+  rows[1].stamp_sha256 = await stampSha256(rows[1]);
+  await built.store.replaceRecords("session", rows);
+  seedWitness(2, rows[1].stamp_sha256);
+  const broken = await anchorForProofExport(proofBody(id, hash, 1), { store: built.store });
+  ok(broken.ok === false && /link/.test(broken.error || ""), "walk link check refuses a broken prev");
+  resetAnchorMemo();
+}
+{
+  const id = "sess_" + "c3".repeat(16);
+  const hash = "cc".repeat(32);
+  const built = await stampFacts([
+    freezeFact({ chain: "session:" + id, seq: 1, hash }),
+    "second row",
+  ]);
+  const rows = await built.store.loadRecords("session");
+  rows[1].stamp_sha256 = "22".repeat(32);
+  await built.store.replaceRecords("session", rows);
+  seedWitness(2, rows[1].stamp_sha256);
+  const badRow = await anchorForProofExport(proofBody(id, hash, 1), { store: built.store });
+  ok(badRow.ok === false && /recompute/.test(badRow.error || ""), "walk recomputes each stamp");
+  resetAnchorMemo();
+}
+{
+  const id = "sess_" + "d4".repeat(16);
+  const hash = "dd".repeat(32);
+  const built = await stampFacts([
+    freezeFact({ chain: "session:" + id, seq: 1, hash }),
+    "second row",
+  ]);
+  seedWitness(2, "33".repeat(32));
+  const mismatch = await anchorForProofExport(proofBody(id, hash, 1), { store: built.store });
+  ok(mismatch.ok === false && /walked head/.test(mismatch.error || ""), "walk compares the final head");
+  resetAnchorMemo();
+}
+{
+  const id = "sess_" + "e5".repeat(16);
+  const hash = "ee".repeat(32);
+  const built = await stampFacts([freezeFact({ chain: "session:" + id, seq: 1, hash })]);
+  seedAnchorMemo("anchors", {
+    ok: true,
+    n: 1,
+    entries: [{
+      statement: { n: 4, observed_at: "not-a-time", heads: { chains: [{ c: "session", seq: 1, h: built.stamps[0].stamp.stamp_sha256 }] } },
+      statement_hash: "cd".repeat(32),
+    }],
+  });
+  const badTime = await anchorForProofExport(proofBody(id, hash, 1), { store: built.store });
+  ok(badTime.ok === false && /time/.test(badTime.error || ""), "observed_at must be a usable time");
   resetAnchorMemo();
 }
 
