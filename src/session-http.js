@@ -4,7 +4,8 @@
  * Author: Aziel Eliab.
  */
 
-import { anchorRefNow } from "./anchor.js";
+import { anchorRefNow, anchorsKnown, WITNESS_LOG_URL } from "./anchor.js";
+import { buildReceiptProof, proofExportAuth } from "./receipt-proof.js";
 import { contextOf, currentSchemaHash, expectSpecOf, verdictOf } from "./receipt-guard.js";
 import { digestText, newSessionId, SESSION_ID_RE } from "./session-core.js";
 import { RUNTIME_VERSION } from "./runtime-api.js";
@@ -121,6 +122,27 @@ function gateSessionMutate(request, env, json) {
 }
 
 /** Runtime-computed additive receipt fields. Callers never supply the anchor or schema hash. */
+function anchorForProof(body, id) {
+  const session = body && body.session;
+  const receipts = (body && body.receipts) || [];
+  const ref = receipts.map((row) => row && row.anchor).find((row) => row && row.log && row.n != null);
+  const known = anchorsKnown();
+  const observed = known && known.latest && known.latest.statement && known.latest.statement.observed_at;
+  const timeOk = typeof observed === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(observed);
+  const sameN = Boolean(ref && known && known.latest && Number(known.latest.statement.n) === Number(ref.n));
+  if (ref && sameN && timeOk) {
+    return { location: WITNESS_LOG_URL + "#n=" + ref.n, time: observed, time_role: "witness observed_at" };
+  }
+  if (ref) {
+    return {
+      location: WITNESS_LOG_URL + "#n=" + ref.n,
+      time: session && session.closed_at,
+      time_role: "session seal time; witness observed_at was not loaded",
+    };
+  }
+  return { location: "/v1/session/" + id, time: session && session.closed_at, time_role: "session seal time" };
+}
+
 function additiveForSession(_body) {
   const anchor = anchorRefNow();
   const schema_hash = currentSchemaHash();
@@ -186,7 +208,7 @@ export async function handleSessionRequest(request, env, deps) {
     return json(
       {
         error: "not a session route",
-        hint: "POST /v1/session/open  POST /v1/session/{id}/policy  POST /v1/session/{id}/exec  GET /v1/session/{id}/receipt  GET /v1/session/{id}/receipts  GET /v1/session/{id}/tip  POST /v1/session/{id}/tip  POST /v1/session/{id}/party  POST /v1/session/{id}/counterparty  POST /v1/session/{id}/probe  POST /v1/session/{id}/aer  GET /v1/session/{id}/aer  POST /v1/session/{id}/change  POST /v1/session/{id}/audit  POST /v1/session/{id}/stale  POST /v1/session/{id}/revoke  POST /v1/session/{id}/stop  GET /v1/session/{id}/spec  POST /v1/session/{id}/pause  POST /v1/session/{id}/resume  POST /v1/session/{id}/close",
+        hint: "POST /v1/session/open  POST /v1/session/{id}/policy  POST /v1/session/{id}/exec  GET /v1/session/{id}/receipt  GET /v1/session/{id}/receipts  GET /v1/session/{id}/proof  GET /v1/session/{id}/tip  POST /v1/session/{id}/tip  POST /v1/session/{id}/party  POST /v1/session/{id}/counterparty  POST /v1/session/{id}/probe  POST /v1/session/{id}/aer  GET /v1/session/{id}/aer  POST /v1/session/{id}/change  POST /v1/session/{id}/audit  POST /v1/session/{id}/stale  POST /v1/session/{id}/revoke  POST /v1/session/{id}/stop  GET /v1/session/{id}/spec  POST /v1/session/{id}/pause  POST /v1/session/{id}/resume  POST /v1/session/{id}/close",
       },
       404,
       extra ? extra(path) : {},
@@ -220,6 +242,28 @@ export async function handleSessionRequest(request, env, deps) {
   }
   if ((action === "receipt" || action === "receipts") && request.method === "GET") {
     return copyJson(await stubFetch(env, id, action, { method: "GET" }), json);
+  }
+  if (action === "proof" && request.method === "GET") {
+    const auth = proofExportAuth(request, env);
+    if (!auth.ok) return json(auth.body, auth.status);
+    let body;
+    try {
+      const res = await stubFetch(env, id, "proof", { method: "GET" });
+      body = await res.json();
+      if (!res.ok) return json(body, res.status);
+    } catch {
+      return json({ ok: false, live: false, code: "PROOF-NOT-FOUND", error: "session proof could not be read" }, 404);
+    }
+    const built = await buildReceiptProof({
+      receipts: body.receipts,
+      seq: url.searchParams.get("seq"),
+      hash: url.searchParams.get("hash"),
+      chain_id: id,
+      sealed: Boolean(body.session && body.session.closed === true),
+      anchor: anchorForProof(body, id),
+    });
+    if (!built.ok) return json({ ok: false, live: false, code: built.code, error: built.error }, built.status || 400);
+    return json({ ok: true, live: false, bundle: built.bundle }, 200);
   }
   if (action === "tip" && request.method === "GET") {
     return copyJson(await stubFetch(env, id, "tip", { method: "GET" }), json);
