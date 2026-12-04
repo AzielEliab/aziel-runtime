@@ -68,10 +68,27 @@ const FORBIDDEN_KEYS = new Set([
   "signatures",
 ]);
 const PEM_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
-const STREET_RE = /\b\d{1,5}[a-z]?\s+(?:[A-Za-z0-9.'-]+\s+){0,3}(?:street|st|road|rd|lane|ln|avenue|ave|drive|dr|close|court|way|place|terrace|boulevard|blvd)\b\.?/i;
+const STREET_RE = /\b\d{1,5}[a-z]?\s+(?:[a-z0-9.'-]+\s+){0,4}(?:street|road|lane|avenue|drive|close|court|place|terrace|boulevard|blvd|st|rd|ln|ave|dr|way)\b(?!\s+[a-z])/i;
 const EMAIL_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
-const NAME_RE = /\b[A-Z][a-z]{2,}\s+[A-Z][a-z]{2,}\b/g;
-const ALLOWED_NAMES = new Set([PUBLIC_IDENTITY, PUBLIC_AKA, "Aziel Elroi", "Elroi Eliab"]);
+const PHONE_RE = /\b(?:\+?\d{1,3}[-.\s])?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/;
+const PO_BOX_RE = /\b(?:p\.?\s*o\.?|post\s+office)\s+box\s+#?\d{1,6}\b/i;
+const NAME_RE = /\b\p{Lu}[\p{Ll}\p{M}]{1,}[ \t]+\p{Lu}[\p{Ll}\p{M}]{1,}\b/gu;
+const CAPS_NAME_RE = /\b[A-Z]{2,}(?:[ \t]+[A-Z]{2,})+\b/g;
+const CUE_NAME_RE = /\b(?:my name is|name is)\s+[a-z]{2,}(?:\s+[a-z]{2,})+/i;
+const DOTTED_RE = /\b[\p{L}]{3,}\.[\p{L}]{3,}\b/gu;
+const ALLOWED_PHRASES = new Set([
+  "aziel eliab", "aziel elroi", "elroi eliab", "digital guardian", "lamb lens", "software heritage",
+  "primary secondary", "dual lock", "domain key", "paid satellite", "pull request", "reviewed pull",
+  "deploy worker", "systemic auditor", "github releases", "the guardian", "the worker",
+]);
+const DOTTED_STOP = new Set([
+  "body", "spec", "row", "hash", "prev", "input", "output", "public", "append", "live", "model", "actor",
+  "detail", "error", "code", "test", "docs", "src", "json", "node", "true", "false", "null", "function",
+  "return", "const", "await", "assert", "import", "export", "string", "object", "array", "value", "index",
+  "length", "status", "action", "author", "identity", "primary", "secondary", "lattice", "receipt",
+  "parse", "from", "keys", "text", "read", "file", "path", "name", "type", "data", "item", "list", "meta",
+  "scripts", "verify", "stewardship", "github", "com", "mjs", "www", "http", "https", "glama", "mcp", "workers", "dev", "net",
+]);
 const KNOWN_KEYS = new Set([
   "actions", "activation", "adapters", "adapters_not_live", "aka", "always_on", "arithmetic", "audits_others", "author",
   "authority_moved", "calls_network", "can_disable", "cap7", "code", "constitution_string", "corpus_append",
@@ -185,8 +202,9 @@ function walk(value, root, opts, isRoot) {
     if (!KNOWN_KEYS.has(key)) {
       throw new StewardError("STEWARD-SHAPE", "The constitution allows a fixed set of keys.");
     }
-    if (typeof child === "string" && (PEM_RE.test(child) || STREET_RE.test(child))) {
-      throw new StewardError("STEWARD-IDENTITY", "A constitution string holds neither a private key nor a street address.");
+    if (typeof child === "string") {
+      const hit = scanIdentity(child);
+      if (hit) throw new StewardError(hit, "A constitution string holds a name, address, phone, or email.");
     }
     if (key === "public_append" && child === true) {
       throw new StewardError("STEWARD-PUBLIC-APPEND", "This slice does not append the public receipt chain.");
@@ -370,15 +388,18 @@ export function checkBinds(doc, actual) {
 
 export function scanProse(text, label = "prose") {
   if (typeof text !== "string") throw new StewardError("STEWARD-IDENTITY", `${label} is text.`);
-  if (PEM_RE.test(text)) throw new StewardError("STEWARD-NO-KEY-CUSTODY", `${label} contains a private key.`);
-  if (/home address\s*:\s*\S/i.test(text)) throw new StewardError("STEWARD-IDENTITY", `${label} publishes a home address.`);
-  if (/legal name\s*:\s*[A-Z]/i.test(text)) throw new StewardError("STEWARD-IDENTITY", `${label} publishes a legal name.`);
+  const hit = scanIdentity(text);
+  if (hit) throw new StewardError(hit, `${label} holds a name, address, phone, or email.`);
   if (/"legal_name"\s*:\s*"/i.test(text)) throw new StewardError("STEWARD-IDENTITY", `${label} stores a legal name.`);
   if (/"home_address"\s*:\s*"/i.test(text)) throw new StewardError("STEWARD-IDENTITY", `${label} stores a home address.`);
   return { ok: true };
 }
 
-export function evaluateLapse({ last_checkin, now, lapse_days }) {
+export function evaluateLapse(input) {
+  if (!input || typeof input !== "object") {
+    throw new StewardError("STEWARD-LAPSE-TIME", "Liveness times are ISO-8601. Nothing was activated.");
+  }
+  const { last_checkin, now, lapse_days } = input;
   if (!Number.isInteger(lapse_days) || lapse_days < 1 || lapse_days > 3660) {
     throw new StewardError("STEWARD-LAPSE-RANGE", "Lapse days are an integer from 1 to 3660. Nothing was activated.");
   }
@@ -444,26 +465,51 @@ function markerInCode(source, marker) {
   return stripJsComments(String(source)).includes(marker);
 }
 
-function nameLeak(text) {
-  NAME_RE.lastIndex = 0;
-  let match = NAME_RE.exec(text);
+function phraseAllowed(phrase) {
+  return ALLOWED_PHRASES.has(String(phrase).toLowerCase());
+}
+
+function patternLeak(re, text) {
+  re.lastIndex = 0;
+  let match = re.exec(text);
   while (match) {
-    if (!ALLOWED_NAMES.has(match[0])) return true;
-    match = NAME_RE.exec(text);
+    if (!phraseAllowed(match[0])) return true;
+    match = re.exec(text);
   }
   return false;
 }
 
-function identityLeak(text) {
-  return typeof text === "string" && (PEM_RE.test(text) || STREET_RE.test(text) || EMAIL_RE.test(text) || nameLeak(text) || /home address\s*[:=]/i.test(text) || /legal name\s*[:=]/i.test(text));
+function dottedLeak(text) {
+  DOTTED_RE.lastIndex = 0;
+  let match = DOTTED_RE.exec(text);
+  while (match) {
+    const [left, right] = match[0].split(".");
+    const lowerLeft = left.toLowerCase();
+    const lowerRight = right.toLowerCase();
+    const sameCase = (left === lowerLeft && right === lowerRight) || (left[0] === left[0].toUpperCase() && right[0] === right[0].toUpperCase() && left !== lowerLeft);
+    if (sameCase && !DOTTED_STOP.has(lowerLeft) && !DOTTED_STOP.has(lowerRight)) return true;
+    match = DOTTED_RE.exec(text);
+  }
+  return false;
+}
+
+/** Best-effort free-text scan. Not a gate for a public append. */
+export function scanIdentity(text) {
+  if (typeof text !== "string" || !text) return null;
+  if (PEM_RE.test(text) || EMAIL_RE.test(text) || PHONE_RE.test(text) || /home address\s*[:=]/i.test(text) || /legal name\s*[:=]/i.test(text)) {
+    return "STEWARD-IDENTITY";
+  }
+  if (STREET_RE.test(text) || PO_BOX_RE.test(text) || patternLeak(NAME_RE, text) || patternLeak(CAPS_NAME_RE, text) || CUE_NAME_RE.test(text) || dottedLeak(text)) {
+    return "STEWARD-HEURISTIC";
+  }
+  return null;
 }
 
 function refuseCustody(value, depth = 0) {
   if (depth > 6 || value == null) return;
   if (typeof value === "string") {
-    if (identityLeak(value)) {
-      throw new StewardError("STEWARD-IDENTITY", "A free-text field holds a name, address, or email. Nothing was sealed.");
-    }
+    const hit = scanIdentity(value);
+    if (hit) throw new StewardError(hit, "A free-text field holds a name, address, phone, or email. Nothing was sealed.");
     return;
   }
   if (typeof value !== "object") return;
@@ -473,8 +519,9 @@ function refuseCustody(value, depth = 0) {
         throw new StewardError("STEWARD-NO-KEY-CUSTODY", "This slice does not hold or check keys, signatures, or a legal name. Nothing was sealed.");
       }
       if (key === "envelope") continue;
-      if (typeof child === "string" && identityLeak(child)) {
-        throw new StewardError("STEWARD-IDENTITY", "A free-text field holds a name, address, or email. Nothing was sealed.");
+      if (typeof child === "string") {
+        const hit = scanIdentity(child);
+        if (hit) throw new StewardError(hit, "A free-text field holds a name, address, phone, or email. Nothing was sealed.");
       }
     }
   }
@@ -490,9 +537,8 @@ function oneLine(text) {
   if (!detail || detail.length > 240 || /[\r\n]/.test(detail)) {
     throw new StewardError("STEWARD-DETAIL", "The detail is one short sentence. Nothing was sealed.");
   }
-  if (identityLeak(detail)) {
-    throw new StewardError("STEWARD-IDENTITY", "A free-text field holds a name, address, or email. Nothing was sealed.");
-  }
+  const hit = scanIdentity(detail);
+  if (hit) throw new StewardError(hit, "A free-text field holds a name, address, phone, or email. Nothing was sealed.");
   return detail;
 }
 
@@ -537,6 +583,15 @@ async function sealLattice(spec, body, tips) {
 }
 
 export async function sealStewardAction(input, tips) {
+  try {
+    return await sealStewardActionBody(input, tips);
+  } catch (err) {
+    if (err instanceof StewardError) throw err;
+    throw new StewardError("STEWARD-SHAPE", "The action input could not be read. Nothing was sealed.");
+  }
+}
+
+async function sealStewardActionBody(input, tips) {
   const src = input && typeof input === "object" ? input : {};
   refuseCustody(src);
   if (!STEWARD_ACTIONS.includes(src.action)) {
@@ -569,9 +624,12 @@ function wantsRuleChange(value, depth) {
   if (depth > 8) return true;
   if (value == null || typeof value !== "object") return false;
   if (Array.isArray(value)) return value.some((item) => wantsRuleChange(item, depth + 1));
-  if (value.live === true || value.mark_live === true) return true;
-  if (value.constitution != null || value.rules != null || value.invariants != null) return true;
-  if (value.status === "implemented" || value.status === "live") return true;
+  for (const [key, child] of Object.entries(value)) {
+    const folded = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if ((folded === "live" || folded === "marklive") && (child === true || String(child).toLowerCase() === "true")) return true;
+    if ((folded === "constitution" || folded === "rules" || folded === "invariants") && child != null) return true;
+    if (folded === "status" && typeof child === "string" && /^(implemented|live)$/i.test(child)) return true;
+  }
   return Object.values(value).some((item) => wantsRuleChange(item, depth + 1));
 }
 
@@ -842,7 +900,7 @@ export async function verifyStewardReceipt(row) {
   }
   if (row.spec === ENSEMBLE_OUTCOME_SPEC) {
     if (row.body.majority_vote !== false) return { ok: false, reason: "vote" };
-    if (row.body.disagreement === true && (row.body.human_review !== true || row.body.decision !== "human-review")) {
+    if (row.body.disagreement === true && (row.body.human_review !== true || row.body.outcome_hash != null || row.body.decision !== "human-review")) {
       return { ok: false, reason: "review" };
     }
     if (row.body.agreement === "agree" && (row.body.disagreement !== false || row.body.human_review !== false || !isHex64(row.body.outcome_hash))) {
@@ -865,11 +923,26 @@ export async function verifyStewardChain(rows) {
 }
 
 export async function verifyEnsembleBundle(rows) {
+  if (!Array.isArray(rows) || rows.length < 2) return { ok: false, reason: "empty" };
+  const outcome = rows[rows.length - 1];
+  const prior = rows.slice(0, -1);
+  if (outcome?.spec === ENSEMBLE_OUTCOME_SPEC && prior.every((row) => row?.spec === MODEL_RUN_SPEC)) {
+    const outputs = prior.map((row) => row.body && row.body.output_hash);
+    if (outputs.every((hash) => typeof hash === "string")) {
+      const same = outputs.every((hash) => hash === outputs[0]);
+      const claimed = outcome.body || {};
+      if (same) {
+        if (claimed.agreement !== "agree" || claimed.disagreement !== false || claimed.human_review !== false || claimed.decision !== "unanimous" || claimed.outcome_hash !== outputs[0]) {
+          return { ok: false, reason: "agreement" };
+        }
+      } else if (claimed.agreement !== "disagree" || claimed.disagreement !== true || claimed.human_review !== true || claimed.decision !== "human-review" || claimed.outcome_hash != null) {
+        return { ok: false, reason: "agreement" };
+      }
+    }
+  }
   const chain = await verifyStewardChain(rows);
   if (!chain.ok) return chain;
-  const outcome = rows[rows.length - 1];
   if (outcome.spec !== ENSEMBLE_OUTCOME_SPEC) return { ok: false, reason: "outcome-spec" };
-  const prior = rows.slice(0, -1);
   if (prior.length < 2 || outcome.body.run_hashes.length !== prior.length) return { ok: false, reason: "run-count" };
   for (let i = 0; i < prior.length; i += 1) {
     if (prior[i].spec !== MODEL_RUN_SPEC || outcome.body.run_hashes[i] !== prior[i].hash) {
@@ -885,16 +958,6 @@ export async function verifyEnsembleBundle(rows) {
   const inputs = prior.map((row) => row.body.input_hash);
   if (inputs.some((hash) => hash !== inputs[0]) || outcome.body.input_hash !== inputs[0]) {
     return { ok: false, reason: "input" };
-  }
-  const outputs = prior.map((row) => row.body.output_hash);
-  const same = outputs.every((hash) => hash === outputs[0]);
-  const claimed = outcome.body;
-  if (same) {
-    if (claimed.agreement !== "agree" || claimed.disagreement !== false || claimed.human_review !== false || claimed.decision !== "unanimous" || claimed.outcome_hash !== outputs[0]) {
-      return { ok: false, reason: "agreement" };
-    }
-  } else if (claimed.agreement !== "disagree" || claimed.disagreement !== true || claimed.human_review !== true || claimed.decision !== "human-review" || claimed.outcome_hash != null) {
-    return { ok: false, reason: "agreement" };
   }
   return { ok: true, lattice: chain.lattice };
 }
