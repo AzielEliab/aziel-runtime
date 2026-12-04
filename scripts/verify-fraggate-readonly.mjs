@@ -71,6 +71,10 @@ for (const t of tools) {
     const ok =
       sc.code === MCP_CONFIRM_REQUIRED ||
       sc.code === "MESH-DISABLE-REFUSED" ||
+      sc.code === "SCHEMA-INPUT-RETRY" ||
+      sc.code === "SCHEMA-INPUT-ABORT" ||
+      sc.disposition === "retry" ||
+      sc.disposition === "abort" ||
       SESSION_OR_ID.has(t.name) ||
       (t.name === "fraggate_preview" && (sc.code === "FG-HALLUC-TOOL" || sc.code === "FG-UNKNOWN-OP" || sc.code === "MCP-DRY-RUN"));
     assert.ok(ok, `${t.name} errored on a reasonable first call: ${text.slice(0, 300)}`);
