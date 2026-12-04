@@ -368,6 +368,7 @@ ${survivalSkillMarkdown(base)}
 | POST | \`/v1/session/{id}/exec\` | In-process engine for every catalog slug (\`engine_digest\`). Binding-only ops may be per-op proxy_fallback. Hash-chained receipt. |
 | GET | \`/v1/session/{id}/receipt\` | Last receipt (verifiable). Includes engine_digest when local. |
 | GET | \`/v1/session/{id}/receipts\` | Full receipt chain. |
+| GET | \`/v1/session/{id}/proof\` | One-receipt proof bundle (record, neighbour links, Merkle path, sealed head, anchor location and time). |
 | POST | \`/v1/session/{id}/close\` | Seal session. |
 | GET | \`/v1/skill\` | This markdown. Does not increment downloads. |
 | GET | \`/v1/runtime.json\` | Machine manifest. Authority with health: version=${RUNTIME_VERSION}, role=engine-runtime, door=fraggate, top-level registry_digest, all catalog slugs are true engines. Public \`GET /v1/manifest\` is not a path. MCP \`runtime_manifest\` returns this JSON. |
@@ -619,6 +620,7 @@ export function runtimeManifest(origin, products, extra = {}) {
       session_exec: base + "/v1/session/{id}/exec",
       session_receipt: base + "/v1/session/{id}/receipt",
       session_receipts: base + "/v1/session/{id}/receipts",
+      session_proof: base + "/v1/session/{id}/proof",
       session_close: base + "/v1/session/{id}/close",
       session_audit: base + "/v1/session/{id}/audit",
       skill: base + "/v1/skill",
@@ -1246,6 +1248,27 @@ export function runtimeStaticPaths() {
               },
             },
           },
+        },
+      },
+    },
+    "/v1/session/{id}/proof": {
+      get: {
+        operationId: "runtime_session_receipt_proof",
+        summary:
+          "AZRT-RECEIPT-PROOF-1.0 (RIB-068 @interchained, not the model-provenance gate): export one sealed receipt as a hash-linked tamper-evident bundle. The bundle holds the record, prev and next link hashes, the Merkle path, the sealed tip, and the anchor location and time. Those location and time bytes are inside the head hash. Offline usernames and secret fields are omitted, including when the operator token matches. GET /v1/session/{id}/receipt has no token gate and returns the stored receipt. This route uses the lattice entry-pull operator gate: a missing token is allowed, a token in the query is refused, and a presented token must match. The witness log is cited only after the freeze stamp is recomputed and a bounded walk reaches a verified witness head. A caller-supplied witness cannot cite that log. verify proves internal consistency. No later edit holds only when head_hash matches an independently published or witnessed value the verifier compares against. It does not show that the original entry was honest. Cache-Control is no-store. Not LIVE. Not an MCP tool. Cap-7 is not ICANN. Paid satellite stays HELD.",
+        tags: ["session"],
+        parameters: [
+          SESSION_ID_PARAM,
+          { name: "seq", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "1-based receipt seq. seq or hash is required." },
+          { name: "hash", in: "query", required: false, schema: { type: "string" }, description: "Receipt hash. seq or hash is required." },
+        ],
+        responses: {
+          "200": { description: "Proof bundle. live false. No offline username. No secret field." },
+          "400": { description: "PROOF-BAD-QUERY, PROOF-ANCHOR-ABSENT, PROOF-LINK-MISMATCH, PROOF-CHAIN-BROKEN, PROOF-REDACT, PROOF-LIMIT, or TOKEN-QUERY-REFUSED" },
+          "401": { description: "token_mismatch when an operator token is presented and does not match" },
+          "404": { description: "session_not_found or PROOF-NOT-FOUND" },
+          "409": { description: "PROOF-HEAD-UNSEALED, PROOF-TIP-ABSENT, or PROOF-WITNESS-UNCOVERED. The witness log is not cited unless that entry covers the freeze head." },
+          "503": { description: "token_not_configured when a token is presented and RUNTIME_TOKEN is missing" },
         },
       },
     },
