@@ -316,10 +316,12 @@ Kind: `aziel-runtime.shared-memory`. Spec: `AZRT-SHARED-MEMORY-1.0`. Code: `src/
 
 This is its own local file, `memory.jsonl`. It is not a session receipt, not a ForgeReceipts body, not a ChainLock stamp, and not a FragGate ledger row. `live` is false.
 
-Each row records `writer_agent_id`, `written_at`, `content_hash`, and `prev_hash`. The row hash is SHA-256 of the canonical body. The log is hash-linked and tamper-evident. An update appends a row whose `supersedes` is `supersedes:<row hash>` of the previous row for that key. The prior row stays in the file. A read of the key returns every row and the agent that wrote it.
+Each row records `writer_agent_id`, `written_at`, `content_hash`, and `prev_hash`. `writer_agent_id` and `written_at` are caller-asserted. They are not authenticated. The row hash is SHA-256 of the canonical body. The log is hash-linked and tamper-evident. An update appends a row whose `supersedes` is `supersedes:<row hash>` of the previous row for that key. The prior row stays in the file. A read of the key returns every row and the agent id the caller asserted.
+
+verify detects a mid-chain edit, delete, or reorder. It does not detect tail truncation, an emptied file, or a full-chain rewrite unless the tip hash is anchored elsewhere.
 
 RIB-067 on this log is the @sojoerner shared-memory receipt (2026-11-26). Section 10 also uses the label RIB-067 for the ack clock (@smperng). The two logs do not read each other.
 
-An offline account name is refused as `writer_agent_id` and is not copied into the row or the refusal. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not an MCP tool.
+At write time, an id equal to this machine's account name is refused as `writer_agent_id` and is not copied into the row or the refusal. `verify` does not apply that refusal. Do not store secrets in shared memory. There is no size cap on the file, and each write rewrites the whole file. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not an MCP tool.
 
 ---

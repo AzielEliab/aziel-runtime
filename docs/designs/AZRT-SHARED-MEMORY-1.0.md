@@ -16,28 +16,32 @@ Each write appends one row to `memory.jsonl` in a directory the caller picks. Th
 
 | field | meaning |
 |---|---|
-| `writer_agent_id` | the agent that wrote the row |
-| `written_at` | UTC time of the write |
+| `writer_agent_id` | caller-asserted agent id. Not authenticated. |
+| `written_at` | caller-asserted UTC time. Not authenticated. |
 | `content_hash` | SHA-256 of the content text |
 | `prev_hash` | hash of the previous row in the file, or 64 zeroes for the first row |
 
 The row hash is SHA-256 of the canonical body. The hash field itself is outside that body.
 
-An agent id that matches the machine account name is refused. The refusal does not copy that name. The row does not grow a username field.
+At write time, an agent id that matches this machine's account name is refused. The refusal does not copy that name. The row does not grow a username field. `verify` does not apply that refusal.
 
 ## Overwrite
 
 An update appends a new row. It does not edit the earlier row. The new row's `supersedes` is `supersedes:<row hash>`, naming the previous row for that same memory key. `prev_hash` still links the file in append order, which may be a different key's row when other writes landed in between.
 
-The prior row stays in the file. A later read of the key returns every row, including which agent wrote each one.
+The prior row stays in the file. A later read of the key returns every row, including the caller-asserted agent id on each one.
 
 ## Verify
 
 `verify` recomputes `content_hash` and the row hash, then walks `prev_hash` and each `supersedes` link. A changed row fails closed (`MEM-VERIFY-FAIL`). A further write on a broken file is refused (`MEM-CHAIN-BROKEN`) and appends nothing. The broken rows stay readable.
 
+verify detects a mid-chain edit, delete, or reorder. It does not detect tail truncation, an emptied file, or a full-chain rewrite unless the tip hash is anchored elsewhere.
+
 ## Local
 
 The store is the local file. This module does not open a network connection and does not add a hosted database. Two handles on the same directory share the file.
+
+Do not store secrets in shared memory. There is no size cap on the file, and each write rewrites the whole file. One content string is refused past 65536 characters.
 
 A `cap-7` or `.aziel` string on a key is a name (`names_only: true`, `resolved: false`). It is not looked up. Cap-7 is not ICANN. Paid satellite stays HELD.
 

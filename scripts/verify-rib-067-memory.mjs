@@ -4,14 +4,17 @@
  * A changed row fails verify. No network. Status stays off.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
+import { canonicalize } from "../src/session-core.js";
 import {
   GENESIS_PREV,
+  LOCK_MAX_AGE_MS,
   SHARED_MEMORY_FILE,
   SHARED_MEMORY_LIVE,
   openSharedMemory,
@@ -49,6 +52,24 @@ function leaksAccount(value) {
 
 const A = "2026-11-26T20:46:40.000Z";
 const B = "2026-11-26T20:47:40.000Z";
+const AGENT_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
+
+function rehash(row) {
+  const { hash: _hash, ...body } = row;
+  const hash = createHash("sha256").update(canonicalize(body), "utf8").digest("hex");
+  return { ...body, hash };
+}
+
+function deadPid() {
+  for (let pid = 1_000_000; pid < 1_000_200; pid++) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err.code === "ESRCH") return pid;
+    }
+  }
+  return null;
+}
 
 // Agent B overwrites agent A. A's row stays, and B's row names it.
 {
@@ -178,10 +199,114 @@ const B = "2026-11-26T20:47:40.000Z";
   n++;
 }
 
+// verify is machine-independent. The account-name refusal stays at write time.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const store = await openSharedMemory(dir);
+  const saved = {
+    USER: process.env.USER,
+    LOGNAME: process.env.LOGNAME,
+    USERNAME: process.env.USERNAME,
+  };
+  process.env.USER = "agent-z";
+  process.env.LOGNAME = "agent-z";
+  process.env.USERNAME = "agent-z";
+  try {
+    const first = await store.write({ key: "note", content: "from-a", writer_agent_id: "agent-a", written_at: A });
+    assert.equal(first.ok, true);
+    const planted = rehash({ ...first.row, writer_agent_id: "agent-z" });
+    const file = join(dir, SHARED_MEMORY_FILE);
+    await writeFile(file, JSON.stringify(planted) + "\n");
+    const verdict = await store.verify();
+    assert.equal(verdict.ok, true, JSON.stringify(verdict.failures));
+    assert.equal(verifyRows([planted]).ok, true);
+    const refused = await store.write({ key: "note", content: "nope", writer_agent_id: "agent-z", written_at: B });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, "MEM-AGENT-REFUSED");
+    assert.equal(refused.written, false);
+    assert.equal(leaksAccount(refused), false);
+    assert.equal(await readFile(file, "utf8"), JSON.stringify(planted) + "\n");
+    const account = userInfo().username.toLowerCase();
+    if (AGENT_RE.test(account)) {
+      const named = rehash({ ...planted, writer_agent_id: account });
+      assert.equal(verifyRows([named]).ok, true);
+      const blocked = await store.write({ key: "note", content: "nope", writer_agent_id: account, written_at: B });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.code, "MEM-AGENT-REFUSED");
+      assert.equal(leaksAccount(blocked), false);
+    }
+  } finally {
+    for (const key of Object.keys(saved)) {
+      if (saved[key] == null) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+  n++;
+}
+
+// A dead pid, or a lock older than the bound, is removed. A live fresh lock stays.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const store = await openSharedMemory(dir);
+  const lock = join(dir, ".write.lock");
+  const dead = deadPid();
+  assert.equal(typeof dead, "number");
+  await writeFile(lock, JSON.stringify({ pid: dead, at: Date.now() }));
+  const recovered = await store.write({ key: "note", content: "after-dead-lock", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.written, true);
+  await writeFile(lock, JSON.stringify({ pid: process.pid, at: Date.now() - LOCK_MAX_AGE_MS - 1000 }));
+  const aged = await store.write({ key: "note", content: "after-old-lock", writer_agent_id: "agent-b", written_at: B });
+  assert.equal(aged.ok, true);
+  assert.equal(aged.row.supersedes, `supersedes:${recovered.row.hash}`);
+  await writeFile(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  const busy = await store.write({ key: "note", content: "blocked", writer_agent_id: "agent-a", written_at: B });
+  assert.equal(busy.ok, false);
+  assert.equal(busy.code, "MEM-STORE-BUSY");
+  assert.equal(busy.written, false);
+  const held = await readFile(lock, "utf8");
+  assert.equal(JSON.parse(held).pid, process.pid);
+  assert.equal(leaksAccount(held), false);
+  await unlink(lock);
+  const view = await store.history("note");
+  assert.deepEqual(view.writers, ["agent-a", "agent-b"]);
+  n++;
+}
+
+// A prefix still verifies. Dropping the tail, or emptying the file, is outside this check.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const store = await openSharedMemory(dir);
+  const first = await store.write({ key: "note", content: "from-a", writer_agent_id: "agent-a", written_at: A });
+  await store.write({ key: "note", content: "from-b", writer_agent_id: "agent-b", written_at: B });
+  const file = join(dir, SHARED_MEMORY_FILE);
+  await writeFile(file, JSON.stringify(first.row) + "\n");
+  assert.equal((await store.verify()).ok, true);
+  await writeFile(file, "");
+  assert.equal((await store.verify()).ok, true);
+  assert.equal((await store.verify()).rows, 0);
+  n++;
+}
+
 assert.equal(SHARED_MEMORY_LIVE, false);
 assert.equal(PUBLIC_MCP_TOOLS.length, 36);
 const src = read("src/shared-memory.js");
 const paper = read("docs/designs/AZRT-SHARED-MEMORY-1.0.md");
+const schema = read("docs/2.0/RECEIPT-SCHEMA.md");
+const verifySrc = src.slice(src.indexOf("export function verifyRows"), src.indexOf("function checkInput"));
+assert.equal(verifySrc.includes("offlineAccountNames"), false);
+assert.equal(verifySrc.includes("userInfo"), false);
+const checkAt = src.indexOf("function checkInput");
+assert.match(src.slice(checkAt - 500, checkAt + 900), /caller-asserted/);
+assert.match(src.slice(checkAt, checkAt + 900), /offlineAccountNames/);
+const limit = "verify detects a mid-chain edit, delete, or reorder. It does not detect tail truncation, an emptied file, or a full-chain rewrite unless the tip hash is anchored elsewhere.";
+assert.ok(paper.includes(limit));
+assert.ok(schema.includes(limit));
+assert.match(paper, /caller-asserted/);
+assert.match(schema, /caller-asserted/);
+assert.match(paper, /Do not store secrets in shared memory/);
+assert.match(paper, /There is no size cap on the file, and each write rewrites the whole file/);
+assert.match(schema, /Do not store secrets in shared memory/);
 for (const text of [src, paper]) {
   assert.equal(/\bsigned\b/i.test(text), false);
   assert.equal(/\bimmutable\b/i.test(text), false);

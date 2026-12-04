@@ -2,9 +2,18 @@
  * AZRT-SHARED-MEMORY-1.0 — RIB-067 shared local memory write receipts.
  *
  * Several agents share one local file. Each write appends a hash-linked,
- * tamper-evident receipt: who wrote the row, when, the content hash, and the
+ * tamper-evident receipt. writer_agent_id and written_at are caller-asserted.
+ * They are not authenticated. The row also carries the content hash and the
  * previous row hash. An update appends a new row that names the row it
  * supersedes. The prior row stays in the file.
+ *
+ * Do not store secrets in this file. There is no size cap on the file, and
+ * each write rewrites the whole file. One content string is refused past
+ * CONTENT_CAP characters.
+ *
+ * verify detects a mid-chain edit, delete, or reorder. It does not detect
+ * tail truncation, an emptied file, or a full-chain rewrite unless the tip
+ * hash is anchored elsewhere.
  *
  * This is not the ack-clock use of the label RIB-067 (AZRT-ACK-CLOCK-1.0).
  * Status stays off (live: false). No network. No hosted database.
@@ -13,7 +22,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { canonicalize } from "./session-core.js";
@@ -26,6 +35,8 @@ export const SHARED_MEMORY_FILE = "memory.jsonl";
 export const GENESIS_PREV = "0".repeat(64);
 export const SHARED_MEMORY_LIVE = false;
 export const CONTENT_CAP = 65536;
+/** A lock older than this, or held by a dead pid, is abandoned and may be removed. */
+export const LOCK_MAX_AGE_MS = 30_000;
 
 const AGENT_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -124,6 +135,38 @@ function queue(key, fn) {
   return run;
 }
 
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+/** A lock is abandoned when its pid is dead or its recorded time is past LOCK_MAX_AGE_MS. */
+async function lockStale(lockPath) {
+  let info;
+  try {
+    info = await stat(lockPath);
+  } catch (err) {
+    if (err.code === "ENOENT") return false;
+    throw err;
+  }
+  let recorded = null;
+  try {
+    const parsed = JSON.parse(await readFile(lockPath, "utf8"));
+    if (parsed && typeof parsed.pid === "number" && typeof parsed.at === "number") recorded = parsed;
+  } catch {
+    recorded = null;
+  }
+  const at = recorded ? recorded.at : info.mtimeMs;
+  if (!Number.isFinite(at) || Date.now() - at > LOCK_MAX_AGE_MS) return true;
+  if (!recorded) return false;
+  return !pidAlive(recorded.pid);
+}
+
 async function withFileLock(dir, fn) {
   const lockPath = join(dir, ".write.lock");
   const start = Date.now();
@@ -133,11 +176,16 @@ async function withFileLock(dir, fn) {
       fh = await open(lockPath, "wx");
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
+      if (await lockStale(lockPath)) {
+        await unlink(lockPath).catch(() => {});
+        continue;
+      }
       if (Date.now() - start > 2000) return refuse("MEM-STORE-BUSY", "The local store lock is busy.");
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   }
   try {
+    await fh.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }));
     return await fn();
   } finally {
     await fh.close();
@@ -180,7 +228,11 @@ function failure(seq, code) {
 }
 
 /**
- * Recompute every row hash and walk prev_hash. A changed row fails closed.
+ * Recompute every row hash and walk prev_hash.
+ * Detects a mid-chain edit, delete, or reorder.
+ * Does not detect tail truncation, an emptied file, or a full-chain rewrite
+ * unless the tip hash is anchored elsewhere.
+ * Does not read this machine's account name. writer_agent_id is caller-asserted.
  * @param {unknown} rows
  */
 export function verifyRows(rows) {
@@ -213,9 +265,6 @@ export function verifyRows(rows) {
     if (row.seq !== seq) failures.push(failure(seq, "MEM-SEQ"));
     if (typeof row.key !== "string" || !KEY_RE.test(row.key)) failures.push(failure(seq, "MEM-KEY-REFUSED"));
     if (typeof row.writer_agent_id !== "string" || !AGENT_RE.test(row.writer_agent_id)) failures.push(failure(seq, "MEM-AGENT-REFUSED"));
-    if (typeof row.writer_agent_id === "string" && offlineAccountNames().has(row.writer_agent_id.toLowerCase())) {
-      failures.push(failure(seq, "MEM-AGENT-REFUSED"));
-    }
     if (normalizeTime(row.written_at) !== row.written_at) failures.push(failure(seq, "MEM-TIME-REFUSED"));
     if (typeof row.content !== "string") failures.push(failure(seq, "MEM-CONTENT-REFUSED"));
     else if (row.content_hash !== sha256Hex(row.content)) failures.push(failure(seq, "MEM-CONTENT-HASH"));
@@ -246,6 +295,11 @@ export function verifyRows(rows) {
   return { ok: true, ...base, failures, rows: rows.length };
 }
 
+/**
+ * writer_agent_id and written_at are caller-asserted. They are not authenticated.
+ * An id equal to this machine's account name is refused here, at write time only.
+ * verify does not apply that refusal, so the same file checks the same on any machine.
+ */
 function checkInput(input) {
   const src = input && typeof input === "object" ? input : {};
   if (typeof src.key !== "string" || !src.key) return refuse("MEM-KEY-ABSENT", "A memory key is required.");
