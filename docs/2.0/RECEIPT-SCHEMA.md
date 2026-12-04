@@ -311,3 +311,23 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 `GET /v1/session/{id}/aer` requires no account. `aer1_conformance` is `draft-zambo-aer1-08` with kit `v1.4.0` result `43/43`. `aer1_chain_corpus` is `not_in_v1.4.0_tag`. Paper: [AZRT-RIB-021-022-025](../designs/AZRT-RIB-021-022-025.md).
 
 ---
+
+## 12. Decision-level error budget (AZRT-DECISION-BUDGET-1.0, not live)
+
+Kind: `aziel-runtime.decision-budget`. Spec: `AZRT-DECISION-BUDGET-1.0`. Code: `src/decision-budget.js`. Tests: `scripts/verify-decision-budget.mjs`. Paper: [AZRT-DECISION-BUDGET-1.0](../designs/AZRT-DECISION-BUDGET-1.0.md).
+
+This is its own hash-linked log. It is not a session receipt, not a ForgeReceipts body, not a ChainLock stamp, and not a FragGate ledger row. Hash is SHA-256 of `canonicalize(receipt without hash)`, the same canonicalizer as session receipts. The receipt is sealed and tamper-evident. `live` is false. `spec_status` is `not-live`.
+
+A row sealed before this kind exists is unchanged. This kind does not add keys to those canonical bytes.
+
+Events: `decision`, `budget_report`.
+
+A `decision` row records `agent_version`, `decision_class` (`action`, `refusal`, `rollback`, `checkpoint_miss`, `reversed`), and `ts_ms`. `policy_checkpoint_miss` is the checkpoint-miss class. `readBudget` is read-only. Per agent version and per `window_ms` window it counts `total_actions`, `actions`, `refusals`, `rollbacks`, `checkpoint_misses`, and `reversed` from decision rows only. A budget-report row is not an action. A caller-supplied tally is not a count.
+
+Caps are parts per million: `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, `max_reversed_rate`. A class is over budget when `count * 1_000_000 > cap_ppm * total_actions`. Equal to the cap stays within budget. While the latest window for a version is over budget, `canary` is true and `promote` is false. That flag stops promoting the version. A chain that does not verify holds the canary and seals nothing further.
+
+`sealBudgetReport` recomputes the rows and appends one `budget_report`. Verify recomputes those rows from the decision receipts before the report. A mismatch is `BUDGET-REPORT-DIVERGE`.
+
+A rollback row records that an agent action was rolled back. It does not remove or rewrite a receipt.
+
+Cap-7 and `.aziel` strings on a row stay names (`name_resolved: false`). The sealed `boundary` says Cap-7 is not ICANN and not a public egress IP. `paid_sat` is `HELD`. Not a Softwares card. Not an MCP tool. Not a public door.
