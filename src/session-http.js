@@ -96,6 +96,21 @@ function bodyHasOperatorToken(body) {
   return Boolean(body.runtime_token || body.RUNTIME_TOKEN || body.operator_token || body.aziel_runtime_token);
 }
 
+async function scopeBlock(request, env, name, args, json) {
+  const { refuseIfOutOfScope } = await import("./receipt-guard.js");
+  const { storeFor } = await import("./chainlock/store.js");
+  const blocked = await refuseIfOutOfScope({
+    store: env && env.CHAINLOCK ? storeFor(env) : null,
+    request,
+    name,
+    args,
+    schemaHash: currentSchemaHash(),
+    env,
+  });
+  if (!blocked) return null;
+  return json(blocked.body, blocked.status);
+}
+
 function gateSessionMutate(request, env, json) {
   const url = new URL(request.url);
   if (!isSessionMutatePath(url.pathname, request.method)) return null;
@@ -148,6 +163,8 @@ export async function handleSessionRequest(request, env, deps) {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
     if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json);
+    const openScope = await scopeBlock(request, env, "runtime_session_open", body, json);
+    if (openScope) return openScope;
     const { recorderOf } = await import("./audit-path.js");
     const namedRecorder = body.recorder != null || body.audit_health != null;
     const expect = await expectSpecOf(body.expect);
@@ -208,6 +225,8 @@ export async function handleSessionRequest(request, env, deps) {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
     if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json);
+    const policyScope = await scopeBlock(request, env, "runtime_session_policy", body, json);
+    if (policyScope) return policyScope;
     return copyJson(
       await stubFetch(env, id, "policy", {
         method: "POST",
@@ -292,6 +311,8 @@ export async function handleSessionRequest(request, env, deps) {
     } catch {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
+    const closeScope = await scopeBlock(request, env, "runtime_session_close", closeBody, json);
+    if (closeScope) return closeScope;
     const verdict = verdictOf(closeBody.verdict);
     if (verdict && verdict.ok === false) return json(verdict, 400);
     return copyJson(
@@ -450,6 +471,8 @@ async function handleExec(request, env, id, { json, PRODUCTS, BY_SLUG, upstreamF
     return json({ error: "invalid JSON", code: "bad_json" }, 400);
   }
   if (bodyHasOperatorToken(body) || bodyHasOperatorToken(body.payload)) return bodyTokenRefuse(json);
+  const execScope = await scopeBlock(request, env, "runtime_session_exec", body, json);
+  if (execScope) return execScope;
   let slug = String(body.slug || body.product || "").trim().toLowerCase();
   let op = String(body.op || "").trim();
   let payload = body.payload !== undefined ? body.payload : {};

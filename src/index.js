@@ -4245,6 +4245,20 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
     if (isAzGeneratorHallucSlug(args.slug || args.name || args.product)) {
       return json({ ...azGeneratorCallRefuse(), door: "fraggate" }, 400, extra);
     }
+    // Scope and confirm run before background, job_id, and dry_run. A read token
+    // cannot start a job that MCP would refuse TOOL-OUT-OF-SCOPE.
+    const scopeGuard = await import("./receipt-guard.js");
+    const blocked = await scopeGuard.refuseIfOutOfScope({
+      store: env && env.CHAINLOCK ? storeFor(env) : null,
+      request,
+      name: "fraggate_call",
+      args,
+      schemaHash: await toolsSchemaHash(),
+      env,
+    });
+    if (blocked) {
+      return json({ ...blocked.body, infra: refuseInfra(), ...confirmConsentHonesty() }, blocked.status, extra);
+    }
     if (isTruthyFlag(args.dry_run) && (isTruthyFlag(args.background) || args.job_id)) {
       const preview = previewCatalogAdmission(args, registry, BY_SLUG);
       if (preview && preview.proceed === false) {

@@ -16,6 +16,7 @@ import { PAID_SATELLITE_HELD } from "../src/qnm-honesty.js";
 import {
   ACK_CLOCK_SPEC,
   CONFIRM_REQUIRED,
+  COST_FIXTURE_NAME,
   COST_HELD,
   COST_INCURRING_TOOLS,
   PAID_PROVIDER_ENABLED,
@@ -29,7 +30,10 @@ import {
   assessDeclared,
   boundary,
   declareToolScope,
+  runCostFixture,
 } from "../src/tool-scope.js";
+import { sha256Hex } from "../src/session-core.js";
+import { boundRequestedTool, sealRefusal } from "../src/receipt-guard.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const READ = "read-scope-token";
@@ -102,8 +106,12 @@ assert.equal(opList.result.tools.length, 36, "operator tools/list stays 36");
 assert.equal(opList.result._meta["aziel/tool_scope"].scope, "operator");
 
 const stranger = await mcp(opEnv, "tools/list", {}, { authorization: "Bearer not-a-scope-token" });
-assert.equal(stranger.result.tools.length, 36, "an unrecognized token keeps the public list");
-assert.equal(stranger.result._meta["aziel/tool_scope"].scope, "public");
+assert.ok(stranger.result.tools.length < 36, "an unrecognized bearer is not the public list");
+assert.equal(stranger.result._meta["aziel/tool_scope"].scope, "read");
+assert.equal(stranger.result.tools.every((t) => t.risk_tier === RISK_READ), true);
+const malformed = await mcp(opEnv, "tools/list", {}, { authorization: "Basic not-a-bearer" });
+assert.equal(malformed.result._meta["aziel/tool_scope"].scope, "read");
+assert.ok(malformed.result.tools.length < 36);
 
 const readList = await mcp(opEnv, "tools/list", {}, { "x-aziel-runtime-token": READ });
 assert.equal(readList.result._meta["aziel/tool_scope"].scope, "read");
@@ -212,6 +220,110 @@ const exec = await commitExec(session, { intent, status: 200, latencyMs: 1, requ
 assert.equal(exec.risk_tier, RISK_HIGH);
 assert.equal(exec.cost_incurring, false);
 assert.equal((await verifyChainStrict(session.receipts)).ok, true);
+
+async function http(env, method, path, body, headers = {}) {
+  const res = await handler(
+    new Request("https://aziel-runtime.example" + path, {
+      method,
+      headers: { "content-type": "application/json", ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    env,
+  );
+  return { status: res.status, data: await res.json() };
+}
+
+const bg = await http(opEnv, "POST", "/v1/fraggate/call", {
+  slug: "ark",
+  op: "account_open",
+  background: true,
+}, { authorization: `Bearer ${READ}` });
+assert.equal(bg.data.code, TOOL_OUT_OF_SCOPE);
+assert.notEqual(bg.data.code, "FG-BACKGROUND");
+assert.equal(bg.status, 400);
+assert.equal(bg.data.refusal_receipt.sealed, true);
+assert.equal(bg.data.requested_tool, "fraggate_call");
+assert.match(bg.data.refusal_receipt.requested_tool_sha256, /^[0-9a-f]{64}$/);
+
+const job = await http(opEnv, "POST", "/v1/fraggate/call", {
+  slug: "ark",
+  op: "account_open",
+  job_id: "job_0123456789abcdef",
+}, { authorization: `Bearer ${READ}` });
+assert.equal(job.data.code, TOOL_OUT_OF_SCOPE);
+assert.equal(job.data.refusal_receipt.sealed, true);
+
+const opened = await http(opEnv, "POST", "/v1/session/open", {});
+assert.equal(opened.status, 200, JSON.stringify(opened.data).slice(0, 200));
+const sid = opened.data.session.id;
+const readExec = await http(opEnv, "POST", `/v1/session/${sid}/exec`, {
+  slug: "foldlock",
+  op: "health",
+  payload: {},
+  confirm: true,
+}, { authorization: `Bearer ${READ}` });
+assert.equal(readExec.data.code, TOOL_OUT_OF_SCOPE);
+assert.equal(readExec.data.refusal_receipt.sealed, true);
+assert.equal(readExec.data.requested_tool, "runtime_session_exec");
+const readClose = await http(opEnv, "POST", `/v1/session/${sid}/close`, { confirm: true }, { authorization: `Bearer ${READ}` });
+assert.equal(readClose.data.code, TOOL_OUT_OF_SCOPE);
+assert.equal(readClose.data.refusal_receipt.sealed, true);
+
+const plain = await http(anonEnv, "POST", "/v1/session/open", {});
+const plainExec = await http(anonEnv, "POST", `/v1/session/${plain.data.session.id}/exec`, {
+  slug: "foldlock",
+  op: "health",
+  payload: {},
+});
+assert.equal(plainExec.data.code, CONFIRM_REQUIRED);
+assert.equal(plainExec.data.refusal_receipt.sealed, true);
+const plainClose = await http(anonEnv, "POST", `/v1/session/${plain.data.session.id}/close`, {});
+assert.equal(plainClose.data.code, CONFIRM_REQUIRED);
+
+const gated = envFor({
+  REQUIRE_TOKEN: "1",
+  RUNTIME_TOKEN: OPERATOR,
+  RUNTIME_READ_TOKEN: READ,
+  RUNTIME_WRITE_TOKEN: WRITE,
+});
+const mismatch = await http(gated, "POST", "/v1/session/open", {}, { authorization: "Bearer nope" });
+assert.equal(mismatch.status, 401);
+assert.equal(mismatch.data.code, "token_mismatch");
+const readOpen = await http(gated, "POST", "/v1/session/open", {}, { authorization: `Bearer ${READ}` });
+assert.equal(readOpen.data.code, TOOL_OUT_OF_SCOPE);
+const writeOpen = await http(gated, "POST", "/v1/session/open", {}, { authorization: `Bearer ${WRITE}` });
+assert.equal(writeOpen.status, 200, JSON.stringify(writeOpen.data).slice(0, 240));
+
+const unpaid = runCostFixture({});
+assert.equal(unpaid.code, CONFIRM_REQUIRED);
+assert.equal(unpaid.provider_called, false);
+assert.equal(unpaid.paid_provider_enabled, false);
+assert.equal(unpaid.executed, false);
+const paid = runCostFixture({ confirm: true, dry_run: true });
+assert.equal(paid.code, COST_HELD);
+assert.equal(paid.provider_called, false);
+assert.equal(paid.paid_provider_enabled, false);
+assert.equal(PUBLIC_MCP_TOOLS.includes(COST_FIXTURE_NAME), false);
+assert.equal(COST_INCURRING_TOOLS.includes(COST_FIXTURE_NAME), false);
+
+const longName = "tool-" + "n".repeat(200);
+const capped = await boundRequestedTool(longName);
+assert.equal(capped.requested_tool.length, 128);
+assert.equal(capped.requested_tool_sha256, await sha256Hex(longName));
+const longReceipt = await sealRefusal(storeFor(anonEnv), {
+  code: CONFIRM_REQUIRED,
+  tool: "fraggate_call",
+  args: {},
+  minuteBucket: 9,
+  extra: { requested_tool: longName, risk_tier: RISK_LOW, cost_incurring: true },
+});
+assert.equal(longReceipt.sealed, true);
+assert.equal(longReceipt.requested_tool, longName.slice(0, 128));
+assert.equal(longReceipt.requested_tool_sha256, capped.requested_tool_sha256);
+const longRow = (await storeFor(anonEnv).loadRecords("refusals")).find((row) => row.refusal && row.refusal.requested_tool_sha256 === capped.requested_tool_sha256);
+assert.ok(longRow);
+assert.equal(longRow.refusal.requested_tool.length, 128);
+assert.equal(JSON.stringify(longRow).includes(longName), false);
 
 const fixture = JSON.parse(readFileSync(new URL("../fixtures/session-receipt-chain.json", import.meta.url), "utf8"));
 assert.equal((await verifyChainStrict(fixture.receipts)).ok, true, "older receipts stay valid");

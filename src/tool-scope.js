@@ -123,26 +123,38 @@ export function declareToolScope(tool) {
 }
 
 /**
- * Absent token and the operator token see the full list.
- * A token that matches neither configured secret stays on that public list.
- * RUNTIME_READ_TOKEN narrows to read_only. RUNTIME_WRITE_TOKEN drops high_risk.
+ * Scope narrows a presented token. It is not a second catalog.
+ * No Authorization and no X-Aziel-Runtime-Token: public, the full list, same as before.
+ * RUNTIME_TOKEN: operator, the full list.
+ * RUNTIME_READ_TOKEN: read_only tools only.
+ * RUNTIME_WRITE_TOKEN: read_only and low_risk_write.
+ * A presented bearer that is missing, malformed, or not one of those secrets is read.
+ * That is never wider than read. It is not the public list.
  */
+function credentialPresented(request) {
+  if (!request || !request.headers || typeof request.headers.get !== "function") return false;
+  const named = request.headers.get("X-Aziel-Runtime-Token") || request.headers.get("x-aziel-runtime-token");
+  if (named != null && String(named).length > 0) return true;
+  const auth = request.headers.get("Authorization") || request.headers.get("authorization") || "";
+  return String(auth).trim().length > 0;
+}
+
 export function effectiveScope(request, env) {
   const presented = extractRuntimeToken(request);
-  if (!presented) return { scope: SCOPE_PUBLIC, narrowed: false };
+  if (!presented && !credentialPresented(request)) return { scope: SCOPE_PUBLIC, narrowed: false };
   const operator = tokenSecret(env);
-  if (operator && timingSafeEqualString(presented, operator)) {
+  if (presented && operator && timingSafeEqualString(presented, operator)) {
     return { scope: SCOPE_OPERATOR, narrowed: false };
   }
   const reader = readToken(env);
-  if (reader && timingSafeEqualString(presented, reader)) {
+  if (presented && reader && timingSafeEqualString(presented, reader)) {
     return { scope: SCOPE_READ, narrowed: true };
   }
   const writer = writeToken(env);
-  if (writer && timingSafeEqualString(presented, writer)) {
+  if (presented && writer && timingSafeEqualString(presented, writer)) {
     return { scope: SCOPE_WRITE, narrowed: true };
   }
-  return { scope: SCOPE_PUBLIC, narrowed: false, unrecognized_token: true };
+  return { scope: SCOPE_READ, narrowed: true, unrecognized_token: true };
 }
 
 export function toolInScope(name, scope) {
@@ -266,9 +278,39 @@ export function assessCall({ name, args, request, env }) {
   });
 }
 
+/** Test-only cost declaration. Not a listed tool. Does not enable a paid provider. */
+export const COST_FIXTURE_NAME = "cost-fixture";
+
+export function assessCostFixture({ confirm = false, dry_run = false } = {}) {
+  return assessDeclared({
+    requested_tool: COST_FIXTURE_NAME,
+    risk_tier: RISK_LOW,
+    cost_incurring: true,
+    effective_risk: RISK_LOW,
+    in_scope: true,
+    confirm: confirm === true,
+    dry_run: dry_run === true,
+  });
+}
+
+export function runCostFixture(opts = {}) {
+  const decision = assessCostFixture(opts);
+  if (decision.ok !== false) {
+    return { ok: false, code: COST_HELD, executed: false, provider_called: false, paid_provider_enabled: false };
+  }
+  return {
+    ...scopeRefuseEnvelope(decision),
+    executed: false,
+    provider_called: false,
+    paid_provider_enabled: false,
+    paid_satellite: "HELD",
+  };
+}
+
 export function scopeRefuseEnvelope(decision) {
   const code = decision && decision.code;
-  const requested = decision && decision.requested_tool ? String(decision.requested_tool) : "";
+  const raw = decision && decision.requested_tool ? String(decision.requested_tool) : "";
+  const requested = raw.length > 128 ? raw.slice(0, 128) : raw;
   let message = "That call was refused. Nothing ran.";
   if (code === CONFIRM_REQUIRED) {
     message = "This call is high_risk or cost_incurring. Retry the same call with confirm:true. Nothing ran.";

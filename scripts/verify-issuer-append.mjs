@@ -132,7 +132,7 @@ for (const [name, fn, body] of [["stale", applyStale, { new_world_version: "w-2"
   assert.equal(ok.status, 200);
   const spec1 = await (await req("GET", `/v1/session/${id}/spec`)).json();
   assert.equal(spec1.state.revoked, true); assert.equal(spec1.state.exec_allowed, false);
-  const ex = await req("POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} });
+  const ex = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} });
   assert.equal(ex.status, 409); assert.equal((await ex.json()).code, "SPEC-REVOKED");
   // GET /spec has no write side: repeated reads leave the chain length unchanged.
   const before = (await (await req("GET", `/v1/session/${id}/receipts`)).json()).receipts.length;

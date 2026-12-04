@@ -508,10 +508,10 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     n++;
 
     seed({ n: 1, build_attest: { artifact_digest: other } });
-    r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} });
+    r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} });
     assert.equal(r.status, 401, "mismatch does not run when the token is missing");
     assert.equal((await r.json()).code, "token_required");
-    r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
+    r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, auth);
     const mismatch = await r.json();
     assert.equal(r.status, 409, JSON.stringify(mismatch));
     assert.equal(mismatch.code, "BUILD-ATTEST-MISMATCH");
@@ -525,7 +525,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     seed({ n: 1 });
     r = await call(env, "POST", `/v1/session/${id}/policy`, { build_attest_strict: true }, auth);
     assert.equal(r.status, 200, JSON.stringify(await r.clone().json()));
-    r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
+    r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, auth);
     const strict = await r.json();
     assert.equal(r.status, 409, JSON.stringify(strict));
     assert.equal(strict.code, "BUILD-ATTEST-NOT-CHECKED");
@@ -541,7 +541,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     seed({ n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "4" } } });
     const o = await opened(env);
     const id = o.session.id;
-    const r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
+    const r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, auth);
     const body = await r.json();
     assert.equal(r.status, 200, JSON.stringify(body));
     assert.equal(body.receipt.event, "exec");
@@ -577,7 +577,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     assert.ok(stopped.receipt.stop.side_effects.some((x) => x.side_effect_status === "completed"));
     // No in-flight intent on this stop, so only the completed effect is kept. A pending intent is recorded unknown by the direct fence test above.
     assert.equal(stopped.receipt.stop.side_effects.some((x) => x.side_effect_status === "unknown"), false);
-    r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
+    r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, auth);
     const after = await r.json();
     assert.equal(r.status, 409, JSON.stringify(after));
     assert.equal(after.code, "SESSION-STOPPED");
@@ -598,7 +598,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     const revoked = await r.json();
     assert.equal(r.status, 200, JSON.stringify(revoked));
     assert.equal(revoked.session.writer_epoch, 2);
-    r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {}, writer_epoch: 1 }, auth);
+    r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {}, writer_epoch: 1 }, auth);
     const fenced = await r.json();
     assert.equal(r.status, 409, JSON.stringify(fenced));
     assert.equal(fenced.code, "STALE-WRITER-FENCED");
@@ -668,12 +668,12 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     seed({ n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "4" } } });
     const o = await opened(env);
     const id = o.session.id;
-    let r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
+    let r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, auth);
     let body = await r.json();
     assert.equal(r.status, 200, JSON.stringify(body));
     assert.equal(body.receipt.build_attest.status, "self_consistent");
     seed({ n: 2, build_attest: { artifact_digest: other, builder_identity: { workflow: "ci.yml", run_id: "4" } } });
-    r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
+    r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, auth);
     body = await r.json();
     assert.equal(r.status, 409, JSON.stringify(body));
     assert.equal(body.code, "BUILD-ATTEST-MISMATCH");
@@ -684,7 +684,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     let calls = 0;
     globalThis.fetch = async () => { calls += 1; throw new Error("offline"); };
     try {
-      r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
+      r = await call(env, "POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} }, auth);
       body = await r.json();
       assert.equal(calls, 1);
       assert.equal(r.status, 200, JSON.stringify(body));

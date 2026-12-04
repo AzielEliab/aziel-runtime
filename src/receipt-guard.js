@@ -283,17 +283,32 @@ export async function boundedSlugOp(slug, op) {
  * capped per door there. Otherwise (MCP / POST /v1/fraggate/call): slug/op are bounded to the registry,
  * the dedupe key leaves the args digest out, and MCP_SEAL_CAP_PER_MIN applies per isolate.
  */
+/** Cap a caller-supplied tool name before it is sealed. The hash is of the full value. */
+export async function boundRequestedTool(value) {
+  if (typeof value !== "string" || value.length === 0) return null;
+  return {
+    requested_tool: value.slice(0, 128),
+    requested_tool_sha256: await sha256Hex(value),
+  };
+}
+
 export async function sealRefusal(store, { code, tool, slug, op, args, goal, prior, context, schemaHash, minuteBucket = Math.floor(Date.now() / 60000), extra = null, trustedNames = false, env = null }) {
   const digest = await argsDigest(args);
   const b = trustedNames ? { slug: slug || null, op: op || null } : await boundedSlugOp(slug, op);
+  let extras = extra && typeof extra === "object" ? { ...extra } : null;
+  let boundTool = null;
+  if (extras && typeof extras.requested_tool === "string") {
+    boundTool = await boundRequestedTool(extras.requested_tool);
+    if (boundTool) extras = { ...extras, ...boundTool };
+  }
   // Addendum (RIB-018 gaps, src/refusal-doors.js): additive kind/surface/door/reason/status/route.
-  const refusal = { spec: REFUSAL_SPEC, code, tool: tool || null, slug: b.slug, op: b.op, args_digest: digest, ...(b.slug_sha256 ? { slug_sha256: b.slug_sha256 } : {}), ...(b.op_sha256 ? { op_sha256: b.op_sha256 } : {}), ...(extra && typeof extra === "object" ? extra : {}) };
+  const refusal = { spec: REFUSAL_SPEC, code, tool: tool || null, slug: b.slug, op: b.op, args_digest: digest, ...(b.slug_sha256 ? { slug_sha256: b.slug_sha256 } : {}), ...(b.op_sha256 ? { op_sha256: b.op_sha256 } : {}), ...(extras || {}) };
   // Bounded key: REST/peer doors keep their finite key; the MCP door keys on code + tool + registry slug/op
   // (or "other") + goal + the prior refusal it follows + minute. The args digest is left out. The goal stays
   // (RIB-018 goal links need one row per goal), so MCP_SEAL_CAP_PER_MIN is the hard per-isolate bound.
   const keyParts = trustedNames
     ? { code, tool, slug, op, digest, goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket }
-    : { code, tool, slug: b.slug || "other", op: b.op || "other", goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket, v: 2 };
+    : { code, tool, slug: b.slug || "other", op: b.op || "other", goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket, v: boundTool ? 3 : 2, ...(boundTool ? { requested_tool_sha256: boundTool.requested_tool_sha256 } : {}) };
   const input = {
     c: REFUSAL_CHAIN,
     k: "refusal",
@@ -354,8 +369,8 @@ export async function sealRefusal(store, { code, tool, slug, op, args, goal, pri
       chain: REFUSAL_CHAIN,
       seq: out.seq + 1,
       h: out.stamp.stamp_sha256,
-      ...(extra && extra.risk_tier ? { risk_tier: extra.risk_tier, cost_incurring: extra.cost_incurring === true } : {}),
-      ...(extra && typeof extra.requested_tool === "string" && extra.requested_tool ? { requested_tool: extra.requested_tool } : {}),
+      ...(extras && extras.risk_tier ? { risk_tier: extras.risk_tier, cost_incurring: extras.cost_incurring === true } : {}),
+      ...(boundTool ? boundTool : {}),
       lattice: out.lattice ? { primary: out.lattice.primary, secondary: out.lattice.secondary } : null,
       replayed: Boolean(out.replayed),
       goal_key: goal ? goal.key : null,
@@ -455,6 +470,7 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   }
   const meta = { goal_key: goal ? goal.key : null, context, schema_hash: schemaHash || null };
   let out;
+  let scopeDecision = null;
   let policyScreen = { ok: true, engaged: false };
   if (!drift) {
     const { preExecScreen, policyScreened, runScreened } = await import("./x-reply-policy.js");
@@ -477,8 +493,8 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       envelope: policyScreen.envelope,
     };
   } else {
-    const { assessCall, scopeReceiptFields, scopeRefuseEnvelope } = await import("./tool-scope.js");
-    const scopeDecision = assessCall({ name, args: src, request, env: runtimeEnv });
+    const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
+    scopeDecision = assessCall({ name, args: src, request, env: runtimeEnv });
     if (scopeDecision.ok === false) {
       const body = scopeRefuseEnvelope(scopeDecision);
       out = { status: 400, text: JSON.stringify(body, null, 2), envelope: body };
@@ -508,7 +524,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   if (code) {
     const policyAttr = env && env.attribution ? { attribution: env.attribution } : null;
     const scopeExtra = scopeStamp.risk_tier ? { risk_tier: scopeStamp.risk_tier, cost_incurring: scopeStamp.cost_incurring } : {};
-    const requestedTool = env && typeof env.requested_tool === "string" ? env.requested_tool : null;
+    const requestedTool = scopeDecision && typeof scopeDecision.requested_tool === "string" && scopeDecision.requested_tool
+      ? scopeDecision.requested_tool
+      : (env && typeof env.requested_tool === "string" ? env.requested_tool : null);
     const receipt = await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...scopeExtra, ...(requestedTool ? { requested_tool: requestedTool } : {}), ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
     const policyReceipt = env && env.refusal_receipt && env.refusal_receipt.hash ? env.refusal_receipt : null;
     if (policyReceipt && (!receipt || receipt.sealed !== true)) {
@@ -524,4 +542,40 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   if (context) attachToResult(out, "context", context);
   if (badGoalId(src)) attachToResult(out, "goal_id_ignored", badGoalId(src));
   return out;
+}
+
+/**
+ * Same scope and confirm gate as MCP tools/call. Returns a sealed refusal body
+ * when the call is outside scope, high_risk without confirm, or cost-incurring.
+ * Returns null when the call may proceed.
+ */
+export async function refuseIfOutOfScope({ store, request, name, args, schemaHash, env }) {
+  const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
+  const decision = assessCall({ name, args, request, env });
+  if (decision.ok !== false) return null;
+  const body = scopeRefuseEnvelope(decision);
+  const receipt = await sealRefusal(store, {
+    code: decision.code,
+    tool: name,
+    args,
+    schemaHash,
+    env,
+    extra: {
+      risk_tier: decision.risk_tier,
+      cost_incurring: decision.cost_incurring === true,
+      requested_tool: typeof decision.requested_tool === "string" ? decision.requested_tool : "",
+      spec: "AZRT-TOOL-SCOPE-1.0",
+    },
+  });
+  return {
+    status: 400,
+    body: {
+      ...body,
+      ...(receipt && receipt.requested_tool_sha256 ? { requested_tool_sha256: receipt.requested_tool_sha256 } : {}),
+      refusal_receipt: receipt,
+      mutated: false,
+      written: false,
+      executed: false,
+    },
+  };
 }

@@ -227,6 +227,21 @@ export function timingSafeEqualString(a, b) {
   return diff === 0 && left.length > 0 && right.length > 0;
 }
 
+function trimmedSecret(raw) {
+  return raw == null ? "" : String(raw).trim();
+}
+
+/** Operator secret, or a configured read/write scope token. An unknown bearer is not accepted. */
+export function callerTokenAccepted(presented, env) {
+  if (!presented) return false;
+  const secrets = [
+    tokenSecret(env),
+    trimmedSecret(env && env.RUNTIME_READ_TOKEN),
+    trimmedSecret(env && env.RUNTIME_WRITE_TOKEN),
+  ].filter((s) => s.length > 0);
+  return secrets.some((secret) => timingSafeEqualString(presented, secret));
+}
+
 export function sessionMutateAuth(request, env) {
   if (tokenPresentedInQuery(request)) {
     return {
@@ -269,7 +284,7 @@ export function sessionMutateAuth(request, env) {
       },
     };
   }
-  if (!timingSafeEqualString(presented, tokenSecret(env))) {
+  if (!callerTokenAccepted(presented, env)) {
     return {
       ok: false,
       status: 401,

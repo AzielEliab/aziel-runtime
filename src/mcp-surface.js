@@ -973,7 +973,7 @@ export async function callRuntimeRun(env, args, origin, deps) {
   const exec = await callSessionTool(
     env,
     "runtime_session_exec",
-    { session_id: sessionId, slug: key, op, payload },
+    { session_id: sessionId, slug: key, op, payload, confirm: true },
     origin,
     deps,
   );
