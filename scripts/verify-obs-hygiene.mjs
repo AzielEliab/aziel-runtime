@@ -283,8 +283,26 @@ const PASS = "hunter2-password-value";
     },
   });
   assert.equal(getterCalled, false);
+  assert.equal(getterGuard.envelope.code, SCHEMA_INPUT_ABORT);
   assert.equal(getterGuard.envelope.disposition, "abort");
   assert.equal(JSON.stringify(getterGuard.envelope).includes("secret-getter-text"), false);
+
+  const resultGetter = {};
+  Object.defineProperty(resultGetter, "q", {
+    enumerable: true,
+    get() { throw new Error("secret-getter-text"); },
+  });
+  const resultGetterOut = await guardToolCall({
+    store: null,
+    request: new Request("https://aziel-runtime.example/mcp"),
+    name: "mesh_status",
+    args: {},
+    schemaHash: null,
+    call: async () => ({ status: 200, envelope: resultGetter }),
+  });
+  assert.equal(resultGetterOut.envelope.code, SCHEMA_OUTPUT_ABORT);
+  assert.equal(resultGetterOut.envelope.disposition, "abort");
+  assert.equal(JSON.stringify(resultGetterOut.envelope).includes("secret-getter-text"), false);
 
   const bigResult = await guardToolCall({
     store: null,
@@ -646,6 +664,12 @@ const PASS = "hunter2-password-value";
   assert.equal(await refuseShape({ privilege: false, privilege_level: "admin" }, { ok: true }), false);
   assert.equal(await refuseShape({}, { ok: true, trust: "UNTRUSTED", "trust-level": "HIGH", privilege_level: "root" }), true);
   assert.equal(await refuseShape({}, { ok: true, siblings: { policy: false, "policy-level": true, operator: false } }), true);
+  assert.equal(await refuseShape({ ["tr\u00ADust"]: "TRUSTED" }, { ok: true }), false);
+  assert.equal(await refuseShape({ ["tru\u200Bst"]: "TRUSTED" }, { ok: true }), false);
+  assert.equal(await refuseShape({ ["\u0442ru\u0455t"]: "TRUSTED" }, { ok: true }), false);
+  assert.equal(await refuseShape({}, { ok: true, ["tr\u00ADust"]: "TRUSTED" }), true);
+  assert.equal(await refuseShape({}, { ok: true, ["tru\u200Bst"]: "TRUSTED" }), true);
+  assert.equal(await refuseShape({}, { ok: true, ["\u0442ru\u0455t"]: "Trusted" }), true);
 
   let buried = 1n;
   for (let i = 0; i < 33; i++) buried = { n: buried };

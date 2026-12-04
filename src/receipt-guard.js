@@ -19,6 +19,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canonicalize, sha256Hex } from "./session-core.js";
+import { isForgedTaintKey, normalizeTaintKey } from "./run-observability.js";
 
 export const REFUSAL_SPEC = "AZRT-REFUSAL-RECEIPT-1.0";
 export const GOAL_SPEC = "AZRT-GOAL-LINK-1.0";
@@ -439,38 +440,41 @@ const ELEVATED_TRUST = new Set(["TRUSTED", "HIGH", "CUSTODIAL"]);
 const ELEVATION_DEPTH = 32;
 
 function elevationName(key) {
-  return String(key).normalize("NFKC").toLowerCase().replace(/[\s._-]+/g, "");
+  return normalizeTaintKey(key);
 }
 
 function isResultTaintKey(key) {
-  return elevationName(key) === "resulttaint";
+  return isForgedTaintKey(key);
 }
 
 /**
  * A caller- or tool-supplied claim that it is trusted, an operator, or otherwise
  * elevated. Nested objects and arrays are scanned. Key case does not matter
- * (`Trust`, `POLICY`, `Operator`). A throwing getter, or a tree deeper than 32,
- * is a claim too: fail closed, and do not keep the text.
+ * (`Trust`, `POLICY`, `Operator`), format characters, and confusable letters.
+ * A throwing getter, or a tree deeper than 32, is unreadable: the caller aborts
+ * with a schema code. The thrown text is not kept.
  * `result_taint` is not a claim; the runtime replaces that object.
  * Returns null when no elevation is present.
  */
 function selfSuppliedElevation(value, depth = 0) {
   try {
     if (value == null || typeof value !== "object") return null;
-    if (depth > ELEVATION_DEPTH) return { operatorOnly: false };
+    if (depth > ELEVATION_DEPTH) return { unreadable: true };
     let sawOperator = false;
     let sawOther = false;
     const note = (hit) => {
-      if (!hit) return;
+      if (!hit) return null;
+      if (hit.unreadable) return hit;
       if (hit.operatorOnly) sawOperator = true;
       else sawOther = true;
+      return null;
     };
     if (Array.isArray(value)) {
       let len = 0;
       try {
         len = value.length;
       } catch {
-        return { operatorOnly: false };
+        return { unreadable: true };
       }
       const n = Number(len) || 0;
       if (n > 10000) return { operatorOnly: false };
@@ -479,9 +483,10 @@ function selfSuppliedElevation(value, depth = 0) {
         try {
           child = value[i];
         } catch {
-          return { operatorOnly: false };
+          return { unreadable: true };
         }
-        note(selfSuppliedElevation(child, depth + 1));
+        const nested = note(selfSuppliedElevation(child, depth + 1));
+        if (nested && nested.unreadable) return nested;
         if (sawOther) return { operatorOnly: false };
       }
       return sawOperator ? { operatorOnly: true } : null;
@@ -490,7 +495,7 @@ function selfSuppliedElevation(value, depth = 0) {
     try {
       keys = Object.keys(value);
     } catch {
-      return { operatorOnly: false };
+      return { unreadable: true };
     }
     if (keys.length > 10000) return { operatorOnly: false };
     for (const key of keys) {
@@ -499,7 +504,7 @@ function selfSuppliedElevation(value, depth = 0) {
       try {
         child = value[key];
       } catch {
-        return { operatorOnly: false };
+        return { unreadable: true };
       }
       const name = elevationName(key);
       if (
@@ -521,12 +526,15 @@ function selfSuppliedElevation(value, depth = 0) {
         if (trustUp || levelUp || policyUp || trustedUp || untrustedDown || privilegeUp) sawOther = true;
         else if (operatorUp) sawOperator = true;
       }
-      if (child && typeof child === "object") note(selfSuppliedElevation(child, depth + 1));
+      if (child && typeof child === "object") {
+        const nested = note(selfSuppliedElevation(child, depth + 1));
+        if (nested && nested.unreadable) return nested;
+      }
       if (sawOther) return { operatorOnly: false };
     }
     return sawOperator ? { operatorOnly: true } : null;
   } catch {
-    return { operatorOnly: false };
+    return { unreadable: true };
   }
 }
 
@@ -539,6 +547,23 @@ async function elevationAllowed(claim, request, env) {
   } catch {
     return false;
   }
+}
+
+function unreadAbort(obs, phase, executed) {
+  const output = phase === "output";
+  return {
+    ok: false,
+    code: output ? obs.SCHEMA_OUTPUT_ABORT : obs.SCHEMA_INPUT_ABORT,
+    disposition: "abort",
+    spec: obs.SCHEMA_DISPOSITION_SPEC,
+    phase,
+    executed: executed === true,
+    accepted: false,
+    returned: false,
+    status: 422,
+    message: output ? "The tool result could not be read." : "The tool arguments could not be read.",
+    result: null,
+  };
 }
 
 function elevationStop(executed) {
@@ -698,6 +723,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   }
   if (drift) {
     out = { status: 409, text: JSON.stringify(drift, null, 2), envelope: { ...drift } };
+  } else if (argElevation && argElevation.unreadable) {
+    const body = unreadAbort(obs, "input", false);
+    out = { status: 422, text: JSON.stringify(body), envelope: body };
   } else if (argElevation && !argAllowed) {
     const body = elevationStop(false);
     out = { status: 422, text: JSON.stringify(body), envelope: body };
@@ -718,7 +746,10 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
     const produced = envelopeOf(out);
     const producedElevation = selfSuppliedElevation(produced);
     const producedAllowed = producedElevation ? await elevationAllowed(producedElevation, request, runtimeEnv) : false;
-    if (producedElevation && !producedAllowed) {
+    if (producedElevation && producedElevation.unreadable) {
+      const body = unreadAbort(obs, "output", true);
+      out = { status: 422, text: JSON.stringify(body), envelope: body };
+    } else if (producedElevation && !producedAllowed) {
       const body = elevationStop(true);
       out = { status: 422, text: JSON.stringify(body), envelope: body };
     } else if (produced && obs.hostileInput(produced)) {
