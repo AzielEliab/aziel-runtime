@@ -310,4 +310,20 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 
 `GET /v1/session/{id}/aer` requires no account. `aer1_conformance` is `draft-zambo-aer1-08` with kit `v1.4.0` result `43/43`. `aer1_chain_corpus` is `not_in_v1.4.0_tag`. Paper: [AZRT-RIB-021-022-025](../designs/AZRT-RIB-021-022-025.md).
 
+## 12. Shared local memory write receipts (AZRT-SHARED-MEMORY-1.0, status off)
+
+Kind: `aziel-runtime.shared-memory`. Spec: `AZRT-SHARED-MEMORY-1.0`. Code: `src/shared-memory.js`. Tests: `scripts/verify-rib-067-memory.mjs`. Paper: [AZRT-SHARED-MEMORY-1.0](../designs/AZRT-SHARED-MEMORY-1.0.md).
+
+This is its own local file, `memory.jsonl`. It is not a session receipt, not a ForgeReceipts body, not a ChainLock stamp, and not a FragGate ledger row. `live` is false.
+
+Each row records `writer_agent_id`, `written_at`, `content_hash`, and `prev_hash`. `writer_agent_id` and `written_at` are caller-asserted. They are not authenticated. `written_at` is refused when the calendar day is impossible, the instant is the Unix epoch, or the instant is in the future. The row hash is SHA-256 of the canonical body. The log is hash-linked and tamper-evident. An update appends a row whose `supersedes` is `supersedes:<row hash>` of the previous row for that key. The prior row stays in the file. A read of the key returns every row and the agent id the caller asserted.
+
+verify detects a mid-chain edit, delete, or reorder. It does not detect tail truncation, an emptied file, or a full-chain rewrite unless the tip hash is anchored elsewhere.
+
+`.write.lock` is `pid` + `nonce`. The pid is read again immediately before a rename, and the renamed token must be the dead one that was judged. A released nonce is not put back. Publish claims `seq` N exclusively and renames the data file only when this writer's token still owns the lock and `prev_hash` and `seq` still match the tip (`MEM-TIP-CONFLICT` otherwise). A trailing partial line is `MEM-TORN-TAIL` on verify; the next write drops it when the prefix verifies. A recycled pid, or the same number in another pid namespace, can be attributed to the wrong process. That limit stays open.
+
+RIB-067 on this log is the @sojoerner shared-memory receipt (2026-11-26). Section 10 also uses the label RIB-067 for the ack clock (@smperng). The two logs do not read each other.
+
+At write time, an id equal to this machine's account name is refused as `writer_agent_id` and is not copied into the row or the refusal. `verify` does not apply that refusal. Do not store secrets in shared memory. There is no size cap on the file, and each write rewrites the whole file. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not an MCP tool.
+
 ---
