@@ -29,8 +29,23 @@ globalThis.fetch = async () => {
 };
 
 const scriptPath = fileURLToPath(import.meta.url);
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function hooksFromEnv() {
+  const hooks = {};
+  const steal = Number(process.env.RIB067_PAUSE_STEAL_MS);
+  const restore = Number(process.env.RIB067_PAUSE_RESTORE_MS);
+  const publish = Number(process.env.RIB067_PAUSE_PUBLISH_MS);
+  const hold = Number(process.env.RIB067_HOLD_MS);
+  if (steal > 0) hooks.beforeStealRename = () => pause(steal);
+  if (restore > 0) hooks.beforeRestore = () => pause(restore);
+  if (publish > 0) hooks.beforePublish = () => pause(publish);
+  if (hold > 0) hooks.hold = () => pause(hold);
+  return hooks;
+}
 if (process.argv[2] === "--writer") {
-  const store = await openSharedMemory(process.argv[3]);
+  const store = await openSharedMemory(process.argv[3], { hooks: hooksFromEnv() });
   const result = await store.write({
     key: process.argv[4],
     content: process.argv[5],
@@ -42,8 +57,19 @@ if (process.argv[2] === "--writer") {
     code: result.code || null,
     written: result.written === true,
     seq: result.row ? result.row.seq : null,
+    content: process.argv[5],
   }));
   process.exit(result.ok ? 0 : 2);
+}
+if (process.argv[2] === "--writer-twice") {
+  const dir = process.argv[3];
+  const store = await openSharedMemory(dir, { hooks: { hold: () => pause(900) } });
+  const when = "2026-11-26T20:46:40.000Z";
+  const first = await store.write({ key: "k2", content: "za1", writer_agent_id: "agent-2", written_at: when });
+  await pause(1600);
+  const second = await store.write({ key: "k4", content: "za2", writer_agent_id: "agent-4", written_at: when });
+  process.stdout.write(JSON.stringify({ first: first.ok, second: second.ok, code: second.code || first.code || null }));
+  process.exit(first.ok && second.ok ? 0 : 2);
 }
 
 const root = new URL("..", import.meta.url);
@@ -96,9 +122,9 @@ function sha(text) {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-function runWriter(dir, i, env = {}) {
+function runWriter(dir, i, env = {}, content = `body-${i}`) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [scriptPath, "--writer", dir, `k${i}`, `body-${i}`, `agent-${i}`, A], {
+    const child = spawn(process.execPath, [scriptPath, "--writer", dir, `k${i}`, content, `agent-${i}`, A], {
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -120,8 +146,8 @@ function runWriter(dir, i, env = {}) {
   });
 }
 
-const CROSS_TRIALS = 20;
-const CROSS_WRITERS = 6;
+const STRESS_TRIALS = 300;
+const STRESS_WRITERS = 3;
 
 // Agent B overwrites agent A. A's row stays, and B's row names it.
 {
@@ -406,11 +432,14 @@ const CROSS_WRITERS = 6;
     assert.equal(refused.code, "MEM-TIME-REFUSED", time);
     assert.equal(refused.written, false, time);
   }
-  const over = await store.write({ key: "note", content: "x".repeat(CONTENT_CAP + 1), writer_agent_id: "agent-a", written_at: A });
+  const over = await store.write({ key: "note", content: "x".repeat(65537), writer_agent_id: "agent-a", written_at: A });
+  assert.equal(CONTENT_CAP, 65536);
   assert.equal(over.ok, false);
   assert.equal(over.code, "MEM-CONTENT-REFUSED");
   assert.equal(over.written, false);
-  assert.equal((await store.verify()).rows, 0);
+  const fit = await store.write({ key: "note", content: "y".repeat(65536), writer_agent_id: "agent-a", written_at: A });
+  assert.equal(fit.ok, true, JSON.stringify(fit));
+  assert.equal(fit.row.content.length, 65536);
   n++;
 }
 
@@ -489,7 +518,7 @@ const CROSS_WRITERS = 6;
   const dead = deadPid();
   const lock = join(dir, ".write.lock");
   await writeFile(lock, JSON.stringify({ pid: dead, nonce: "11".repeat(16), at: Date.now() + 86_400_000 }));
-  const child = runWriter(dir, 0, { AZIEL_SHARED_MEMORY_HOLD_MS: "800" });
+  const child = runWriter(dir, 0, { RIB067_HOLD_MS: "400" });
   const readyPath = join(dir, ".hold-ready");
   let nonce = "";
   const start = Date.now();
@@ -514,27 +543,196 @@ const CROSS_WRITERS = 6;
   n++;
 }
 
-// Cross-process writers, each trial starting from a dead future-dated lock.
+// 300 trials, 3 concurrent stealers, each trial seeded with a dead pid. Every acked row stays.
 {
   const dead = deadPid();
   let lost = 0;
   let duplicateSeq = 0;
-  for (let trial = 0; trial < CROSS_TRIALS; trial++) {
+  for (let trial = 0; trial < STRESS_TRIALS; trial++) {
     const dir = await mkdtemp(join(tmpdir(), "rib067-x-"));
     await writeFile(join(dir, ".write.lock"), JSON.stringify({ pid: dead, nonce: "ee".repeat(16), at: Date.now() + 86_400_000 }));
-    const results = await Promise.all(Array.from({ length: CROSS_WRITERS }, (_, i) => runWriter(dir, i)));
-    for (const result of results) assert.equal(result.code, 0, `trial ${trial} ${result.err} ${result.out}`);
+    const results = await Promise.all(Array.from({ length: STRESS_WRITERS }, (_, i) => runWriter(dir, i)));
+    const acked = [];
+    for (const result of results) {
+      assert.equal(result.code, 0, `trial ${trial} ${result.err} ${result.out}`);
+      acked.push(JSON.parse(result.out));
+    }
     const rows = (await readFile(join(dir, SHARED_MEMORY_FILE), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
     const seqs = rows.map((row) => row.seq);
-    if (rows.length !== CROSS_WRITERS) lost += CROSS_WRITERS - rows.length;
+    for (const ack of acked) {
+      const hits = rows.filter((row) => row.content === ack.content && row.seq === ack.seq);
+      if (hits.length !== 1) lost += 1;
+    }
     if (new Set(seqs).size !== seqs.length) duplicateSeq += seqs.length - new Set(seqs).size;
-    assert.equal(rows.length, CROSS_WRITERS, `trial ${trial}`);
-    assert.deepEqual(seqs.slice().sort((left, right) => left - right), Array.from({ length: CROSS_WRITERS }, (_, i) => i + 1));
-    for (let i = 0; i < CROSS_WRITERS; i++) assert.equal(rows.some((row) => row.content === `body-${i}`), true);
+    assert.equal(rows.length, STRESS_WRITERS, `trial ${trial} rows ${rows.length}`);
+    assert.equal(lost, 0, `trial ${trial}`);
+    assert.deepEqual(seqs.slice().sort((left, right) => left - right), Array.from({ length: STRESS_WRITERS }, (_, i) => i + 1));
     assert.equal((await (await openSharedMemory(dir)).verify()).ok, true);
   }
   assert.equal(lost, 0);
   assert.equal(duplicateSeq, 0);
+  n++;
+}
+
+// Deterministic steal gap: B pauses before the rename, A publishes slowly, C arrives in the gap.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-gap-"));
+  await writeFile(join(dir, ".write.lock"), JSON.stringify({ pid: 999999, nonce: "dd".repeat(16), at: 1 }));
+  const started = Date.now();
+  const b = runWriter(dir, 1, { RIB067_PAUSE_STEAL_MS: "1500", RIB067_PAUSE_RESTORE_MS: "1500" }, "from-b");
+  await pause(300);
+  const a = runWriter(dir, 2, { RIB067_PAUSE_PUBLISH_MS: "3000" }, "from-a");
+  await pause(1700);
+  const c = runWriter(dir, 3, {}, "from-c");
+  const results = await Promise.all([b, a, c]);
+  assert.ok(Date.now() - started < 20_000);
+  const rows = (await readFile(join(dir, SHARED_MEMORY_FILE), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  const acked = results.filter((result) => result.code === 0).map((result) => JSON.parse(result.out));
+  for (const ack of acked) {
+    assert.equal(rows.filter((row) => row.content === ack.content && row.seq === ack.seq).length, 1, JSON.stringify({ ack, rows: rows.map((row) => row.seq), results }));
+  }
+  assert.equal(new Set(rows.map((row) => row.seq)).size, rows.length);
+  assert.equal((await (await openSharedMemory(dir)).verify()).ok, true, JSON.stringify(rows));
+  assert.equal(acked.length, 3, results.map((result) => result.out + result.err).join("\n"));
+  n++;
+}
+
+// Same row count, different tip hash. A seq-only tip check would overwrite the replacement.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const store = await openSharedMemory(dir);
+  await store.write({ key: "note", content: "from-a", writer_agent_id: "agent-a", written_at: A });
+  const hooked = await openSharedMemory(dir, {
+    async beforePublish() {
+      const file = join(dir, SHARED_MEMORY_FILE);
+      const prev = JSON.parse((await readFile(file, "utf8")).trim());
+      const replaced = rehash({ ...prev, content: "replaced", content_hash: sha("replaced") });
+      await writeFile(file, `${JSON.stringify(replaced)}\n`);
+    },
+  });
+  const second = await hooked.write({ key: "note", content: "from-b", writer_agent_id: "agent-b", written_at: B });
+  assert.equal(second.ok, true, JSON.stringify(second));
+  const text = await readFile(join(dir, SHARED_MEMORY_FILE), "utf8");
+  assert.match(text, /replaced/);
+  assert.match(text, /from-b/);
+  assert.equal((await store.verify()).rows, 2);
+  n++;
+}
+
+// Extra field and a wrong names_only flag fail verify on their own.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const store = await openSharedMemory(dir);
+  const first = await store.write({ key: "note", content: "from-a", writer_agent_id: "agent-a", written_at: A });
+  const bodyKeys = ["ack_clock", "content", "content_hash", "key", "kind", "names_only", "prev_hash", "resolved", "rib", "rib_scope", "seq", "spec", "supersedes", "writer_agent_id", "written_at"];
+  const body = {};
+  for (const key of bodyKeys) body[key] = first.row[key];
+  const hash = createHash("sha256").update(canonicalize(body), "utf8").digest("hex");
+  const extra = { ...body, extra: true, hash };
+  assert.ok(verifyRows([extra]).failures.some((item) => item.code === "MEM-FIELD-EXTRA"));
+  const named = rehash({ ...first.row, names_only: true });
+  assert.ok(verifyRows([named]).failures.some((item) => item.code === "MEM-NAMES"));
+  n++;
+}
+
+// Release checks: pid, nonce, the pre-rename check, and the post-rename check.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const lock = join(dir, ".write.lock");
+  const token = { pid: process.pid, nonce: "aa".repeat(16) };
+  await writeFile(lock, JSON.stringify(token));
+  assert.equal(await releaseOwnedLock(lock, { pid: process.pid, nonce: "bb".repeat(16) }), false);
+  assert.equal(JSON.parse(await readFile(lock, "utf8")).nonce, token.nonce);
+  assert.equal(await releaseOwnedLock(lock, { pid: deadPid(), nonce: token.nonce }), false);
+  assert.equal(JSON.parse(await readFile(lock, "utf8")).nonce, token.nonce);
+  let releaseRenames = 0;
+  assert.equal(await releaseOwnedLock(lock, { pid: process.pid, nonce: "ee".repeat(16) }, {
+    beforeReleaseRename() { releaseRenames += 1; },
+  }), false);
+  assert.equal(releaseRenames, 0);
+  const victim = { pid: process.pid, nonce: "cc".repeat(16) };
+  const swapped = await releaseOwnedLock(lock, token, {
+    async beforeReleaseRename() {
+      await writeFile(lock, JSON.stringify(victim));
+    },
+  });
+  assert.equal(swapped, false);
+  assert.equal(JSON.parse(await readFile(lock, "utf8")).nonce, victim.nonce);
+  n++;
+}
+
+// A live token swapped in after the stale judgement is put back, not taken.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const liveNonce = "ff".repeat(16);
+  const store = await openSharedMemory(dir, {
+    hooks: {
+      async afterStealRecheck() {
+        const live = { pid: process.pid, nonce: liveNonce, at: Date.now() };
+        await writeFile(join(dir, `.write.owner.${liveNonce}`), JSON.stringify(live));
+        await writeFile(join(dir, ".write.lock"), JSON.stringify(live));
+      },
+    },
+  });
+  await writeFile(join(dir, ".write.lock"), JSON.stringify({ pid: deadPid(), nonce: "11".repeat(16), at: 1 }));
+  const blocked = await store.write({ key: "note", content: "nope", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, "MEM-STORE-BUSY");
+  assert.equal(JSON.parse(await readFile(join(dir, ".write.lock"), "utf8")).nonce, liveNonce);
+  n++;
+}
+
+// A dangling symlink lock is refused without a spin.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const { symlink } = await import("node:fs/promises");
+  await symlink(join(dir, "absent-lock-target"), join(dir, ".write.lock"));
+  const store = await openSharedMemory(dir);
+  const started = Date.now();
+  const refused = await store.write({ key: "note", content: "nope", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(refused.code, "MEM-LOCK-SYMLINK");
+  assert.ok(Date.now() - started < 1000);
+  n++;
+}
+
+// A dead owner file and a dead seq claim are removed on the next acquire.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const dead = deadPid();
+  const nonce = "ab".repeat(16);
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify({ pid: dead, nonce }));
+  await writeFile(join(dir, ".write.seq.9"), JSON.stringify({ pid: dead, nonce, seq: 9 }));
+  const store = await openSharedMemory(dir);
+  assert.equal((await store.write({ key: "note", content: "from-a", writer_agent_id: "agent-a", written_at: A })).ok, true);
+  const { access, constants } = await import("node:fs/promises");
+  await assert.rejects(access(join(dir, `.write.owner.${nonce}`), constants.F_OK));
+  await assert.rejects(access(join(dir, ".write.seq.9"), constants.F_OK));
+  n++;
+}
+
+// Same process writes, pauses inside the steal/restore window, then writes again. Nothing stays wedged.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-zombie-"));
+  await writeFile(join(dir, ".write.lock"), JSON.stringify({ pid: 999999, nonce: "99".repeat(16), at: 1 }));
+  let twiceOut = "";
+  let twiceErr = "";
+  const twice = spawn(process.execPath, [scriptPath, "--writer-twice", dir], { stdio: ["ignore", "pipe", "pipe"] });
+  twice.stdout.on("data", (chunk) => { twiceOut += chunk; });
+  twice.stderr.on("data", (chunk) => { twiceErr += chunk; });
+  const twiceDone = new Promise((resolve) => twice.on("exit", resolve));
+  const b = runWriter(dir, 1, { RIB067_PAUSE_STEAL_MS: "800", RIB067_PAUSE_RESTORE_MS: "1500" }, "zb");
+  await pause(3200);
+  const c = runWriter(dir, 3, {}, "zc");
+  const [bResult, cResult, twiceCode] = await Promise.all([b, c, twiceDone]);
+  assert.equal(twiceCode, 0, twiceErr + twiceOut);
+  assert.equal(bResult.code, 0, bResult.err + bResult.out);
+  assert.equal(cResult.code, 0, cResult.err + cResult.out);
+  const text = await readFile(join(dir, SHARED_MEMORY_FILE), "utf8");
+  assert.match(text, /za1/);
+  assert.match(text, /za2/);
+  assert.match(text, /zb/);
+  assert.match(text, /zc/);
+  assert.equal((await (await openSharedMemory(dir)).verify()).ok, true);
   n++;
 }
 
@@ -558,7 +756,8 @@ assert.match(paper, /Do not store secrets in shared memory/);
 assert.match(paper, /There is no size cap on the file, and each write rewrites the whole file/);
 assert.match(schema, /Do not store secrets in shared memory/);
 assert.match(paper, /A live pid is never abandoned/);
-assert.match(schema, /A live pid is never abandoned/);
+assert.match(schema, /read again immediately before a rename/);
+assert.match(paper, /recycled pid/);
 const abandonedSrc = src.slice(src.indexOf("function lockAbandoned"), src.indexOf("function tokenMatches"));
 assert.equal(/Date\.now|LOCK_MAX|mtime/.test(abandonedSrc), false);
 assert.match(abandonedSrc, /pidAlive/);
@@ -582,4 +781,4 @@ const suite = JSON.parse(read("package.json")).scripts["test:suite"].split("&&")
 assert.ok(suite.includes("node scripts/verify-rib-067-memory.mjs"));
 n++;
 
-console.log(`verify-rib-067-memory: ${n} checks ok; test:suite scripts ${suite.length}; cross-process ${CROSS_TRIALS} trials x ${CROSS_WRITERS} writers; lost 0; duplicate seq 0; hash-linked; tamper-evident; live false`);
+console.log(`verify-rib-067-memory: ${n} checks ok; test:suite scripts ${suite.length}; stress ${STRESS_TRIALS} trials x ${STRESS_WRITERS} stealers; lost 0; duplicate seq 0; hash-linked; tamper-evident; live false`);

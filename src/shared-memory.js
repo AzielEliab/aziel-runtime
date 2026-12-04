@@ -15,11 +15,16 @@
  * tail truncation, an emptied file, or a full-chain rewrite unless the tip
  * hash is anchored elsewhere.
  *
- * The store lock is pid + nonce. A live pid is never abandoned, whatever
- * `at` says. An abandoned lock (dead pid, or a record that is not a pid) is
- * renamed aside and this writer's token is linked into place. Release renames
- * the lock aside only when pid and nonce still match. The data file is renamed
- * into place only when prev_hash and seq still match the current tip.
+ * The store lock is pid + nonce. A live pid is not abandoned: the pid is
+ * read again immediately before any rename, and the renamed bytes must be the
+ * dead token that was judged. Otherwise the file is put back and the stealer
+ * backs off. Release records the nonce and removes the lock only when pid and
+ * nonce still match. It does not resurrect a released nonce. Publish re-reads
+ * this writer's token, then claims seq N with an exclusive file, then renames
+ * the data file only if that claim and the tip still match.
+ *
+ * A recycled pid, or the same pid number in another pid namespace, can look
+ * alive or dead for the wrong process. That limit is not closed here.
  *
  * This is not the ack-clock use of the label RIB-067 (AZRT-ACK-CLOCK-1.0).
  * Status stays off (live: false). No network. No hosted database.
@@ -28,9 +33,9 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { link, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { canonicalize } from "./session-core.js";
 
 export const SHARED_MEMORY_SPEC = "AZRT-SHARED-MEMORY-1.0";
@@ -42,7 +47,7 @@ export const GENESIS_PREV = "0".repeat(64);
 export const SHARED_MEMORY_LIVE = false;
 export const CONTENT_CAP = 65536;
 /** How long a writer waits for a live holder before MEM-STORE-BUSY. Age does not abandon a lock. */
-export const LOCK_WAIT_MS = 2_000;
+export const LOCK_WAIT_MS = 8_000;
 
 const AGENT_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -192,26 +197,128 @@ async function readToken(lockPath) {
   }
 }
 
-async function acquireLock(dir) {
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sameIdentity(left, right) {
+  if (!left || !right || left.malformed === true || right.malformed === true) return false;
+  return left.pid === right.pid && left.nonce === right.nonce;
+}
+
+async function pathKind(path) {
+  try {
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) return "symlink";
+    if (info.isFile()) return "file";
+    return "other";
+  } catch (err) {
+    if (err.code === "ENOENT") return "missing";
+    throw err;
+  }
+}
+
+function releasedPath(dir, nonce) {
+  return join(dir, `.write.released.${nonce}`);
+}
+
+function ownerPath(dir, nonce) {
+  return join(dir, `.write.owner.${nonce}`);
+}
+
+async function nonceReleased(dir, nonce) {
+  if (typeof nonce !== "string" || !nonce) return false;
+  try {
+    await lstat(releasedPath(dir, nonce));
+    return true;
+  } catch (err) {
+    if (err.code === "ENOENT") return false;
+    throw err;
+  }
+}
+
+/** Put a displaced lock back only when that owner still holds it and has not released it. */
+async function restoreDisplaced(dir, grave, lockPath, hooks) {
+  if (hooks && typeof hooks.beforeRestore === "function") await hooks.beforeRestore();
+  const moved = await readToken(grave);
+  if (!moved || moved.malformed === true || typeof moved.nonce !== "string") {
+    await unlink(grave).catch(() => {});
+    return false;
+  }
+  if (await nonceReleased(dir, moved.nonce) || !pidAlive(moved.pid)) {
+    await unlink(grave).catch(() => {});
+    return false;
+  }
+  const owner = await readToken(ownerPath(dir, moved.nonce));
+  if (!tokenMatches(owner, moved)) {
+    await unlink(grave).catch(() => {});
+    return false;
+  }
+  try {
+    await link(grave, lockPath);
+    await unlink(grave).catch(() => {});
+    return true;
+  } catch (err) {
+    if (err.code !== "EEXIST") throw err;
+    await unlink(grave).catch(() => {});
+    return false;
+  }
+}
+
+async function cleanupDeadSidecars(dir) {
+  let names = [];
+  try {
+    names = await readdir(dir);
+  } catch (err) {
+    if (err.code === "ENOENT") return;
+    throw err;
+  }
+  for (const name of names) {
+    if (!name.startsWith(".write.owner.") && !name.startsWith(".write.seq.") && !name.startsWith(".write.abandoned.")) continue;
+    const path = join(dir, name);
+    if ((await pathKind(path)) !== "file") continue;
+    const token = await readToken(path);
+    if (!token || !Number.isInteger(token.pid) || token.pid <= 0 || pidAlive(token.pid)) continue;
+    await unlink(path).catch(() => {});
+  }
+}
+
+async function acquireLock(dir, hooks) {
   const lockPath = join(dir, ".write.lock");
+  if ((await pathKind(lockPath)) === "symlink") return { error: "MEM-LOCK-SYMLINK" };
+  await cleanupDeadSidecars(dir);
   const nonce = randomBytes(16).toString("hex");
   const token = { pid: process.pid, nonce, at: Date.now() };
-  const ownPath = join(dir, `.write.owner.${nonce}`);
-  await writeFile(ownPath, JSON.stringify(token), { flag: "wx" });
+  const own = ownerPath(dir, nonce);
+  await writeFile(own, JSON.stringify(token), { flag: "wx" });
   const start = Date.now();
   while (Date.now() - start <= LOCK_WAIT_MS) {
+    if ((await pathKind(lockPath)) === "symlink") {
+      await unlink(own).catch(() => {});
+      return { error: "MEM-LOCK-SYMLINK" };
+    }
     try {
-      await link(ownPath, lockPath);
-      return { lockPath, ownPath, token };
+      await link(own, lockPath);
+      return { lockPath, ownPath: own, token };
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
     }
-    const current = await readToken(lockPath);
-    if (current == null) continue;
-    if (!lockAbandoned(current)) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    const judged = await readToken(lockPath);
+    if (judged == null) continue;
+    if (!lockAbandoned(judged)) {
+      await sleep(20);
       continue;
     }
+    if (hooks && typeof hooks.beforeStealRename === "function") await hooks.beforeStealRename();
+    const again = await readToken(lockPath);
+    const stillStale = judged.malformed === true
+      ? !!again && again.malformed === true
+      : !!again && sameIdentity(again, judged) && lockAbandoned(again);
+    if (!stillStale) {
+      await sleep(20);
+      continue;
+    }
+    if (hooks && typeof hooks.afterStealRecheck === "function") await hooks.afterStealRecheck();
     const grave = join(dir, `.write.abandoned.${nonce}`);
     try {
       await rename(lockPath, grave);
@@ -220,25 +327,28 @@ async function acquireLock(dir) {
       throw err;
     }
     const moved = await readToken(grave);
-    if (!moved || !lockAbandoned(moved)) {
-      try {
-        await link(grave, lockPath);
-        await unlink(grave).catch(() => {});
-      } catch (err) {
-        if (err.code !== "EEXIST") throw err;
-      }
+    const movedMatches = judged.malformed === true
+      ? !!moved && moved.malformed === true
+      : !!moved && sameIdentity(moved, judged) && lockAbandoned(moved);
+    if (!movedMatches) {
+      await restoreDisplaced(dir, grave, lockPath, hooks);
+      await sleep(20);
       continue;
     }
     await unlink(grave).catch(() => {});
   }
-  await unlink(ownPath).catch(() => {});
+  await unlink(own).catch(() => {});
   return null;
 }
 
 /** Remove the lock only when it still carries this holder's pid and nonce. */
-export async function releaseOwnedLock(lockPath, token) {
+export async function releaseOwnedLock(lockPath, token, hooks = null) {
+  if (!token || typeof token.nonce !== "string") return false;
+  const dir = dirname(lockPath);
+  await writeFile(releasedPath(dir, token.nonce), JSON.stringify({ pid: token.pid, nonce: token.nonce }), { flag: "wx" }).catch(() => {});
   const current = await readToken(lockPath);
   if (!tokenMatches(current, token)) return false;
+  if (hooks && typeof hooks.beforeReleaseRename === "function") await hooks.beforeReleaseRename();
   const grave = `${lockPath}.release.${token.nonce}`;
   try {
     await rename(lockPath, grave);
@@ -260,20 +370,90 @@ export async function releaseOwnedLock(lockPath, token) {
   return true;
 }
 
-async function withFileLock(dir, fn) {
-  const held = await acquireLock(dir);
+async function withFileLock(dir, fn, hooks) {
+  const held = await acquireLock(dir, hooks);
+  if (held && held.error) return refuse(held.error, "The store lock is a symlink. Nothing was appended.");
   if (!held) return refuse("MEM-STORE-BUSY", "The local store lock is busy.");
   try {
-    const holdMs = Number(process.env.AZIEL_SHARED_MEMORY_HOLD_MS);
-    if (Number.isFinite(holdMs) && holdMs > 0) {
+    if (hooks && typeof hooks.hold === "function") {
       await writeFile(join(dir, ".hold-ready"), held.token.nonce);
-      await new Promise((resolve) => setTimeout(resolve, holdMs));
+      await hooks.hold();
     }
-    return await fn();
+    return await fn(held);
   } finally {
-    await releaseOwnedLock(held.lockPath, held.token);
+    await releaseOwnedLock(held.lockPath, held.token, hooks);
     await unlink(held.ownPath).catch(() => {});
   }
+}
+
+function seqClaimPath(dir, seq) {
+  return join(dir, `.write.seq.${seq}`);
+}
+
+async function claimSeq(dir, seq, token) {
+  const path = seqClaimPath(dir, seq);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let fh;
+    try {
+      fh = await open(path, "wx");
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      const existing = await readToken(path);
+      if (!existing || !lockAbandoned(existing) || !Number.isInteger(existing.pid) || pidAlive(existing.pid)) return false;
+      const grave = `${path}.dead.${token.nonce}`;
+      try {
+        await rename(path, grave);
+      } catch (err2) {
+        if (err2.code === "ENOENT") continue;
+        throw err2;
+      }
+      const moved = await readToken(grave);
+      if (moved && sameIdentity(moved, existing) && lockAbandoned(moved)) await unlink(grave).catch(() => {});
+      else {
+        try {
+          await link(grave, path);
+          await unlink(grave).catch(() => {});
+        } catch (err3) {
+          if (err3.code !== "EEXIST") throw err3;
+        }
+        return false;
+      }
+      continue;
+    }
+    await fh.writeFile(JSON.stringify({ pid: token.pid, nonce: token.nonce, seq }));
+    await fh.close();
+    const written = await readToken(path);
+    if (!tokenMatches(written, token)) return false;
+    return true;
+  }
+  return false;
+}
+
+async function dropClaim(dir, seq, token) {
+  const path = seqClaimPath(dir, seq);
+  const current = await readToken(path);
+  if (!tokenMatches(current, token)) return;
+  const grave = `${path}.drop.${token.nonce}`;
+  try {
+    await rename(path, grave);
+  } catch (err) {
+    if (err.code === "ENOENT") return;
+    throw err;
+  }
+  const moved = await readToken(grave);
+  if (tokenMatches(moved, token)) await unlink(grave).catch(() => {});
+  else {
+    try {
+      await link(grave, path);
+      await unlink(grave).catch(() => {});
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+  }
+}
+
+async function stillOwns(lockPath, token) {
+  return tokenMatches(await readToken(lockPath), token);
 }
 
 function fileOf(dir) {
@@ -414,21 +594,29 @@ function checkInput(input) {
 
 let tmpN = 0;
 
+function hookBag(options) {
+  const bag = options && typeof options === "object" ? options : {};
+  const extra = bag.hooks && typeof bag.hooks === "object" ? bag.hooks : {};
+  return extra;
+}
+
 /**
  * Open the shared local store at dir. Two callers of the same directory
  * append to the same file. Nothing is fetched.
  * beforePublish, when set, runs once inside the lock before the tip check.
+ * Optional hooks are for tests. Production callers omit them.
  * @param {string} dir
- * @param {{ beforePublish?: (dir: string) => Promise<void> }} [options]
+ * @param {{ beforePublish?: (dir: string) => Promise<void>, hooks?: object }} [options]
  */
 export async function openSharedMemory(dir, options = {}) {
   if (typeof dir !== "string" || !dir) throw new Error("a local directory is required");
   await mkdir(dir, { recursive: true });
   const root = await realpath(dir);
   const beforePublish = options && typeof options.beforePublish === "function" ? options.beforePublish : null;
+  const hooks = hookBag(options);
 
   async function locked(fn) {
-    return queue(root, () => withFileLock(root, fn));
+    return queue(root, () => withFileLock(root, fn, hooks));
   }
 
   return {
@@ -436,60 +624,90 @@ export async function openSharedMemory(dir, options = {}) {
     async write(input) {
       const checked = checkInput(input);
       if (!checked.ok) return checked;
-      return locked(async () => {
-        let announced = false;
-        for (let attempt = 0; attempt < 8; attempt++) {
-          const loaded = await loadRows(root);
-          if (!loaded.ok) return refuse("MEM-CHAIN-BROKEN", "The local store did not verify, so nothing was appended.");
-          const verdict = verifyRows(loaded.rows);
-          if (!verdict.ok) return refuse("MEM-CHAIN-BROKEN", "The local store did not verify, so nothing was appended.");
-          const expectedPrev = tipOf(loaded.rows);
-          const expectedSeq = loaded.rows.length + 1;
-          const prior = [...loaded.rows].reverse().find((row) => row.key === checked.key) || null;
-          const body = {
-            ack_clock: false,
-            content: checked.content,
-            content_hash: sha256Hex(checked.content),
-            key: checked.key,
-            kind: SHARED_MEMORY_KIND,
-            names_only: namesOnly(checked.key),
-            prev_hash: expectedPrev,
-            resolved: false,
-            rib: SHARED_MEMORY_RIB,
-            rib_scope: SHARED_MEMORY_SCOPE,
-            seq: expectedSeq,
-            spec: SHARED_MEMORY_SPEC,
-            supersedes: prior ? `supersedes:${prior.hash}` : null,
-            writer_agent_id: checked.writer_agent_id,
-            written_at: checked.written_at,
-          };
-          const row = { ...body, hash: rowHash(body) };
-          const tmp = join(root, `.memory.${process.pid}.${tmpN++}.tmp`);
-          const next = [...loaded.rows, row];
-          const text = next.map((item) => JSON.stringify(item)).join("\n") + "\n";
-          await writeFile(tmp, text, "utf8");
-          if (beforePublish && !announced) {
-            announced = true;
-            await beforePublish(root);
+      let last = null;
+      for (let outer = 0; outer < 4; outer++) {
+        last = await locked(async (held) => {
+          let announced = false;
+          for (let attempt = 0; attempt < 8; attempt++) {
+            if (!(await stillOwns(held.lockPath, held.token))) {
+              return refuse("MEM-LOCK-LOST", "The store lock changed. Nothing was appended.");
+            }
+            const loaded = await loadRows(root);
+            if (!loaded.ok) return refuse("MEM-CHAIN-BROKEN", "The local store did not verify, so nothing was appended.");
+            const verdict = verifyRows(loaded.rows);
+            if (!verdict.ok) return refuse("MEM-CHAIN-BROKEN", "The local store did not verify, so nothing was appended.");
+            const expectedPrev = tipOf(loaded.rows);
+            const expectedSeq = loaded.rows.length + 1;
+            const snapshot = loaded.rows;
+            if (!(await claimSeq(root, expectedSeq, held.token))) {
+              await sleep(20);
+              continue;
+            }
+            if (beforePublish && !announced) {
+              announced = true;
+              await beforePublish(root);
+            }
+            if (!(await stillOwns(held.lockPath, held.token))) {
+              await dropClaim(root, expectedSeq, held.token);
+              return refuse("MEM-LOCK-LOST", "The store lock changed. Nothing was appended.");
+            }
+            const again = await loadRows(root);
+            const sameTip = again.ok && tipOf(again.rows) === expectedPrev && again.rows.length + 1 === expectedSeq;
+            if (!sameTip) {
+              await dropClaim(root, expectedSeq, held.token);
+              continue;
+            }
+            const prior = [...snapshot].reverse().find((row) => row.key === checked.key) || null;
+            const body = {
+              ack_clock: false,
+              content: checked.content,
+              content_hash: sha256Hex(checked.content),
+              key: checked.key,
+              kind: SHARED_MEMORY_KIND,
+              names_only: namesOnly(checked.key),
+              prev_hash: expectedPrev,
+              resolved: false,
+              rib: SHARED_MEMORY_RIB,
+              rib_scope: SHARED_MEMORY_SCOPE,
+              seq: expectedSeq,
+              spec: SHARED_MEMORY_SPEC,
+              supersedes: prior ? `supersedes:${prior.hash}` : null,
+              writer_agent_id: checked.writer_agent_id,
+              written_at: checked.written_at,
+            };
+            const row = { ...body, hash: rowHash(body) };
+            const tmp = join(root, `.memory.${process.pid}.${tmpN++}.tmp`);
+            const text = [...snapshot, row].map((item) => JSON.stringify(item)).join("\n") + "\n";
+            await writeFile(tmp, text, "utf8");
+            if (hooks && typeof hooks.beforePublish === "function") await hooks.beforePublish();
+            if (!(await stillOwns(held.lockPath, held.token))) {
+              await unlink(tmp).catch(() => {});
+              await dropClaim(root, expectedSeq, held.token);
+              return refuse("MEM-LOCK-LOST", "The store lock changed. Nothing was appended.");
+            }
+            const claim = await readToken(seqClaimPath(root, expectedSeq));
+            const finalRows = await loadRows(root);
+            const still = tokenMatches(claim, held.token) && finalRows.ok && tipOf(finalRows.rows) === expectedPrev && finalRows.rows.length + 1 === expectedSeq;
+            if (!still) {
+              await unlink(tmp).catch(() => {});
+              await dropClaim(root, expectedSeq, held.token);
+              continue;
+            }
+            await rename(tmp, fileOf(root));
+            return {
+              ok: true,
+              written: true,
+              appended: true,
+              overwrite: Boolean(prior),
+              row,
+              ...envelope(),
+            };
           }
-          const again = await loadRows(root);
-          const sameTip = again.ok && tipOf(again.rows) === expectedPrev && again.rows.length + 1 === expectedSeq;
-          if (!sameTip) {
-            await unlink(tmp).catch(() => {});
-            continue;
-          }
-          await rename(tmp, fileOf(root));
-          return {
-            ok: true,
-            written: true,
-            appended: true,
-            overwrite: Boolean(prior),
-            row,
-            ...envelope(),
-          };
-        }
-        return refuse("MEM-TIP-CONFLICT", "The tip changed before the append. Nothing was appended.");
-      });
+          return refuse("MEM-TIP-CONFLICT", "The tip changed before the append. Nothing was appended.");
+        });
+        if (!last || last.code !== "MEM-LOCK-LOST") return last;
+      }
+      return last;
     },
     async history(key) {
       if (typeof key !== "string" || !key) return refuse("MEM-KEY-ABSENT", "A memory key is required.");

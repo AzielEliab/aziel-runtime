@@ -320,7 +320,7 @@ Each row records `writer_agent_id`, `written_at`, `content_hash`, and `prev_hash
 
 verify detects a mid-chain edit, delete, or reorder. It does not detect tail truncation, an emptied file, or a full-chain rewrite unless the tip hash is anchored elsewhere.
 
-`.write.lock` is `pid` + `nonce`. A live pid is never abandoned, whatever `at` says. Takeover renames an abandoned lock aside and links the new token. Release removes the lock only when the token matches. The data file is renamed into place only when `prev_hash` and `seq` still match the tip (`MEM-TIP-CONFLICT` otherwise). A trailing partial line is `MEM-TORN-TAIL` on verify; the next write drops it when the prefix verifies.
+`.write.lock` is `pid` + `nonce`. The pid is read again immediately before a rename, and the renamed token must be the dead one that was judged. A released nonce is not put back. Publish claims `seq` N exclusively and renames the data file only when this writer's token still owns the lock and `prev_hash` and `seq` still match the tip (`MEM-TIP-CONFLICT` otherwise). A trailing partial line is `MEM-TORN-TAIL` on verify; the next write drops it when the prefix verifies. A recycled pid, or the same number in another pid namespace, can be attributed to the wrong process. That limit stays open.
 
 RIB-067 on this log is the @sojoerner shared-memory receipt (2026-11-26). Section 10 also uses the label RIB-067 for the ack clock (@smperng). The two logs do not read each other.
 
