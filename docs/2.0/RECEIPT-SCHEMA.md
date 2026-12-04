@@ -324,7 +324,11 @@ Events: `decision`, `budget_report`.
 
 A `decision` row records `agent_version`, `decision_class` (`action`, `refusal`, `rollback`, `checkpoint_miss`, `reversed`), and `ts_ms`. `policy_checkpoint_miss` is the checkpoint-miss class. `readBudget` is read-only. Per agent version and per `window_ms` window it counts `total_actions`, `actions`, `refusals`, `rollbacks`, `checkpoint_misses`, and `reversed` from decision rows only. A budget-report row is not an action. A caller-supplied tally is not a count.
 
-Caps are parts per million: `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, `max_reversed_rate`. A class is over budget when `count * 1_000_000 > cap_ppm * total_actions`. Equal to the cap stays within budget. While the latest window for a version is over budget, `canary` is true and `promote` is false. That flag stops promoting the version. A chain that does not verify holds the canary and seals nothing further.
+Caps are parts per million: `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, `max_reversed_rate`. At least one cap is required. A missing or empty budget is `BUDGET-BAD-BUDGET`. A class is over budget when `count * 1_000_000 > cap_ppm * total_actions`. Equal to the cap stays within budget.
+
+`canaryGate` holds on any doubt. It promotes only when the chain verifies, `expected_tip` and `expected_length` match, the report rows recompute from that chain, the version has decisions in the window that contains `now`, and no window at or before that clock is over budget. A later clean window does not clear an earlier breach. An empty row list holds. A decision time more than the seal-clock skew ahead of `now`, or a time `Date` cannot render, is `BUDGET-BAD-TIME`. Without an expected tip, a dropped tail or a fully rewritten chain still hash-links, and the gate holds because that loss cannot be ruled out. A mismatch is `BUDGET-TIP-MISMATCH`.
+
+Seals on one ledger are serialized. Duplicate `decision_id` is `BUDGET-DUP-ID`. The same version, class, and time is `BUDGET-DEDUPE`. `DECISION_SEAL_CAP` and `DECISION_CHAIN_CAP` refuse further seals. A chain that does not verify holds the canary and seals nothing further.
 
 `sealBudgetReport` recomputes the rows and appends one `budget_report`. Verify recomputes those rows from the decision receipts before the report. A mismatch is `BUDGET-REPORT-DIVERGE`.
 

@@ -27,7 +27,17 @@ Caps are `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, an
 
 ## Canary
 
-Every row has `rollout: "canary"`. While the latest window for a version is over budget, `canary` is true and `promote` is false. That flag stops promoting the version. A window within budget has `canary` false and `promote` true. `canaryGate` reads that latest window. A chain that does not verify holds the canary (`canary` true, `promote` false) and returns no counts.
+Every row has `rollout: "canary"`. `canaryGate` holds (`canary` true, `promote` false) unless every one of these is true:
+
+- The ledger verifies, and `expected_tip` plus `expected_length` match that tip. Without them the gate holds. A dropped tail or a fully rewritten chain still hash-links, so the chain alone cannot show that loss.
+- The report rows recompute from the chain. A caller-supplied report, including `{ ok: true, rows: [] }`, does not promote.
+- The budget has at least one rate cap. A missing or empty budget is `BUDGET-BAD-BUDGET`.
+- The version has sealed decisions in the window that contains `now`.
+- No window at or before that clock is over budget. A later clean window does not clear an earlier breach.
+
+A decision time more than `CLOCK_SKEW_MS` ahead of the seal clock is `BUDGET-BAD-TIME`. A time past the range `Date` can render, including `9e15` and `MAX_SAFE_INTEGER`, is the same code. `window_ms` is a safe integer of milliseconds. `true` and `"1e3"` are not windows.
+
+Seals for one ledger are serialized. A repeated `decision_id` is `BUDGET-DUP-ID`. The same version, class, and time is `BUDGET-DEDUPE`. `DECISION_SEAL_CAP` bounds new seals per minute (total, per version, per class). `DECISION_CHAIN_CAP` bounds the chain length. Past either cap, the canary holds and nothing is appended. A verified tip and length are cached so a write does not rehash a chain that is still the one just verified.
 
 A rollback receipt records that an agent action was rolled back. It does not remove or rewrite any receipt.
 

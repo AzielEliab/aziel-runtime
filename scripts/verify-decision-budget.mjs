@@ -12,10 +12,14 @@ import { canonicalize, sha256Hex, verifyChainStrict } from "../src/session-core.
 import { CAP7_LOCKS, PAID_SATELLITE_HELD, TRAFFIC_PATHS } from "../src/qnm-honesty.js";
 import { RF_BANDS, SATELLITE_RELAY_SWITCH } from "../src/mesh-channel-plane.js";
 import {
+  CLOCK_SKEW_MS,
   DECISION_BUDGET_KIND,
   DECISION_BUDGET_LIVE,
   DECISION_BUDGET_RIB,
   DECISION_BUDGET_SPEC,
+  DECISION_CHAIN_CAP,
+  DECISION_SEAL_CAP,
+  ZERO_HASH,
   canaryGate,
   cleanVersion,
   createLedger,
@@ -42,6 +46,18 @@ function many(version, cls, count, t0) {
   const out = [];
   for (let i = 0; i < count; i++) out.push({ agent_version: version, class: cls, now: t0 + i });
   return out;
+}
+
+function anchor(run, now, budget) {
+  const receipts = run.ledger.receipts;
+  return {
+    now,
+    ledger: run.ledger,
+    window_ms: HOUR,
+    budget: budget || run.budget,
+    expected_tip: receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH,
+    expected_length: receipts.length,
+  };
 }
 
 const boundary = decisionBudgetBoundary();
@@ -106,7 +122,7 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   ok(row.checkpoint_misses === 0 && row.reversed === 0, "clean run has no miss and no reversal");
   ok(row.over_budget === false && row.canary === false && row.promote === true && row.breaches.length === 0, "clean run stays within budget");
   ok(row.rollout === "canary" && row.window_start === T0, "rollout stays a canary evaluation");
-  const gate = canaryGate(clean, "agent-1.2.0");
+  const gate = await canaryGate(clean, "agent-1.2.0", anchor(clean, T0 + 20));
   ok(gate.promote === true && gate.canary === false && gate.over_budget === false && gate.canary_hold === false, "clean canary allows promotion");
   ok(clean.sealed.ok === true && clean.sealed.written === true && clean.sealed.receipt.event === "budget_report", "budget report is sealed");
   ok(clean.sealed.receipt.kind === DECISION_BUDGET_KIND && clean.sealed.receipt.live === false, "sealed report stays not live");
@@ -136,7 +152,7 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   ok(row.total_actions === 10 && row.actions === 5 && row.refusals === 5, "excess refusals are counted");
   ok(row.over_budget === true && row.breaches.includes("refusal") && row.rates_ppm.refusal === 500000, "refusal rate is over the cap");
   ok(row.canary === true && row.promote === false, "canary flag stops promotion");
-  const gate = canaryGate(hot, "agent-9.0.0-rc1");
+  const gate = await canaryGate(hot, "agent-9.0.0-rc1", anchor(hot, T0 + 10));
   ok(gate.ok === true && gate.canary === true && gate.canary_hold === true && gate.promote === false && gate.over_budget === true, "gate holds the version");
   ok(hot.promote === false && hot.canary === true, "the run itself is over budget");
   ok(hot.sealed.receipt.rows[0].canary === true && hot.sealed.receipt.rows[0].promote === false, "the hold is inside the sealed report");
@@ -176,8 +192,8 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   ok(miss.checkpoint_misses === 2 && miss.total_actions === 102 && miss.over_budget === true && miss.breaches[0] === "checkpoint_miss", "two policy-checkpoint misses trip a 1% cap");
   ok(miss.canary === true && miss.promote === false, "miss version is held");
   ok(clean.reversed === 1 && clean.total_actions === 11 && clean.over_budget === false && clean.promote === true, "one reversal in eleven stays inside 10%");
-  const held = canaryGate(mixed, "agent-miss");
-  const open = canaryGate(mixed, "agent-clean");
+  const held = await canaryGate(mixed, "agent-miss", anchor(mixed, T0 + 200));
+  const open = await canaryGate(mixed, "agent-clean", anchor(mixed, T0 + 200));
   ok(held.promote === false && held.canary_hold === true && open.promote === true && open.canary === false, "only the over-budget version is held");
   const within = await syntheticRun({
     decisions: [...many("agent-miss", "action", 100, T0), { agent_version: "agent-miss", class: "checkpoint_miss", now: T0 + 100 }],
@@ -203,7 +219,7 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   const ledger = createLedger();
   const before = ledger.receipts.length;
   const ignored = await readBudget(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 0.1 }, refusals: 1000, total_actions: 1 });
-  ok(ignored.ok === true && ignored.rows.length === 0 && ignored.written === false && ledger.receipts.length === before, "readBudget writes nothing");
+  ok(ignored.ok === true && ignored.rows.length === 0 && ignored.promote === false && ignored.canary_hold === true && ignored.written === false && ledger.receipts.length === before, "an empty chain holds and writes nothing");
   const stuffed = await recordDecision(ledger, {
     agent_version: "agent-window",
     class: "action",
@@ -249,7 +265,7 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   const length = ledger.receipts.length;
   const refused = await sealBudgetReport(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 }, now: T0 + 2 });
   ok(refused.ok === false && refused.written === false && ledger.receipts.length === length, "a broken chain does not seal a report");
-  const gate = canaryGate(broken, "agent-tamper");
+  const gate = await canaryGate(broken, "agent-tamper");
   ok(gate.promote === false && gate.canary_hold === true && gate.canary === true, "the canary holds when the chain does not verify");
 }
 
@@ -285,12 +301,142 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   ok(badVersion.code === "BUDGET-BAD-VERSION" && badClass.code === "BUDGET-BAD-CLASS", "version and class are checked");
   ok(badTime.code === "BUDGET-BAD-TIME" && badId.code === "BUDGET-BAD-ID", "time and id are checked");
   ok(ledger.receipts.length === 0 && badVersion.written === false && badVersion.promote === false, "refused decisions write nothing and do not promote");
-  const noCap = await syntheticRun({
-    decisions: many("agent-open", "refusal", 4, T0),
+  const noCap = await readBudget(ledger, { window_ms: HOUR, budget: {} });
+  const missingCap = await readBudget(ledger, { window_ms: HOUR });
+  const nullCap = await readBudget(ledger, { window_ms: HOUR, budget: null });
+  ok(noCap.code === "BUDGET-BAD-BUDGET" && missingCap.code === "BUDGET-BAD-BUDGET" && nullCap.code === "BUDGET-BAD-BUDGET", "a missing budget is refused");
+  ok(noCap.promote === false && noCap.canary_hold === true && noCap.written === false, "an empty budget holds the canary");
+}
+
+// A future decision cannot mask an over-budget window. The gate uses the window that contains now.
+{
+  const ledger = createLedger();
+  const budget = { max_refusal_rate: 0.1 };
+  for (const row of [...many("agent-future", "action", 5, T0), ...many("agent-future", "refusal", 5, T0 + 5)]) {
+    const recorded = await recordDecision(ledger, row);
+    ok(recorded.ok === true, "current-window decision seals");
+  }
+  const ahead = await recordDecision(ledger, { agent_version: "agent-future", class: "action", now: T0, ts: T0 + 2 * HOUR });
+  ok(ahead.code === "BUDGET-BAD-TIME" && ahead.written === false && ahead.promote === false, "a decision past the skew is refused");
+  ok(ledger.receipts.length === 10, "the future decision is not sealed");
+  for (const row of many("agent-future", "action", 10, T0 + 2 * HOUR)) {
+    const recorded = await recordDecision(ledger, row);
+    ok(recorded.ok === true, "a later seal clock can record its own window");
+  }
+  const report = await readBudget(ledger, { window_ms: HOUR, budget });
+  ok(report.rows.some((row) => row.window_start === T0 && row.over_budget === true), "the present window is over budget");
+  ok(report.rows.some((row) => row.window_start === T0 + 2 * HOUR && row.promote === true), "the later window would look promotable on its own");
+  const masked = await canaryGate(report, "agent-future", anchor({ ledger, budget }, T0 + 10));
+  ok(masked.promote === false && masked.canary_hold === true && masked.over_budget === true && masked.window_start === T0, "the gate stays on the window that contains now");
+  for (const row of many("agent-past", "refusal", 4, T0)) await recordDecision(ledger, { ...row, agent_version: "agent-past" });
+  for (const row of many("agent-past", "action", 10, T0 + HOUR)) await recordDecision(ledger, row);
+  const later = await readBudget(ledger, { window_ms: HOUR, budget });
+  const still = await canaryGate(later, "agent-past", anchor({ ledger, budget: later.budget }, T0 + HOUR + 10));
+  ok(still.promote === false && still.canary_hold === true && still.over_budget === true, "a clean current window does not erase an earlier breach");
+}
+
+// Empty ledger, unknown version, and a forged report hold.
+{
+  const empty = createLedger();
+  const ghost = { ok: true, chain_ok: true, rows: [], window_ms: HOUR, budget: { max_refusal_rate_ppm: 100000 } };
+  const bare = await canaryGate(ghost, "agent-empty", {
+    now: T0,
+    ledger: empty,
     window_ms: HOUR,
-    budget: {},
+    budget: { max_refusal_rate: 0.1 },
+    expected_tip: ZERO_HASH,
+    expected_length: 0,
   });
-  ok(noCap.rows[0].refusals === 4 && noCap.rows[0].over_budget === false && noCap.rows[0].promote === true, "with no cap configured, refusals are counted and do not trip");
+  ok(bare.promote === false && bare.canary_hold === true && bare.reason === "no_sealed_decisions", "an empty ledger holds");
+  const noLedger = await canaryGate(ghost, "agent-empty", { now: T0, window_ms: HOUR, budget: { max_refusal_rate: 0.1 } });
+  ok(noLedger.promote === false && noLedger.reason === "no_ledger", "a gate with no ledger holds");
+  const clean = await syntheticRun({
+    decisions: many("agent-known", "action", 4, T0),
+    window_ms: HOUR,
+    budget: { max_refusal_rate: 0.1 },
+  });
+  const unknown = await canaryGate(clean, "agent-other", anchor(clean, T0 + 1));
+  ok(unknown.promote === false && unknown.canary_hold === true && unknown.reason === "no_sealed_decisions", "an unknown version holds");
+  const forged = await canaryGate({ ...clean, ok: true, chain_ok: true, rows: [] }, "agent-known", anchor(clean, T0 + 1));
+  ok(forged.promote === false && forged.canary_hold === true && forged.code === "BUDGET-REPORT-DIVERGE", "a forged empty report holds");
+}
+
+// Tail truncation is invisible without an expected tip, and the gate holds either way.
+{
+  const run = await syntheticRun({
+    decisions: many("agent-tip", "action", 6, T0),
+    window_ms: HOUR,
+    budget: { max_refusal_rate: 0.1 },
+  });
+  const fullTip = run.ledger.receipts[run.ledger.receipts.length - 1].hash;
+  const fullLength = run.ledger.receipts.length;
+  const dropped = run.ledger.receipts.pop();
+  const shortened = await readBudget(run.ledger, { window_ms: HOUR, budget: { max_refusal_rate: 0.1 } });
+  ok(shortened.ok === true && shortened.rows[0].total_actions === 5, "a dropped tail still hash-links");
+  const unanchored = await canaryGate(shortened, "agent-tip", { now: T0 + 1, ledger: run.ledger, window_ms: HOUR, budget: { max_refusal_rate: 0.1 } });
+  ok(unanchored.promote === false && unanchored.tip_unanchored === true && unanchored.canary_hold === true, "without an expected tip the gate holds");
+  const mismatched = await canaryGate(shortened, "agent-tip", {
+    now: T0 + 1,
+    ledger: run.ledger,
+    window_ms: HOUR,
+    budget: { max_refusal_rate: 0.1 },
+    expected_tip: fullTip,
+    expected_length: fullLength,
+  });
+  ok(mismatched.promote === false && mismatched.code === "BUDGET-TIP-MISMATCH", "an expected tip catches the dropped tail");
+  run.ledger.receipts.push(dropped);
+  const restored = await readBudget(run.ledger, { window_ms: HOUR, budget: { max_refusal_rate: 0.1 } });
+  const matched = await canaryGate(restored, "agent-tip", anchor({ ledger: run.ledger, budget: restored.budget }, T0 + 1));
+  ok(matched.promote === true && matched.canary_hold === false && matched.tip === fullTip, "a matching tip allows a clean chain");
+}
+
+// Parallel seals keep one hash-linked chain. Caps, duplicates, coercion, and huge times hold.
+{
+  const ledger = createLedger();
+  const parallel = await Promise.all(
+    Array.from({ length: 20 }, (_, i) => recordDecision(ledger, {
+      agent_version: "agent-parallel",
+      class: "action",
+      now: T0 + i,
+      decision_id: `p-${i}`,
+    })),
+  );
+  ok(parallel.every((row) => row.ok === true) && ledger.receipts.length === 20, "twenty parallel seals all write");
+  const linked = await verifyDecisionChain(ledger);
+  ok(linked.ok === true, "parallel seals verify");
+  ok(ledger.receipts.every((rec, i) => rec.seq === i + 1 && rec.prev_hash === (i === 0 ? ZERO_HASH : ledger.receipts[i - 1].hash)), "parallel seals stay in one chain");
+  const dup = await recordDecision(ledger, { agent_version: "agent-parallel", class: "action", now: T0 + 100, decision_id: "p-0" });
+  ok(dup.code === "BUDGET-DUP-ID" && dup.written === false && ledger.receipts.length === 20, "a duplicate decision_id is refused");
+  const same = await recordDecision(ledger, { agent_version: "agent-parallel", class: "action", now: T0 });
+  ok(same.code === "BUDGET-DEDUPE" && same.written === false, "the same decision time is not sealed twice");
+  let threw = false;
+  let huge = null;
+  let maxed = null;
+  try {
+    huge = await recordDecision(ledger, { agent_version: "agent-parallel", class: "action", now: 9e15 });
+    maxed = await recordDecision(ledger, { agent_version: "agent-parallel", class: "action", now: Number.MAX_SAFE_INTEGER });
+  } catch {
+    threw = true;
+  }
+  ok(threw === false && huge.code === "BUDGET-BAD-TIME" && maxed.code === "BUDGET-BAD-TIME" && huge.written === false, "a huge time is refused");
+  const coerced = await readBudget(ledger, { window_ms: true, budget: { max_refusal_rate: 0.1 } });
+  const scientific = await readBudget(ledger, { window_ms: "1e3", budget: { max_refusal_rate: 0.1 } });
+  const text = await readBudget(ledger, { window_ms: "3600000", budget: { max_refusal_rate: 0.1 } });
+  const fraction = await readBudget(ledger, { window_ms: 1.5, budget: { max_refusal_rate: 0.1 } });
+  ok(coerced.code === "BUDGET-BAD-WINDOW" && scientific.code === "BUDGET-BAD-WINDOW" && text.code === "BUDGET-BAD-WINDOW" && fraction.code === "BUDGET-BAD-WINDOW", "window_ms stays a positive integer");
+  const capped = createLedger();
+  let capHit = null;
+  for (let i = 0; i < DECISION_SEAL_CAP.per_version + 1; i++) {
+    capHit = await recordDecision(capped, { agent_version: "agent-cap", class: "action", now: T0 + i, decision_id: `c-${i}` });
+  }
+  ok(capHit.code === "BUDGET-SEAL-CAP" && capHit.written === false && capped.receipts.length === DECISION_SEAL_CAP.per_version, "the per-version seal cap holds");
+  const full = createLedger();
+  for (let i = 0; i < DECISION_CHAIN_CAP; i++) {
+    const recorded = await recordDecision(full, { agent_version: `agent-chain-${i}`, class: "action", now: T0 + (i % 50000), decision_id: `chain-${i}` });
+    ok(recorded.ok === true, "seal under the chain cap");
+  }
+  const overflow = await recordDecision(full, { agent_version: "agent-chain-overflow", class: "action", now: T0 + 60000, decision_id: "chain-overflow" });
+  ok(overflow.code === "BUDGET-CHAIN-CAP" && overflow.written === false && full.receipts.length === DECISION_CHAIN_CAP, "the chain cap holds");
 }
 
 // Session seals from before this kind still verify.
