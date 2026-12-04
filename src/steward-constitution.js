@@ -68,9 +68,13 @@ const FORBIDDEN_KEYS = new Set([
   "signatures",
 ]);
 const PEM_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
-const STREET_RE = /\b\d{1,5}[a-z]?\s+(?:[a-z0-9.'-]+\s+){0,4}(?:street|road|lane|avenue|drive|close|court|place|terrace|boulevard|blvd|st|rd|ln|ave|dr|way)\b(?!\s+[a-z])/i;
-const EMAIL_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
-const PHONE_RE = /\b(?:\+?\d{1,3}[-.\s])?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/;
+const STREET_STOP = "day|the|a|an|to|of|for|and|or|map|time|step|way|forward|checks|new|old|this|that";
+const STREET_RE = new RegExp(
+  `\\b\\d{1,5}[a-z]?\\s+(?:(?!${STREET_STOP}\\b)[a-z0-9.'-]{2,}\\s+){1,4}(?:street|road|lane|avenue|drive|close|court|place|terrace|boulevard)\\b` +
+  `|\\b\\d{1,5}[a-z]?\\s+(?:(?!${STREET_STOP}\\b)[a-z0-9.'-]{2,}\\s+){0,3}(?:st|rd|ln|ave|dr|way|blvd)\\b(?!\\s+[a-z])`,
+  "i",
+);
+const PHONE_RE = /(?:\(\d{3}\)|\b\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/;
 const PO_BOX_RE = /\b(?:p\.?\s*o\.?|post\s+office)\s+box\s+#?\d{1,6}\b/i;
 const NAME_RE = /\b\p{Lu}[\p{Ll}\p{M}]{1,}[ \t]+\p{Lu}[\p{Ll}\p{M}]{1,}\b/gu;
 const CAPS_NAME_RE = /\b[A-Z]{2,}(?:[ \t]+[A-Z]{2,})+\b/g;
@@ -80,6 +84,7 @@ const ALLOWED_PHRASES = new Set([
   "aziel eliab", "aziel elroi", "elroi eliab", "digital guardian", "lamb lens", "software heritage",
   "primary secondary", "dual lock", "domain key", "paid satellite", "pull request", "reviewed pull",
   "deploy worker", "systemic auditor", "github releases", "the guardian", "the worker",
+  "service clarity", "clarity peace",
 ]);
 const DOTTED_STOP = new Set([
   "body", "spec", "row", "hash", "prev", "input", "output", "public", "append", "live", "model", "actor",
@@ -190,6 +195,11 @@ function checkStatus(value, root, opts, isRoot) {
 }
 
 function walk(value, root, opts, isRoot) {
+  if (typeof value === "string") {
+    const hit = scanIdentity(value);
+    if (hit) throw new StewardError(hit, "A constitution string holds a name, address, phone, or email.");
+    return;
+  }
   if (!value || typeof value !== "object") return;
   if (Array.isArray(value)) {
     for (const item of value) walk(item, root, opts, false);
@@ -493,10 +503,15 @@ function dottedLeak(text) {
   return false;
 }
 
+function emailLeak(text) {
+  if (text.length > 2000 || !text.includes("@")) return false;
+  return /(?:^|[^a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}(?![a-z])/i.test(text);
+}
+
 /** Best-effort free-text scan. Not a gate for a public append. */
 export function scanIdentity(text) {
   if (typeof text !== "string" || !text) return null;
-  if (PEM_RE.test(text) || EMAIL_RE.test(text) || PHONE_RE.test(text) || /home address\s*[:=]/i.test(text) || /legal name\s*[:=]/i.test(text)) {
+  if (PEM_RE.test(text) || emailLeak(text) || PHONE_RE.test(text) || /home address\s*[:=]/i.test(text) || /legal name\s*[:=]/i.test(text)) {
     return "STEWARD-IDENTITY";
   }
   if (STREET_RE.test(text) || PO_BOX_RE.test(text) || patternLeak(NAME_RE, text) || patternLeak(CAPS_NAME_RE, text) || CUE_NAME_RE.test(text) || dottedLeak(text)) {
@@ -510,6 +525,10 @@ function refuseCustody(value, depth = 0) {
   if (typeof value === "string") {
     const hit = scanIdentity(value);
     if (hit) throw new StewardError(hit, "A free-text field holds a name, address, phone, or email. Nothing was sealed.");
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) refuseCustody(item, depth + 1);
     return;
   }
   if (typeof value !== "object") return;
@@ -702,7 +721,7 @@ export function assertDiversity(models) {
 }
 
 function assertAdapterRunnable(adapter) {
-  if (!adapter || adapter.kind !== "stub" || adapter.live === true || adapter.wired === true || adapter.calls_network === true || REAL_IDS.has(adapter.id)) {
+  if (!adapter || adapter.kind !== "stub" || adapter.live === true || adapter.wired === true || adapter.calls_network !== false || REAL_IDS.has(adapter.id)) {
     throw new StewardError("STEWARD-ADAPTER-NOT-LIVE", "A real model adapter is not wired. Nothing was called.");
   }
   if (!HANDLE_RE.test(String(adapter.id || "")) || !HANDLE_RE.test(String(adapter.maker || "")) || typeof adapter.version !== "string" || !adapter.version || adapter.version.length > 40) {
@@ -873,6 +892,22 @@ function recheckBody(body) {
   }
 }
 
+function outcomeFields(body) {
+  if (!body || body.majority_vote !== false) return "vote";
+  const agree = body.agreement === "agree"
+    && body.disagreement === false
+    && body.human_review === false
+    && body.decision === "unanimous"
+    && isHex64(body.outcome_hash);
+  const disagree = body.agreement === "disagree"
+    && body.disagreement === true
+    && body.human_review === true
+    && body.decision === "human-review"
+    && body.outcome_hash == null;
+  if (agree || disagree) return null;
+  return body.agreement === "agree" ? "agreement" : "review";
+}
+
 export async function verifyStewardReceipt(row) {
   if (!row || !RECEIPT_SPECS.has(row.spec) || row.spec !== row.body?.spec || row.live !== false || row.public_append !== false) {
     return { ok: false, reason: "shape" };
@@ -899,13 +934,8 @@ export async function verifyStewardReceipt(row) {
     return { ok: false, reason: "model" };
   }
   if (row.spec === ENSEMBLE_OUTCOME_SPEC) {
-    if (row.body.majority_vote !== false) return { ok: false, reason: "vote" };
-    if (row.body.disagreement === true && (row.body.human_review !== true || row.body.outcome_hash != null || row.body.decision !== "human-review")) {
-      return { ok: false, reason: "review" };
-    }
-    if (row.body.agreement === "agree" && (row.body.disagreement !== false || row.body.human_review !== false || !isHex64(row.body.outcome_hash))) {
-      return { ok: false, reason: "agreement" };
-    }
+    const fields = outcomeFields(row.body);
+    if (fields) return { ok: false, reason: fields };
   }
   return { ok: true };
 }

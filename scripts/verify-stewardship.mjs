@@ -177,6 +177,21 @@ fails((bad) => {
 fails((bad) => {
   bad.fork.mirrors[1].listing = ["contact heir", "example.com"].join("@");
 }, "STEWARD-IDENTITY");
+fails((bad) => {
+  bad.identity.public_identity = "not-aziel";
+}, "STEWARD-IDENTITY");
+fails((bad) => {
+  bad.guardian.live = "true";
+}, "STEWARD-LIVE-WITHOUT-CODE");
+fails((bad) => {
+  bad.lamb_lens.order = [["heir", "example.com"].join("@"), "Clarity", "Peace"];
+}, "STEWARD-IDENTITY");
+fails((bad) => {
+  bad.ensemble.adapters[0].calls_network = "true";
+}, "STEWARD-ADAPTER-NOT-LIVE");
+fails((bad) => {
+  bad.ensemble.adapters[2].calls_network = 1;
+}, "STEWARD-ADAPTER-NOT-LIVE");
 const banned = ["legal", "name"].join("_");
 fails((bad) => {
   bad[banned] = "stored-value";
@@ -432,10 +447,22 @@ for (const detail of [
   "Deploy Worker to Cloudflare",
   "10 Dr checks",
   "Step 5 Way forward",
+  "Service Clarity Peace stays the order.",
 ]) {
   const sealed = await sealDetail(detail);
   assert.equal((await verifyStewardReceipt(sealed)).ok, true, detail);
 }
+await assert.rejects(() => sealDetail("Meet at 12 high street today"), (err) => err.code === "STEWARD-HEURISTIC");
+await assert.rejects(() => sealDetail(`Call ${["(555)", "123-4567"].join(" ")} now`), (err) => err.code === "STEWARD-IDENTITY");
+await assert.rejects(() => sealDetail("Report GIVEN FAMILY today"), (err) => err.code === "STEWARD-HEURISTIC");
+await assert.rejects(() => sealDetail("my name is given family"), (err) => err.code === "STEWARD-HEURISTIC");
+await assert.rejects(() => sealStewardAction({
+  action: "rule_change",
+  actor: { id: "creator", kind: "human" },
+  detail: "Record a constitution check in the local lattice.",
+  at: AT,
+  notes: [[ "heir", "example.com" ].join("@")],
+}), (err) => err.code === "STEWARD-IDENTITY");
 const named = await sealStewardAction({
   action: "rule_change",
   actor: { id: "creator", kind: "human" },
@@ -570,6 +597,42 @@ const gptRow = await reseal(split.runs[0].spec, {
 assert.equal((await verifyStewardReceipt(gptRow)).code, "STEWARD-ADAPTER-NOT-LIVE");
 const netRow = await reseal(split.runs[0].spec, { ...split.runs[0].body, calls_network: true });
 assert.equal((await verifyStewardReceipt(netRow)).reason, "model");
+const netString = await reseal(split.runs[0].spec, { ...split.runs[0].body, calls_network: "true" });
+assert.equal((await verifyStewardReceipt(netString)).reason, "model");
+const netNumber = await reseal(split.runs[0].spec, { ...split.runs[0].body, calls_network: 1 });
+assert.equal((await verifyStewardReceipt(netNumber)).reason, "model");
+const looseDisagree = await reseal(ENSEMBLE_OUTCOME_SPEC, { ...split.outcome.body, disagreement: 1 }, splitTips);
+assert.equal((await verifyStewardReceipt(looseDisagree)).ok, false);
+assert.equal((await verifyStewardChain([...split.runs, looseDisagree])).ok, false);
+for (const disagreement of [false, undefined, "true", 1]) {
+  const body = { ...split.outcome.body, agreement: "disagree", human_review: false, decision: "unanimous", outcome_hash: "ab".repeat(32) };
+  if (disagreement === undefined) delete body.disagreement;
+  else body.disagreement = disagreement;
+  const row = await reseal(ENSEMBLE_OUTCOME_SPEC, body, splitTips);
+  const one = await verifyStewardReceipt(row);
+  assert.equal(one.ok, false, `disagreement ${disagreement}`);
+  const chain = await verifyStewardChain([...split.runs, row]);
+  assert.equal(chain.ok, false);
+}
+const agreeLie = await reseal(ENSEMBLE_OUTCOME_SPEC, { ...agreed.outcome.body, decision: "human-review" }, {
+  primary: agreed.runs[1].lattice.primary,
+  secondary: agreed.runs[1].lattice.secondary,
+});
+assert.equal((await verifyStewardReceipt(agreeLie)).reason, "agreement");
+const hashLie = await reseal(ENSEMBLE_OUTCOME_SPEC, { ...agreed.outcome.body, outcome_hash: "cd".repeat(32) }, {
+  primary: agreed.runs[1].lattice.primary,
+  secondary: agreed.runs[1].lattice.secondary,
+});
+assert.equal((await verifyStewardReceipt(hashLie)).ok, true);
+assert.equal((await verifyEnsembleBundle([...agreed.runs, hashLie])).reason, "agreement");
+await assert.rejects(() => runEnsemble({
+  task: "same task",
+  at: AT,
+  models: [
+    stubAdapter({ id: "local-a", maker: "maker-local", local: true, output: "yes" }),
+    { id: "remote-z", maker: "maker-other", local: false, kind: "stub", live: false, wired: false, version: "stub-0", calls_network: "true", run() { return "yes"; } },
+  ],
+}), (err) => err.code === "STEWARD-ADAPTER-NOT-LIVE");
 assert.equal(inspectExternal({ LIVE: true }).refused, true);
 assert.equal(inspectExternal({ Constitution: { a: 1 } }).code, "STEWARD-INTEROP-UNTRUSTED");
 assert.equal(inspectExternal({ Mark_Live: true }).refused, true);
