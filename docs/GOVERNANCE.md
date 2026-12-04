@@ -24,3 +24,7 @@ How to review a PR:
 ## Trust note
 
 There is no CLA farm, no invented foundation, and no claim of independent lab certification. `npm test` and the 2.0 clean-room script are **self-checks**. Forks are welcome under Apache-2.0.
+
+## Stewardship
+
+Who can deploy, sign, and change rules after the author is the subject of [`STEWARDSHIP.md`](STEWARDSHIP.md). The protocol is spec. The constitution check and the local lattice receipts are the implemented slice. Public identity stays Aziel Eliab.

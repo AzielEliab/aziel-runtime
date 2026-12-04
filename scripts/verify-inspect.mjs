@@ -32,6 +32,7 @@ const mapped = [
   "src/mcp-surface.js",
   "src/mcp-schema.js",
   "src/session-core.js",
+  "src/steward-constitution.js",
   "src/software-catalog.js",
   "src/software-copy.js",
   "src/library-receipts.js",

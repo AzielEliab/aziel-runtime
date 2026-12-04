@@ -47,6 +47,7 @@ Clean-room wrapper (clone → test → MCP → receipt): `bash scripts/clean-roo
 | [`scripts/verify-lan-peer-delivery.mjs`](../../scripts/verify-lan-peer-delivery.mjs) | Two local processes deliver a sealed share over TLS on the LAN address. The peer returns a hash receipt, replay is refused, and second_device stays false |
 | [`scripts/verify-peer-transport.mjs`](../../scripts/verify-peer-transport.mjs) | Certificate pin is checked before any HTTP request bytes. Canonical address literals only. A thrown RATE stub falls back to the isolate counter and is not a global quota |
 | [`scripts/verify-spore.mjs`](../../scripts/verify-spore.mjs) | SPORE-1.0 last-resort failsafe; dormant vs live honesty; no invented heartbeats; shelves not replaced; RE-COLD-STORE empty destinations; Plane B/C SLOT |
+| [`scripts/verify-stewardship.mjs`](../../scripts/verify-stewardship.mjs) | Steward constitution, local steward and interop receipts, stub ensemble compare with no majority vote. Real GPT, Grok, and Ollama adapters stay unwired |
 
 Hash / fork / export neighbors (extend these rather than adding marketing-string tests): `verify-act-receipt.mjs`, `verify-session.mjs`, `verify-4dmap.mjs` (`card_export` / `card_import`), `verify-no-lie.mjs` (hash break), `verify-cite.mjs`.
 

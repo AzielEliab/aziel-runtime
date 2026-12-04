@@ -37,6 +37,7 @@ FragGate remains THE single public executable door. `GET /v1/mesh` never enables
 | [INSPECT.md](INSPECT.md) | Source maps: FragGate, MCP, session, catalog (files, not JSON-LD) |
 | [TESTS.md](TESTS.md) | `npm test` command + which suites cover FragGate / MCP / receipts |
 | [../GOVERNANCE.md](../GOVERNANCE.md) | Single author; agent-assisted commits; how to review PRs |
+| [../STEWARDSHIP.md](../STEWARDSHIP.md) | Stewardship and succession. Constitution check and local receipts are implemented. The protocol is not LIVE fabric. |
 | [../DATA.md](../DATA.md) | What is stored, ephemeral, or counted — no extra collection |
 | [../GLAMA-TDQS.md](../GLAMA-TDQS.md) | Gate 4 fold-in: Glama TDQS schema/metadata quality (names frozen; no behavior change) |
 
