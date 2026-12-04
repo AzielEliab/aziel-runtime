@@ -311,3 +311,27 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 `GET /v1/session/{id}/aer` requires no account. `aer1_conformance` is `draft-zambo-aer1-08` with kit `v1.4.0` result `43/43`. `aer1_chain_corpus` is `not_in_v1.4.0_tag`. Paper: [AZRT-RIB-021-022-025](../designs/AZRT-RIB-021-022-025.md).
 
 ---
+
+## 12. Decision-level error budget (AZRT-DECISION-BUDGET-1.0, not live)
+
+Kind: `aziel-runtime.decision-budget`. Spec: `AZRT-DECISION-BUDGET-1.0`. Code: `src/decision-budget.js`. Tests: `scripts/verify-decision-budget.mjs`. Paper: [AZRT-DECISION-BUDGET-1.0](../designs/AZRT-DECISION-BUDGET-1.0.md).
+
+This is its own hash-linked log. It is not a session receipt, not a ForgeReceipts body, not a ChainLock stamp, and not a FragGate ledger row. Hash is SHA-256 of `canonicalize(receipt without hash)`, the same canonicalizer as session receipts. The receipt is sealed and tamper-evident. `live` is false. `spec_status` is `not-live`.
+
+A row sealed before this kind exists is unchanged. This kind does not add keys to those canonical bytes.
+
+Events: `decision`, `budget_report`.
+
+A `decision` row records `agent_version`, `decision_class` (`action`, `refusal`, `rollback`, `checkpoint_miss`, `reversed`), and `ts_ms`. `policy_checkpoint_miss` is the checkpoint-miss class. `readBudget` is read-only. Per agent version and per `window_ms` window it counts `total_actions`, `actions`, `refusals`, `rollbacks`, `checkpoint_misses`, and `reversed` from decision rows only. A budget-report row is not an action. A caller-supplied tally is not a count.
+
+Caps are parts per million: `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, `max_reversed_rate`. At least one cap is required. A missing or empty budget is `BUDGET-BAD-BUDGET`. A class is over budget when `count * 1_000_000 > cap_ppm * total_actions`. Equal to the cap stays within budget.
+
+`canaryGate` holds on any doubt and does not throw (`BUDGET-GATE-HOLD`). It recomputes every body hash. The tip it trusts is the one stored on the ledger at seal time. A caller tip has to match that stored tip. With no stored tip the gate holds. A dropped tail still hash-links and does not promote. The budget caps and the evaluation clock are validated and stay caller-asserted. A time string needs `Z` or a numeric offset. The version needs decisions in the window that contains `now`. An over-budget window at or before that clock holds, and so does a later over-budget window. Past `DECISION_CHAIN_CAP` or `DECISION_SEAL_CAP`, promotion holds.
+
+Seals on one ledger are serialized. Duplicate `decision_id` is `BUDGET-DUP-ID`. Decision dedupe is that id. A budget report spends the total cap, the `budget_report` class, and each version it names. The same window, budget, and decision tip is `BUDGET-DEDUPE`. Counts come from the receipts. `DECISION_SEAL_CAP.total` is 170 and `per_class` is 160, both below `DECISION_CHAIN_CAP` 180. Verify refuses a chain longer than 180 before the walk. It hashes each receipt once and folds each decision into a window once per distinct window, not once per report. A chain that does not verify holds the canary and seals nothing further.
+
+`sealBudgetReport` recomputes the rows and appends one `budget_report`. Verify recomputes those rows from the decision receipts before the report. A mismatch is `BUDGET-REPORT-DIVERGE`.
+
+A rollback row records that an agent action was rolled back. It does not remove or rewrite a receipt.
+
+Cap-7 and `.aziel` strings on a row stay names (`name_resolved: false`). The sealed `boundary` says Cap-7 is not ICANN and not a public egress IP. `paid_sat` is `HELD`. Not a Softwares card. Not an MCP tool. Not a public door.
