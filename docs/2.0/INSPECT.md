@@ -94,6 +94,18 @@ Behavioral tests: [`scripts/verify-software.mjs`](../../scripts/verify-software.
 
 ---
 
+## Stewardship constitution
+
+| What | Path |
+|------|------|
+| Spec (protocol vs implemented slice) | [`../STEWARDSHIP.md`](../STEWARDSHIP.md) |
+| Machine-readable rules | [`../steward-constitution.json`](../steward-constitution.json) |
+| Checker, local lattice receipts, stub ensemble | [`../../src/steward-constitution.js`](../../src/steward-constitution.js) |
+
+Not a Worker route. `src/index.js` does not import it. Test: [`../../scripts/verify-stewardship.mjs`](../../scripts/verify-stewardship.mjs).
+
+---
+
 ## What is not the source of truth
 
 - `/llms.txt`, `/ai.txt`, `/cite.json`, `/who-is`, `/person.jsonld` — crawler identity + catalog cites

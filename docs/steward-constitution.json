@@ -1,0 +1,235 @@
+{
+  "spec": "STEWARDSHIP-1.0",
+  "status": "mixed",
+  "live": false,
+  "author": "Aziel Eliab",
+  "public_identity": "Aziel Eliab",
+  "aka": "Aziel Elroi Eliab",
+  "legal_name_published": false,
+  "home_address_published": false,
+  "single_heir": false,
+  "actions": [
+    "deploy",
+    "key_rotation",
+    "rule_change",
+    "steward_add",
+    "steward_remove",
+    "liveness_checkin",
+    "succession_witness"
+  ],
+  "threshold": {
+    "status": "spec",
+    "live": false,
+    "m": 2,
+    "n": 3,
+    "holds_keys": false,
+    "slots": [
+      { "role": "creator", "kind": "human", "filled": false, "holds_all": false },
+      { "role": "steward-human", "kind": "human", "filled": false, "holds_all": false },
+      { "role": "steward-bot", "kind": "bot", "filled": false, "holds_all": false }
+    ]
+  },
+  "guardian": {
+    "id": "digital-guardian",
+    "status": "implemented",
+    "live": true,
+    "can_disable": false,
+    "always_on": true,
+    "off_switch": false,
+    "audits_others": false,
+    "scope": "this-machine",
+    "code": "src/operator-surfaces.js",
+    "marker": "GUARDIAN-ALWAYS-ON",
+    "test": "scripts/verify-stewardship.mjs",
+    "systemic_auditor": {
+      "status": "spec",
+      "live": false
+    }
+  },
+  "lamb_lens": {
+    "status": "implemented",
+    "live": true,
+    "order": ["Service", "Clarity", "Peace"],
+    "constitution_string": "Lamb Lens v1.0 — Service → Clarity → Peace",
+    "code": "src/engines/azai/engine.js",
+    "marker": "Lamb Lens v1.0 — Service → Clarity → Peace",
+    "test": "scripts/verify-stewardship.mjs"
+  },
+  "identity": {
+    "status": "implemented",
+    "live": true,
+    "public_identity": "Aziel Eliab",
+    "legal_name_published": false,
+    "home_address_published": false,
+    "code": "src/sweepgate.js",
+    "marker": "legal_name",
+    "test": "scripts/verify-stewardship.mjs"
+  },
+  "spend": {
+    "status": "implemented",
+    "live": true,
+    "without_owner_ok": false,
+    "owner_ok_path": false,
+    "paid_satellite": "HELD",
+    "spend": false,
+    "code": "src/qnm-honesty.js",
+    "marker": "paid_terminal: false",
+    "test": "scripts/verify-stewardship.mjs"
+  },
+  "cap7": {
+    "status": "implemented",
+    "live": true,
+    "is_icann": false,
+    "public_icann": false,
+    "public_icann_registrar": false,
+    "code": "src/qnm-honesty.js",
+    "marker": "public_icann_registrar: false",
+    "test": "scripts/verify-stewardship.mjs"
+  },
+  "nothing_live_without_code": {
+    "status": "implemented",
+    "live": true,
+    "code": "src/steward-constitution.js",
+    "marker": "STEWARD-LIVE-WITHOUT-CODE",
+    "test": "scripts/verify-stewardship.mjs"
+  },
+  "succession": {
+    "status": "spec",
+    "live": false,
+    "lapse_days": 90,
+    "reversible": true,
+    "activation": "spec-only",
+    "arithmetic": {
+      "status": "implemented",
+      "live": true,
+      "authority_moved": false,
+      "code": "src/steward-constitution.js",
+      "marker": "authority_moved: false",
+      "test": "scripts/verify-stewardship.mjs"
+    }
+  },
+  "lattice": {
+    "spec": "AZRT-DUAL-LATTICE-1.0",
+    "primary": true,
+    "secondary": true,
+    "local_receipt": {
+      "status": "implemented",
+      "live": true,
+      "spec": "STEWARD-ACTION-1.0",
+      "public_append": false,
+      "code": "src/steward-constitution.js",
+      "marker": "STEWARD-ACTION-1.0",
+      "test": "scripts/verify-stewardship.mjs"
+    },
+    "corpus_append": {
+      "status": "spec",
+      "live": false,
+      "public_append": false
+    }
+  },
+  "fork": {
+    "status": "spec",
+    "live": false,
+    "mirrors": [
+      {
+        "id": "github-source",
+        "url": "https://github.com/AzielEliab/aziel-runtime",
+        "deposited_by_this_spec": false,
+        "full_source": true
+      },
+      {
+        "id": "mcp-registry",
+        "listing": "io.github.AzielEliab/aziel-runtime",
+        "deposited_by_this_spec": false,
+        "full_source": false
+      },
+      {
+        "id": "glama",
+        "url": "https://glama.ai/mcp/servers/AzielEliab/aziel-runtime",
+        "deposited_by_this_spec": false,
+        "full_source": false
+      },
+      { "id": "github-releases", "deposited_by_this_spec": false, "full_source": false },
+      { "id": "software-heritage", "deposited_by_this_spec": false, "full_source": false }
+    ]
+  },
+  "interop": {
+    "status": "implemented",
+    "live": true,
+    "external_is_untrusted": true,
+    "external_may_write_constitution": false,
+    "external_may_mark_live": false,
+    "network_call": false,
+    "public_append": false,
+    "code": "src/steward-constitution.js",
+    "marker": "STEWARD-INTEROP-UNTRUSTED",
+    "test": "scripts/verify-stewardship.mjs",
+    "remote_session": {
+      "status": "spec",
+      "live": false
+    }
+  },
+  "ensemble": {
+    "status": "implemented",
+    "live": true,
+    "majority_vote": false,
+    "human_review_on_disagreement": true,
+    "require_local": true,
+    "require_distinct_makers": true,
+    "real_adapters_live": false,
+    "paid_calls": false,
+    "runnable": "stub",
+    "public_append": false,
+    "code": "src/steward-constitution.js",
+    "marker": "STEWARD-ENSEMBLE-OUTCOME-1.0",
+    "test": "scripts/verify-stewardship.mjs",
+    "adapters_not_live": {
+      "status": "implemented",
+      "live": true,
+      "code": "src/steward-constitution.js",
+      "marker": "STEWARD-ADAPTER-NOT-LIVE",
+      "test": "scripts/verify-stewardship.mjs"
+    },
+    "adapters": [
+      {
+        "id": "gpt",
+        "maker": "openai",
+        "local": false,
+        "live": false,
+        "wired": false,
+        "kind": "real",
+        "version": "unwired",
+        "calls_network": false
+      },
+      {
+        "id": "grok",
+        "maker": "xai",
+        "local": false,
+        "live": false,
+        "wired": false,
+        "kind": "real",
+        "version": "unwired",
+        "calls_network": false
+      },
+      {
+        "id": "ollama",
+        "maker": "ollama",
+        "local": true,
+        "live": false,
+        "wired": false,
+        "kind": "real",
+        "version": "unwired",
+        "calls_network": false
+      }
+    ]
+  },
+  "threats": [
+    { "id": "captured-steward", "live": false },
+    { "id": "coerced-steward", "live": false },
+    { "id": "mission-drift", "live": false },
+    { "id": "bot-steward", "live": false },
+    { "id": "creator-absence", "live": false },
+    { "id": "external-runtime", "live": false },
+    { "id": "correlated-model-error", "live": false }
+  ]
+}
