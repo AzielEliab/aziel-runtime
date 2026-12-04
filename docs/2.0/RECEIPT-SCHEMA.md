@@ -316,9 +316,11 @@ Kind: `aziel-runtime.shared-memory`. Spec: `AZRT-SHARED-MEMORY-1.0`. Code: `src/
 
 This is its own local file, `memory.jsonl`. It is not a session receipt, not a ForgeReceipts body, not a ChainLock stamp, and not a FragGate ledger row. `live` is false.
 
-Each row records `writer_agent_id`, `written_at`, `content_hash`, and `prev_hash`. `writer_agent_id` and `written_at` are caller-asserted. They are not authenticated. The row hash is SHA-256 of the canonical body. The log is hash-linked and tamper-evident. An update appends a row whose `supersedes` is `supersedes:<row hash>` of the previous row for that key. The prior row stays in the file. A read of the key returns every row and the agent id the caller asserted.
+Each row records `writer_agent_id`, `written_at`, `content_hash`, and `prev_hash`. `writer_agent_id` and `written_at` are caller-asserted. They are not authenticated. `written_at` is refused when the calendar day is impossible, the instant is the Unix epoch, or the instant is in the future. The row hash is SHA-256 of the canonical body. The log is hash-linked and tamper-evident. An update appends a row whose `supersedes` is `supersedes:<row hash>` of the previous row for that key. The prior row stays in the file. A read of the key returns every row and the agent id the caller asserted.
 
 verify detects a mid-chain edit, delete, or reorder. It does not detect tail truncation, an emptied file, or a full-chain rewrite unless the tip hash is anchored elsewhere.
+
+`.write.lock` is `pid` + `nonce`. A live pid is never abandoned, whatever `at` says. Takeover renames an abandoned lock aside and links the new token. Release removes the lock only when the token matches. The data file is renamed into place only when `prev_hash` and `seq` still match the tip (`MEM-TIP-CONFLICT` otherwise). A trailing partial line is `MEM-TORN-TAIL` on verify; the next write drops it when the prefix verifies.
 
 RIB-067 on this log is the @sojoerner shared-memory receipt (2026-11-26). Section 10 also uses the label RIB-067 for the ack clock (@smperng). The two logs do not read each other.
 

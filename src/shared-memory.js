@@ -15,14 +15,20 @@
  * tail truncation, an emptied file, or a full-chain rewrite unless the tip
  * hash is anchored elsewhere.
  *
+ * The store lock is pid + nonce. A live pid is never abandoned, whatever
+ * `at` says. An abandoned lock (dead pid, or a record that is not a pid) is
+ * renamed aside and this writer's token is linked into place. Release renames
+ * the lock aside only when pid and nonce still match. The data file is renamed
+ * into place only when prev_hash and seq still match the current tip.
+ *
  * This is not the ack-clock use of the label RIB-067 (AZRT-ACK-CLOCK-1.0).
  * Status stays off (live: false). No network. No hosted database.
  * Cap-7 is not ICANN. Paid satellite stays HELD.
  *
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
-import { createHash } from "node:crypto";
-import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { link, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { canonicalize } from "./session-core.js";
@@ -35,8 +41,8 @@ export const SHARED_MEMORY_FILE = "memory.jsonl";
 export const GENESIS_PREV = "0".repeat(64);
 export const SHARED_MEMORY_LIVE = false;
 export const CONTENT_CAP = 65536;
-/** A lock older than this, or held by a dead pid, is abandoned and may be removed. */
-export const LOCK_MAX_AGE_MS = 30_000;
+/** How long a writer waits for a live holder before MEM-STORE-BUSY. Age does not abandon a lock. */
+export const LOCK_WAIT_MS = 2_000;
 
 const AGENT_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -112,9 +118,22 @@ function namesOnly(key) {
 }
 
 function normalizeTime(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)) return null;
-  const date = new Date(value);
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const ms = Number((match[7] || "").padEnd(3, "0") || "0");
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59 || ms > 999) return null;
+  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms));
   if (Number.isNaN(date.getTime())) return null;
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  if (date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) return null;
+  if (date.getTime() === 0 || date.getTime() > Date.now()) return null;
   return date.toISOString();
 }
 
@@ -145,51 +164,115 @@ function pidAlive(pid) {
   }
 }
 
-/** A lock is abandoned when its pid is dead or its recorded time is past LOCK_MAX_AGE_MS. */
-async function lockStale(lockPath) {
-  let info;
+/** Dead pid, or a record that is not a pid. A live pid is never abandoned. `at` is ignored. */
+function lockAbandoned(record) {
+  if (!record || record.malformed === true) return true;
+  if (!Number.isInteger(record.pid) || record.pid <= 0) return true;
+  return !pidAlive(record.pid);
+}
+
+function tokenMatches(record, token) {
+  return !!record && record.malformed !== true && record.pid === token.pid && record.nonce === token.nonce && typeof token.nonce === "string";
+}
+
+async function readToken(lockPath) {
+  let text;
   try {
-    info = await stat(lockPath);
+    text = await readFile(lockPath, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    return { malformed: true };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { malformed: true };
+    return parsed;
+  } catch {
+    return { malformed: true };
+  }
+}
+
+async function acquireLock(dir) {
+  const lockPath = join(dir, ".write.lock");
+  const nonce = randomBytes(16).toString("hex");
+  const token = { pid: process.pid, nonce, at: Date.now() };
+  const ownPath = join(dir, `.write.owner.${nonce}`);
+  await writeFile(ownPath, JSON.stringify(token), { flag: "wx" });
+  const start = Date.now();
+  while (Date.now() - start <= LOCK_WAIT_MS) {
+    try {
+      await link(ownPath, lockPath);
+      return { lockPath, ownPath, token };
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+    const current = await readToken(lockPath);
+    if (current == null) continue;
+    if (!lockAbandoned(current)) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      continue;
+    }
+    const grave = join(dir, `.write.abandoned.${nonce}`);
+    try {
+      await rename(lockPath, grave);
+    } catch (err) {
+      if (err.code === "ENOENT") continue;
+      throw err;
+    }
+    const moved = await readToken(grave);
+    if (!moved || !lockAbandoned(moved)) {
+      try {
+        await link(grave, lockPath);
+        await unlink(grave).catch(() => {});
+      } catch (err) {
+        if (err.code !== "EEXIST") throw err;
+      }
+      continue;
+    }
+    await unlink(grave).catch(() => {});
+  }
+  await unlink(ownPath).catch(() => {});
+  return null;
+}
+
+/** Remove the lock only when it still carries this holder's pid and nonce. */
+export async function releaseOwnedLock(lockPath, token) {
+  const current = await readToken(lockPath);
+  if (!tokenMatches(current, token)) return false;
+  const grave = `${lockPath}.release.${token.nonce}`;
+  try {
+    await rename(lockPath, grave);
   } catch (err) {
     if (err.code === "ENOENT") return false;
     throw err;
   }
-  let recorded = null;
-  try {
-    const parsed = JSON.parse(await readFile(lockPath, "utf8"));
-    if (parsed && typeof parsed.pid === "number" && typeof parsed.at === "number") recorded = parsed;
-  } catch {
-    recorded = null;
+  const moved = await readToken(grave);
+  if (!tokenMatches(moved, token)) {
+    try {
+      await link(grave, lockPath);
+      await unlink(grave).catch(() => {});
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+    return false;
   }
-  const at = recorded ? recorded.at : info.mtimeMs;
-  if (!Number.isFinite(at) || Date.now() - at > LOCK_MAX_AGE_MS) return true;
-  if (!recorded) return false;
-  return !pidAlive(recorded.pid);
+  await unlink(grave).catch(() => {});
+  return true;
 }
 
 async function withFileLock(dir, fn) {
-  const lockPath = join(dir, ".write.lock");
-  const start = Date.now();
-  let fh = null;
-  while (!fh) {
-    try {
-      fh = await open(lockPath, "wx");
-    } catch (err) {
-      if (err.code !== "EEXIST") throw err;
-      if (await lockStale(lockPath)) {
-        await unlink(lockPath).catch(() => {});
-        continue;
-      }
-      if (Date.now() - start > 2000) return refuse("MEM-STORE-BUSY", "The local store lock is busy.");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  }
+  const held = await acquireLock(dir);
+  if (!held) return refuse("MEM-STORE-BUSY", "The local store lock is busy.");
   try {
-    await fh.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const holdMs = Number(process.env.AZIEL_SHARED_MEMORY_HOLD_MS);
+    if (Number.isFinite(holdMs) && holdMs > 0) {
+      await writeFile(join(dir, ".hold-ready"), held.token.nonce);
+      await new Promise((resolve) => setTimeout(resolve, holdMs));
+    }
     return await fn();
   } finally {
-    await fh.close();
-    await unlink(lockPath).catch(() => {});
+    await releaseOwnedLock(held.lockPath, held.token);
+    await unlink(held.ownPath).catch(() => {});
   }
 }
 
@@ -202,25 +285,35 @@ async function loadRows(dir) {
   try {
     text = await readFile(fileOf(dir), "utf8");
   } catch (err) {
-    if (err.code === "ENOENT") return { ok: true, rows: [] };
+    if (err.code === "ENOENT") return { ok: true, rows: [], torn: false };
     throw err;
   }
+  if (text.length === 0) return { ok: true, rows: [], torn: false };
+  const endsWithNl = text.endsWith("\n");
+  const parts = text.split("\n");
+  if (endsWithNl) parts.pop();
   const rows = [];
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line.trim()) continue;
+  for (let i = 0; i < parts.length; i++) {
+    const line = parts[i];
+    if (line === "") continue;
+    let row;
     try {
-      const row = JSON.parse(line);
-      if (!row || typeof row !== "object" || Array.isArray(row)) {
-        return { ok: false, code: "MEM-ROW-PARSE", seq: rows.length + 1 };
-      }
-      rows.push(row);
+      row = JSON.parse(line);
     } catch {
-      return { ok: false, code: "MEM-ROW-PARSE", seq: rows.length + 1 };
+      row = undefined;
     }
+    const last = i === parts.length - 1;
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      if (last && !endsWithNl) return { ok: true, rows, torn: true };
+      return { ok: false, code: "MEM-ROW-PARSE", seq: rows.length + 1, torn: false };
+    }
+    rows.push(row);
   }
-  return { ok: true, rows };
+  return { ok: true, rows, torn: false };
+}
+
+function tipOf(rows) {
+  return rows.length ? rows[rows.length - 1].hash : GENESIS_PREV;
 }
 
 function failure(seq, code) {
@@ -297,6 +390,8 @@ export function verifyRows(rows) {
 
 /**
  * writer_agent_id and written_at are caller-asserted. They are not authenticated.
+ * written_at is refused when the calendar day is impossible, the instant is the
+ * Unix epoch, or the instant is in the future.
  * An id equal to this machine's account name is refused here, at write time only.
  * verify does not apply that refusal, so the same file checks the same on any machine.
  */
@@ -319,23 +414,18 @@ function checkInput(input) {
 
 let tmpN = 0;
 
-async function saveRows(dir, rows) {
-  const file = fileOf(dir);
-  const tmp = join(dir, `.memory.${process.pid}.${tmpN++}.tmp`);
-  const text = rows.map((row) => JSON.stringify(row)).join("\n") + (rows.length ? "\n" : "");
-  await writeFile(tmp, text, "utf8");
-  await rename(tmp, file);
-}
-
 /**
  * Open the shared local store at dir. Two callers of the same directory
  * append to the same file. Nothing is fetched.
+ * beforePublish, when set, runs once inside the lock before the tip check.
  * @param {string} dir
+ * @param {{ beforePublish?: (dir: string) => Promise<void> }} [options]
  */
-export async function openSharedMemory(dir) {
+export async function openSharedMemory(dir, options = {}) {
   if (typeof dir !== "string" || !dir) throw new Error("a local directory is required");
   await mkdir(dir, { recursive: true });
   const root = await realpath(dir);
+  const beforePublish = options && typeof options.beforePublish === "function" ? options.beforePublish : null;
 
   async function locked(fn) {
     return queue(root, () => withFileLock(root, fn));
@@ -347,38 +437,58 @@ export async function openSharedMemory(dir) {
       const checked = checkInput(input);
       if (!checked.ok) return checked;
       return locked(async () => {
-        const loaded = await loadRows(root);
-        if (!loaded.ok) return refuse("MEM-CHAIN-BROKEN", "The local store did not verify, so nothing was appended.");
-        const verdict = verifyRows(loaded.rows);
-        if (!verdict.ok) return refuse("MEM-CHAIN-BROKEN", "The local store did not verify, so nothing was appended.");
-        const prior = [...loaded.rows].reverse().find((row) => row.key === checked.key) || null;
-        const body = {
-          ack_clock: false,
-          content: checked.content,
-          content_hash: sha256Hex(checked.content),
-          key: checked.key,
-          kind: SHARED_MEMORY_KIND,
-          names_only: namesOnly(checked.key),
-          prev_hash: loaded.rows.length ? loaded.rows[loaded.rows.length - 1].hash : GENESIS_PREV,
-          resolved: false,
-          rib: SHARED_MEMORY_RIB,
-          rib_scope: SHARED_MEMORY_SCOPE,
-          seq: loaded.rows.length + 1,
-          spec: SHARED_MEMORY_SPEC,
-          supersedes: prior ? `supersedes:${prior.hash}` : null,
-          writer_agent_id: checked.writer_agent_id,
-          written_at: checked.written_at,
-        };
-        const row = { ...body, hash: rowHash(body) };
-        await saveRows(root, [...loaded.rows, row]);
-        return {
-          ok: true,
-          written: true,
-          appended: true,
-          overwrite: Boolean(prior),
-          row,
-          ...envelope(),
-        };
+        let announced = false;
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const loaded = await loadRows(root);
+          if (!loaded.ok) return refuse("MEM-CHAIN-BROKEN", "The local store did not verify, so nothing was appended.");
+          const verdict = verifyRows(loaded.rows);
+          if (!verdict.ok) return refuse("MEM-CHAIN-BROKEN", "The local store did not verify, so nothing was appended.");
+          const expectedPrev = tipOf(loaded.rows);
+          const expectedSeq = loaded.rows.length + 1;
+          const prior = [...loaded.rows].reverse().find((row) => row.key === checked.key) || null;
+          const body = {
+            ack_clock: false,
+            content: checked.content,
+            content_hash: sha256Hex(checked.content),
+            key: checked.key,
+            kind: SHARED_MEMORY_KIND,
+            names_only: namesOnly(checked.key),
+            prev_hash: expectedPrev,
+            resolved: false,
+            rib: SHARED_MEMORY_RIB,
+            rib_scope: SHARED_MEMORY_SCOPE,
+            seq: expectedSeq,
+            spec: SHARED_MEMORY_SPEC,
+            supersedes: prior ? `supersedes:${prior.hash}` : null,
+            writer_agent_id: checked.writer_agent_id,
+            written_at: checked.written_at,
+          };
+          const row = { ...body, hash: rowHash(body) };
+          const tmp = join(root, `.memory.${process.pid}.${tmpN++}.tmp`);
+          const next = [...loaded.rows, row];
+          const text = next.map((item) => JSON.stringify(item)).join("\n") + "\n";
+          await writeFile(tmp, text, "utf8");
+          if (beforePublish && !announced) {
+            announced = true;
+            await beforePublish(root);
+          }
+          const again = await loadRows(root);
+          const sameTip = again.ok && tipOf(again.rows) === expectedPrev && again.rows.length + 1 === expectedSeq;
+          if (!sameTip) {
+            await unlink(tmp).catch(() => {});
+            continue;
+          }
+          await rename(tmp, fileOf(root));
+          return {
+            ok: true,
+            written: true,
+            appended: true,
+            overwrite: Boolean(prior),
+            row,
+            ...envelope(),
+          };
+        }
+        return refuse("MEM-TIP-CONFLICT", "The tip changed before the append. Nothing was appended.");
       });
     },
     async history(key) {
@@ -389,9 +499,11 @@ export async function openSharedMemory(dir) {
         if (!loaded.ok) return { ok: false, code: loaded.code, ...envelope(), failures: [failure(loaded.seq || 0, loaded.code)] };
         const verdict = verifyRows(loaded.rows);
         const history = loaded.rows.filter((row) => row.key === key);
+        const torn = loaded.torn === true;
         return {
-          ok: verdict.ok,
-          code: verdict.ok ? undefined : verdict.code,
+          ok: verdict.ok && !torn,
+          code: torn && verdict.ok ? "MEM-TORN-TAIL" : verdict.ok ? undefined : verdict.code,
+          torn,
           key,
           current: history.length ? history[history.length - 1] : null,
           history,
@@ -405,9 +517,11 @@ export async function openSharedMemory(dir) {
       return locked(async () => {
         const loaded = await loadRows(root);
         if (!loaded.ok) {
-          return { ok: false, code: "MEM-VERIFY-FAIL", ...envelope(), failures: [failure(loaded.seq || 0, loaded.code)], rows: 0 };
+          return { ok: false, code: "MEM-VERIFY-FAIL", ...envelope(), failures: [failure(loaded.seq || 0, loaded.code)], rows: 0, torn: false };
         }
-        return verifyRows(loaded.rows);
+        const verdict = verifyRows(loaded.rows);
+        if (loaded.torn) return { ...verdict, ok: false, code: verdict.ok ? "MEM-TORN-TAIL" : verdict.code, torn: true };
+        return { ...verdict, torn: false };
       });
     },
   };
