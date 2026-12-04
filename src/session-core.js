@@ -142,6 +142,8 @@ export const ADDITIVE_RECEIPT_FIELDS = Object.freeze([
   "model_version",
   "model_basis",
   "model_finding",
+  "risk_tier", // AZRT-TOOL-SCOPE-1.0 (tool declaration on the call receipt)
+  "cost_incurring",
 ]);
 
 export function additiveReceiptFields(src) {
@@ -1012,6 +1014,8 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
   }
   const modelStamp = modelStampOf(additive);
   const modelFields = modelStamp ? await withSwapFinding(session.receipts, modelStamp) : {};
+  const { scopeReceiptFields } = await import("./tool-scope.js");
+  const toolScope = scopeReceiptFields("runtime_session_exec");
   const receipt = await appendReceipt(session, "exec", {
     // Seal the intent the session recorded (incl. any RIB-043 approver), not the caller's echo of it.
     intent: sealedIntent,
@@ -1042,6 +1046,7 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
   }, nowIso, {
     ...additiveReceiptFields(additiveInput),
     ...modelFields,
+    ...toolScope,
     ...binding,
     ...(evidence ? { evidence } : {}),
     ...(audit ? { audit_status: audit.audit_status, ...(audit.audit_path ? { audit_path: audit.audit_path } : {}) } : {}),

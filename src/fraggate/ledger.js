@@ -155,7 +155,7 @@ export async function composeLedgerEntry(record, { seq, prev, latticeTips = null
     at: (record && record.at) || new Date().toISOString(),
   };
   // Additive optional fields (2.0 additive-only): absent on old rows, so old hashes are unchanged.
-  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding"]) {
+  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding", "risk_tier", "cost_incurring"]) {
     if (record && record[key] != null) body[key] = record[key];
   }
   if (latticeTips) {

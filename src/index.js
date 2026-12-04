@@ -4099,7 +4099,17 @@ async function handleMcp(request, env, origin, ctx) {
   }
   if (method === "tools/list") {
     // AZRT-SCHEMA-PIN-1.0: additive _meta. Pin it and pass schema_hash on tools/call to stop on drift.
-    return rpcResult(id, { tools: toolList(), _meta: { "aziel/schema_hash": await toolsSchemaHash(), "aziel/schema_pin": "AZRT-SCHEMA-PIN-1.0" } }, wire);
+    // The pin is the full unauthenticated list. AZRT-TOOL-SCOPE-1.0 filters the cards the caller sees.
+    const { toolsForCaller } = await import("./tool-scope.js");
+    const listed = toolsForCaller(toolList(), request, env);
+    return rpcResult(id, {
+      tools: listed.tools,
+      _meta: {
+        "aziel/schema_hash": await toolsSchemaHash(),
+        "aziel/schema_pin": "AZRT-SCHEMA-PIN-1.0",
+        "aziel/tool_scope": listed.meta,
+      },
+    }, wire);
   }
   if (method === "tools/call") {
     const name = params.name;

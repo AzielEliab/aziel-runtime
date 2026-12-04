@@ -354,6 +354,8 @@ export async function sealRefusal(store, { code, tool, slug, op, args, goal, pri
       chain: REFUSAL_CHAIN,
       seq: out.seq + 1,
       h: out.stamp.stamp_sha256,
+      ...(extra && extra.risk_tier ? { risk_tier: extra.risk_tier, cost_incurring: extra.cost_incurring === true } : {}),
+      ...(extra && typeof extra.requested_tool === "string" && extra.requested_tool ? { requested_tool: extra.requested_tool } : {}),
       lattice: out.lattice ? { primary: out.lattice.primary, secondary: out.lattice.secondary } : null,
       replayed: Boolean(out.replayed),
       goal_key: goal ? goal.key : null,
@@ -475,11 +477,25 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       envelope: policyScreen.envelope,
     };
   } else {
-    const invoke = () => runWithCallMeta(meta, () => call());
-    const { runScreened } = await import("./x-reply-policy.js");
-    out = policyScreen.engaged ? await runScreened(invoke) : await invoke();
-    if (policyScreen.engaged && policyScreen.attribution) attachToResult(out, "attribution", policyScreen.attribution);
-    if (policyScreen.engaged && policyScreen.hook_tip) attachToResult(out, "hook_tip", policyScreen.hook_tip);
+    const { assessCall, scopeReceiptFields, scopeRefuseEnvelope } = await import("./tool-scope.js");
+    const scopeDecision = assessCall({ name, args: src, request, env: runtimeEnv });
+    if (scopeDecision.ok === false) {
+      const body = scopeRefuseEnvelope(scopeDecision);
+      out = { status: 400, text: JSON.stringify(body, null, 2), envelope: body };
+    } else {
+      const invoke = () => runWithCallMeta(meta, () => call());
+      const { runScreened } = await import("./x-reply-policy.js");
+      out = policyScreen.engaged ? await runScreened(invoke) : await invoke();
+      if (policyScreen.engaged && policyScreen.attribution) attachToResult(out, "attribution", policyScreen.attribution);
+      if (policyScreen.engaged && policyScreen.hook_tip) attachToResult(out, "hook_tip", policyScreen.hook_tip);
+    }
+  }
+  const scopeStamp = (await import("./tool-scope.js")).scopeReceiptFields(name);
+  if (scopeStamp.risk_tier && out && typeof out === "object") {
+    out.risk_tier = scopeStamp.risk_tier;
+    out.cost_incurring = scopeStamp.cost_incurring;
+    attachToResult(out, "risk_tier", scopeStamp.risk_tier);
+    attachToResult(out, "cost_incurring", scopeStamp.cost_incurring);
   }
   const env = envelopeOf(out);
   let code = refusalCodeOf(env, out);
@@ -491,7 +507,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   const op = src.op ? String(src.op) : null;
   if (code) {
     const policyAttr = env && env.attribution ? { attribution: env.attribution } : null;
-    const receipt = await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
+    const scopeExtra = scopeStamp.risk_tier ? { risk_tier: scopeStamp.risk_tier, cost_incurring: scopeStamp.cost_incurring } : {};
+    const requestedTool = env && typeof env.requested_tool === "string" ? env.requested_tool : null;
+    const receipt = await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...scopeExtra, ...(requestedTool ? { requested_tool: requestedTool } : {}), ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
     const policyReceipt = env && env.refusal_receipt && env.refusal_receipt.hash ? env.refusal_receipt : null;
     if (policyReceipt && (!receipt || receipt.sealed !== true)) {
       attachToResult(out, "refusal_receipt", { ...receipt, policy_receipt: policyReceipt, h: policyReceipt.hash, hash: policyReceipt.hash });
