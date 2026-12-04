@@ -468,22 +468,32 @@ assert.equal(innerOpRefusal({ result: { ok: true, code: "OK" } }), null);
   assert.equal((await verify(fst, { c: "refusals" })).ok, true);
 
   // (f) door level: REST and peer doors over the writer cap answer rate_limited; the refusal still stands.
-  const cenv = { SESSION: memorySessionNamespace({}), CHAINLOCK: memoryChainWriterNamespace({}) };
-  const cst = storeFor(cenv);
-  await fill(cst, "CR", "runtime", REFUSAL_CAP.classes.rest);
-  await fill(cst, "CP", "azos", REFUSAL_CAP.classes.peer);
-  const rowsBefore = (await loadChain(cst, "refusals")).length;
-  doors._resetRefusalMemo();
-  const restRes = await get("/v1/mesh/install", {}, cenv);
-  assert.equal(restRes.status, 400, "REST refusal still stands");
-  const restBody = await restRes.json();
-  assert.equal(restBody.code, "ONBOARD-BAD-SLUG");
-  assert.equal(restBody.refusal_receipt.sealed, false); assert.equal(restBody.refusal_receipt.status, "rate_limited");
-  assert.equal(restRes.headers.get("x-azrt-refusal-receipt"), "rate_limited; sealed=false");
-  const peerRes = await handler(new Request("https://peer.aziel.internal/v1/refusals/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ surface: "azos", code: "TRACKER-BAD-QUERY", method: "GET", route: "/v1/downloads/abc", status: 400 }) }), cenv, ctx);
-  const peerBody = await peerRes.json();
-  assert.equal(peerBody.ok, false); assert.equal(peerBody.refusal_receipt.sealed, false); assert.equal(peerBody.refusal_receipt.status, "rate_limited");
-  assert.equal((await loadChain(cst, "refusals")).length, rowsBefore, "over cap: nothing written");
+  // The fill and the overflow calls have to stay in one wall-clock minute, or the cap resets and a refusal seals.
+  const capped = await sameMinute(async (start) => {
+    const cenv = { SESSION: memorySessionNamespace({}), CHAINLOCK: memoryChainWriterNamespace({}) };
+    const cst = storeFor(cenv);
+    const restFill = await fill(cst, "CR", "runtime", REFUSAL_CAP.classes.rest);
+    if (Math.floor(Date.now() / 60000) !== start || !restFill.ok) return null;
+    const peerFill = await fill(cst, "CP", "azos", REFUSAL_CAP.classes.peer);
+    if (Math.floor(Date.now() / 60000) !== start || !peerFill.ok) return null;
+    const rowsBefore = (await loadChain(cst, "refusals")).length;
+    doors._resetRefusalMemo();
+    const restRes = await get("/v1/mesh/install", {}, cenv);
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const restBody = await restRes.json();
+    const peerRes = await handler(new Request("https://peer.aziel.internal/v1/refusals/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ surface: "azos", code: "TRACKER-BAD-QUERY", method: "GET", route: "/v1/downloads/abc", status: 400 }) }), cenv, ctx);
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const peerBody = await peerRes.json();
+    const rowsAfter = (await loadChain(cst, "refusals")).length;
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    return { restRes, restBody, peerRes, peerBody, rowsBefore, rowsAfter };
+  });
+  assert.equal(capped.restRes.status, 400, "REST refusal still stands");
+  assert.equal(capped.restBody.code, "ONBOARD-BAD-SLUG");
+  assert.equal(capped.restBody.refusal_receipt.sealed, false); assert.equal(capped.restBody.refusal_receipt.status, "rate_limited");
+  assert.equal(capped.restRes.headers.get("x-azrt-refusal-receipt"), "rate_limited; sealed=false");
+  assert.equal(capped.peerBody.ok, false); assert.equal(capped.peerBody.refusal_receipt.sealed, false); assert.equal(capped.peerBody.refusal_receipt.status, "rate_limited");
+  assert.equal(capped.rowsAfter, capped.rowsBefore, "over cap: nothing written");
   doors._resetRefusalMemo(); rgc._resetMcpSealCap();
 
   // (g) class-full memo: once the writer says a class is full, further refusals of that class answer
