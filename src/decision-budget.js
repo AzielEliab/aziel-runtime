@@ -9,8 +9,9 @@
  * A caller-supplied tally is not a count. A configurable budget (a max rate
  * per class, for example a max checkpoint-miss rate) marks a version over
  * budget. The canary holds on any doubt: an over-budget window at or before
- * the seal clock, a missing budget, an empty chain, a forged report, or a tip
- * that was not supplied or does not match. The budget report is itself sealed
+ * the seal clock, a missing budget, an empty chain, a forged report, a tip
+ * that was not stored with the ledger, or a chain or seal cap that is spent.
+ * Gates recompute every body hash. The budget report is itself sealed
  * as a receipt on the same chain.
  *
  * A rollback row records that an agent action was rolled back. It does not
@@ -40,7 +41,8 @@ const CLASS_SET = new Set(CLASSES);
 const VERSION_RE = /^[A-Za-z0-9._:+-]{1,64}$/;
 const ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
 const PPM_MAX = 1_000_000;
-const MAX_WINDOW_MS = 366 * 24 * 60 * 60 * 1000;
+/** Largest tumbling window. A wider value is BUDGET-BAD-WINDOW. */
+export const MAX_WINDOW_MS = 366 * 24 * 60 * 60 * 1000;
 /** A decision time may sit this far ahead of the seal clock. Farther is BUDGET-BAD-TIME. */
 export const CLOCK_SKEW_MS = 5_000;
 /** Largest millisecond `Date` can render. Larger values are BUDGET-BAD-TIME, not a thrown range error. */
@@ -48,14 +50,18 @@ export const MAX_TIME_MS = 8_640_000_000_000_000;
 /** Append-only cap for one in-process ledger. Past this, seals are refused. */
 export const DECISION_CHAIN_CAP = 180;
 /**
- * Per-minute seal cap for this ledger, same shape as REFUSAL_CAP: a total,
- * a per-version share, and a per-class share. The minute is the seal clock,
- * not a hidden wall clock. Identical version + class + time is a dedupe.
+ * Per-minute seal cap, counted from the sealed receipts (seal_ms), not from
+ * the ledger object. total and per_class sit under the chain cap so each one
+ * can refuse while the chain still has room. A copied ledger sees the same
+ * counts because they live on the receipts.
+ * budget_report seals spend the total, the budget_report class, and each
+ * version named in the report. The same decision_id is a duplicate. The same
+ * report (window, budget, decision tip) is a dedupe.
  */
 export const DECISION_SEAL_CAP = Object.freeze({
-  total: 400,
+  total: 170,
   per_version: 130,
-  per_class: 250,
+  per_class: 160,
 });
 
 const COUNT_FIELD = Object.freeze({
@@ -152,13 +158,20 @@ export function createLedger() {
   };
 }
 
+function hasExplicitZone(text) {
+  return /(?:Z|[+-]\d{2}:\d{2})$/.test(text);
+}
+
 function parseTime(now) {
   let ms = null;
   if (typeof now === "number") {
     if (!Number.isSafeInteger(now)) return null;
     ms = now;
-  } else if (typeof now === "string" && now.trim()) {
-    const parsed = Date.parse(now);
+  } else if (typeof now === "string") {
+    const text = now.trim();
+    // A string with no zone is not UTC and is not local. It is refused.
+    if (!hasExplicitZone(text)) return null;
+    const parsed = Date.parse(text);
     if (!Number.isSafeInteger(parsed)) return null;
     ms = parsed;
   }
@@ -330,32 +343,88 @@ async function hashBody(rec) {
   return sha256Hex(canonicalize(body));
 }
 
-const verifiedCache = new WeakMap();
-const sealState = new WeakMap();
 const writeQueue = new WeakMap();
 
-function receiptHashes(receipts) {
-  return receipts.map((rec) => (rec && typeof rec.hash === "string" ? rec.hash : "")).join("\n");
+function minuteOf(ms) {
+  return Math.floor(ms / 60000);
 }
 
-function cacheSnapshot(receipts, tip) {
-  return { length: receipts.length, tip, hashes: receiptHashes(receipts) };
+function sealStamp(rec) {
+  if (!rec) return null;
+  if (Number.isInteger(rec.seal_ms)) return rec.seal_ms;
+  if (Number.isInteger(rec.ts_ms)) return rec.ts_ms;
+  return null;
 }
 
-function cacheHit(ledger) {
-  const cached = verifiedCache.get(ledger);
-  const receipts = ledger.receipts;
-  if (!cached || !cached.ok) return null;
-  const tip = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;
-  if (cached.length !== receipts.length || cached.tip !== tip) return null;
-  if (cached.hashes !== receiptHashes(receipts)) return null;
-  return { ok: true, errors: [], tip, length: receipts.length, live: false, spec: DECISION_BUDGET_SPEC, cached: true };
+function sealMinuteCounts(receipts) {
+  const byMinute = new Map();
+  for (const rec of receipts || []) {
+    if (!rec || (rec.event !== "decision" && rec.event !== "budget_report")) continue;
+    const ms = sealStamp(rec);
+    if (!Number.isInteger(ms)) continue;
+    const minute = minuteOf(ms);
+    let bucket = byMinute.get(minute);
+    if (!bucket) {
+      bucket = { total: 0, version: new Map(), cls: new Map() };
+      byMinute.set(minute, bucket);
+    }
+    bucket.total += 1;
+    const cls = rec.event === "budget_report" ? "budget_report" : rec.decision_class;
+    if (cls) bucket.cls.set(cls, (bucket.cls.get(cls) || 0) + 1);
+    if (rec.event === "decision" && rec.agent_version) {
+      bucket.version.set(rec.agent_version, (bucket.version.get(rec.agent_version) || 0) + 1);
+    }
+    if (rec.event === "budget_report" && Array.isArray(rec.rows)) {
+      const seen = new Set();
+      for (const row of rec.rows) {
+        const version = row && row.agent_version;
+        if (!version || seen.has(version)) continue;
+        seen.add(version);
+        bucket.version.set(version, (bucket.version.get(version) || 0) + 1);
+      }
+    }
+  }
+  return byMinute;
 }
 
-function rememberVerified(ledger) {
-  const receipts = ledger.receipts;
-  const tip = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;
-  verifiedCache.set(ledger, { ok: true, ...cacheSnapshot(receipts, tip) });
+function capExhausted(receipts) {
+  for (const bucket of sealMinuteCounts(receipts).values()) {
+    if (bucket.total >= DECISION_SEAL_CAP.total) return "total";
+    for (const count of bucket.cls.values()) {
+      if (count >= DECISION_SEAL_CAP.per_class) return "class";
+    }
+    for (const count of bucket.version.values()) {
+      if (count >= DECISION_SEAL_CAP.per_version) return "version";
+    }
+  }
+  return null;
+}
+
+function capRefuse(receipts, minute, versions, decisionClass) {
+  const bucket = sealMinuteCounts(receipts).get(minute) || { total: 0, version: new Map(), cls: new Map() };
+  if (bucket.total >= DECISION_SEAL_CAP.total) return "total";
+  if (decisionClass && (bucket.cls.get(decisionClass) || 0) >= DECISION_SEAL_CAP.per_class) return "class";
+  for (const version of versions || []) {
+    if (version && (bucket.version.get(version) || 0) >= DECISION_SEAL_CAP.per_version) return "version";
+  }
+  return null;
+}
+
+function duplicateReport(receipts, windowMs, budget, decisionTip) {
+  let body;
+  try {
+    body = canonicalize(budget);
+  } catch {
+    return false;
+  }
+  return (receipts || []).some((rec) => {
+    if (!rec || rec.event !== "budget_report" || rec.window_ms !== windowMs || rec.decision_tip !== decisionTip) return false;
+    try {
+      return canonicalize(rec.budget) === body;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function serial(ledger, fn) {
@@ -379,17 +448,25 @@ function decisionShapeError(rec) {
   return null;
 }
 
-export async function verifyDecisionChain(ledger, { useCache = false } = {}) {
+export async function verifyDecisionChain(ledger) {
   const errors = [];
   if (!ledger || !Array.isArray(ledger.receipts)) {
     return { ok: false, errors: [{ seq: null, error: "BUDGET-BAD-INPUT" }], tip: ZERO_HASH, length: 0, live: false };
   }
-  if (useCache) {
-    const hit = cacheHit(ledger);
-    if (hit) return hit;
-  }
   const receipts = ledger.receipts;
+  if (receipts.length > DECISION_CHAIN_CAP) {
+    return {
+      ok: false,
+      errors: [{ seq: null, error: "BUDGET-CHAIN-CAP" }],
+      tip: ZERO_HASH,
+      length: receipts.length,
+      live: false,
+      spec: DECISION_BUDGET_SPEC,
+      cached: false,
+    };
+  }
   const seenIds = new Set();
+  const decisions = [];
   let prev = ZERO_HASH;
   for (let i = 0; i < receipts.length; i++) {
     const rec = receipts[i];
@@ -418,6 +495,7 @@ export async function verifyDecisionChain(ledger, { useCache = false } = {}) {
         if (seenIds.has(rec.decision_id)) errors.push({ seq, error: "DECISION-DUP-ID" });
         seenIds.add(rec.decision_id);
       }
+      decisions.push(rec);
     }
     if (rec && rec.event === "budget_report" && rec.hash === expect) {
       const budget = normalizeBudget(rec.budget);
@@ -427,7 +505,7 @@ export async function verifyDecisionChain(ledger, { useCache = false } = {}) {
       } else if (canonicalize(budget) !== canonicalize(rec.budget)) {
         errors.push({ seq, error: "BUDGET-REPORT-SHAPE" });
       } else {
-        const rows = computeBudgetRows(receipts.slice(0, i), windowMs, budget);
+        const rows = computeBudgetRows(decisions, windowMs, budget);
         if (canonicalize(rows) !== canonicalize(rec.rows)) {
           errors.push({ seq, error: "BUDGET-REPORT-DIVERGE" });
         }
@@ -436,7 +514,7 @@ export async function verifyDecisionChain(ledger, { useCache = false } = {}) {
     prev = rec && typeof rec.hash === "string" ? rec.hash : prev;
   }
   const tip = receipts.length && typeof receipts[receipts.length - 1].hash === "string" ? receipts[receipts.length - 1].hash : ZERO_HASH;
-  const result = {
+  return {
     ok: errors.length === 0,
     errors,
     tip,
@@ -445,9 +523,6 @@ export async function verifyDecisionChain(ledger, { useCache = false } = {}) {
     spec: DECISION_BUDGET_SPEC,
     cached: false,
   };
-  if (result.ok) verifiedCache.set(ledger, { ok: true, ...cacheSnapshot(receipts, tip) });
-  else verifiedCache.delete(ledger);
-  return result;
 }
 
 async function append(ledger, fields) {
@@ -472,6 +547,8 @@ async function append(ledger, fields) {
   const hash = await sha256Hex(canonicalize(body));
   const rec = { ...body, hash };
   ledger.receipts.push(rec);
+  ledger.tip = rec.hash;
+  ledger.sealed_length = ledger.receipts.length;
   return rec;
 }
 
@@ -485,22 +562,6 @@ function decisionStamp(input) {
   const iso = isoTime(ts);
   if (!iso) return { error: "ts" };
   return { clock, ts, iso };
-}
-
-function bumpSeal(ledger, clock, version, decision_class) {
-  const minute = Math.floor(clock / 60000);
-  const prev = sealState.get(ledger);
-  const state = prev && prev.minute === minute ? prev : { minute, total: 0, version: new Map(), cls: new Map() };
-  const versionCount = state.version.get(version) || 0;
-  const classCount = state.cls.get(decision_class) || 0;
-  if (state.total >= DECISION_SEAL_CAP.total) return { refuse: "total" };
-  if (version && versionCount >= DECISION_SEAL_CAP.per_version) return { refuse: "version" };
-  if (decision_class && classCount >= DECISION_SEAL_CAP.per_class) return { refuse: "class" };
-  state.total += 1;
-  if (version) state.version.set(version, versionCount + 1);
-  if (decision_class) state.cls.set(decision_class, classCount + 1);
-  sealState.set(ledger, state);
-  return { refuse: null };
 }
 
 async function recordDecisionLocked(ledger, input) {
@@ -521,7 +582,7 @@ async function recordDecisionLocked(ledger, input) {
   if (ledger.receipts.length >= DECISION_CHAIN_CAP) {
     return fail("BUDGET-CHAIN-CAP", "the sealed chain is at its cap", { chain_ok: true });
   }
-  const verified = await verifyDecisionChain(ledger, { useCache: true });
+  const verified = await verifyDecisionChain(ledger);
   if (!verified.ok) {
     return fail("BUDGET-CHAIN", "sealed chain does not verify", { chain_ok: false, errors: verified.errors });
   }
@@ -530,13 +591,10 @@ async function recordDecisionLocked(ledger, input) {
     if (decision_id && rec.decision_id === decision_id) {
       return fail("BUDGET-DUP-ID", "decision_id is already sealed", { chain_ok: true });
     }
-    if (rec.agent_version === agent_version && rec.decision_class === decision_class && rec.ts_ms === stamp.ts) {
-      return fail("BUDGET-DEDUPE", "this decision is already sealed", { chain_ok: true });
-    }
   }
-  const cap = bumpSeal(ledger, stamp.clock, agent_version, decision_class);
-  if (cap.refuse) {
-    return fail("BUDGET-SEAL-CAP", "the seal cap for this minute is spent", { chain_ok: true, cap: cap.refuse });
+  const cap = capRefuse(ledger.receipts, minuteOf(stamp.clock), [agent_version], decision_class);
+  if (cap) {
+    return fail("BUDGET-SEAL-CAP", "the seal cap for this minute is spent", { chain_ok: true, cap });
   }
   const fields = {
     event: "decision",
@@ -544,11 +602,11 @@ async function recordDecisionLocked(ledger, input) {
     agent_version,
     ts: stamp.iso,
     ts_ms: stamp.ts,
+    seal_ms: stamp.clock,
     policy_checkpoint: decision_class === "checkpoint_miss",
   };
   if (decision_id) fields.decision_id = decision_id;
   const receipt = await append(ledger, fields);
-  rememberVerified(ledger);
   return {
     ok: true,
     spec: DECISION_BUDGET_SPEC,
@@ -593,6 +651,28 @@ function requireBudget(input) {
   return normalizeBudget(input.budget);
 }
 
+function promotionBlock(ledger, verified) {
+  if (!verified || verified.ok !== true) return { code: "BUDGET-CHAIN" };
+  if (verified.length >= DECISION_CHAIN_CAP) return { code: "BUDGET-CHAIN-CAP" };
+  const spent = capExhausted(ledger.receipts);
+  if (spent) return { code: "BUDGET-SEAL-CAP", cap: spent };
+  if (ledger.tip == null || ledger.sealed_length == null) return { tip_unanchored: true };
+  if (ledger.tip !== verified.tip || ledger.sealed_length !== verified.length) return { code: "BUDGET-TIP-MISMATCH" };
+  return null;
+}
+
+function holdReport(view, block) {
+  return {
+    ...view,
+    promote: false,
+    canary: true,
+    canary_hold: true,
+    tip_unanchored: block.tip_unanchored === true,
+    code: block.code,
+    cap: block.cap,
+  };
+}
+
 /**
  * Read-only report. Walks the sealed chain. Does not append.
  * Caller totals on `input` are ignored.
@@ -603,7 +683,7 @@ async function readBudgetLocked(ledger, input) {
   if (windowMs == null) return fail("BUDGET-BAD-WINDOW", "window_ms must be a positive integer millisecond count");
   const budget = requireBudget(input);
   if (!budget) return fail("BUDGET-BAD-BUDGET", "a budget needs at least one rate cap");
-  const verified = await verifyDecisionChain(ledger, { useCache: true });
+  const verified = await verifyDecisionChain(ledger);
   if (!verified.ok) {
     return fail("BUDGET-CHAIN", "sealed chain does not verify", {
       chain_ok: false,
@@ -613,7 +693,10 @@ async function readBudgetLocked(ledger, input) {
     });
   }
   const rows = computeBudgetRows(ledger.receipts, windowMs, budget);
-  return reportView(rows, { window_ms: windowMs, budget, tip: verified.tip, length: verified.length });
+  const view = reportView(rows, { window_ms: windowMs, budget, tip: verified.tip, length: verified.length });
+  const block = promotionBlock(ledger, verified);
+  if (block) return holdReport(view, block);
+  return view;
 }
 
 export function readBudget(ledger, input = {}) {
@@ -632,28 +715,39 @@ async function sealBudgetReportLocked(ledger, input) {
   if (ledger.receipts.length >= DECISION_CHAIN_CAP) {
     return fail("BUDGET-CHAIN-CAP", "the sealed chain is at its cap", { chain_ok: true });
   }
-  const verified = await verifyDecisionChain(ledger, { useCache: true });
+  const verified = await verifyDecisionChain(ledger);
   if (!verified.ok) {
     return fail("BUDGET-CHAIN", "sealed chain does not verify", { chain_ok: false, errors: verified.errors, rows: [] });
   }
-  const cap = bumpSeal(ledger, stamp.clock, null, null);
-  if (cap.refuse) {
-    return fail("BUDGET-SEAL-CAP", "the seal cap for this minute is spent", { chain_ok: true, cap: cap.refuse });
-  }
   const rows = computeBudgetRows(ledger.receipts, windowMs, budget);
   const decisions = ledger.receipts.filter((rec) => rec && rec.event === "decision");
+  const decisionTip = decisions.length ? decisions[decisions.length - 1].hash : ZERO_HASH;
+  if (duplicateReport(ledger.receipts, windowMs, budget, decisionTip)) {
+    return fail("BUDGET-DEDUPE", "this budget report is already sealed", { chain_ok: true });
+  }
+  const versions = [];
+  const seenVersions = new Set();
+  for (const row of rows) {
+    if (!row || seenVersions.has(row.agent_version)) continue;
+    seenVersions.add(row.agent_version);
+    versions.push(row.agent_version);
+  }
+  const cap = capRefuse(ledger.receipts, minuteOf(stamp.clock), versions, "budget_report");
+  if (cap) {
+    return fail("BUDGET-SEAL-CAP", "the seal cap for this minute is spent", { chain_ok: true, cap });
+  }
   const receipt = await append(ledger, {
     event: "budget_report",
     ts: stamp.iso,
     ts_ms: stamp.ts,
+    seal_ms: stamp.clock,
     window_ms: windowMs,
     budget,
     source: "sealed-chain",
     decision_count: decisions.length,
-    decision_tip: decisions.length ? decisions[decisions.length - 1].hash : ZERO_HASH,
+    decision_tip: decisionTip,
     rows,
   });
-  rememberVerified(ledger);
   const over = rows.some((row) => row.over_budget === true);
   const empty = rows.length === 0;
   return {
@@ -703,6 +797,14 @@ function gateHold(extra = {}) {
  * ruled out, so the gate holds.
  */
 export async function canaryGate(report, agentVersion, options = {}) {
+  try {
+    return await decideCanary(report, agentVersion, options);
+  } catch {
+    return gateHold({ reason: "threw", code: "BUDGET-GATE-HOLD" });
+  }
+}
+
+async function decideCanary(report, agentVersion, options = {}) {
   if (!report || report.ok !== true || report.chain_ok === false || !Array.isArray(report.rows)) {
     return gateHold({ reason: "report" });
   }
@@ -717,22 +819,25 @@ export async function canaryGate(report, agentVersion, options = {}) {
   if (windowMs == null) return gateHold({ reason: "window", code: "BUDGET-BAD-WINDOW", agent_version: version });
   const budget = normalizeBudget(opts.budget != null ? opts.budget : report.budget);
   if (!budget) return gateHold({ reason: "budget", code: "BUDGET-BAD-BUDGET", agent_version: version });
-  if (opts.expected_tip == null || opts.expected_length == null) {
+  if (ledger.tip == null || ledger.sealed_length == null) {
     return gateHold({
       reason: "tip_unanchored",
       tip_unanchored: true,
       agent_version: version,
-      note: "Without an expected tip and length, a dropped tail or a fully rewritten chain still hash-links. The gate holds.",
+      note: "The gate uses the tip stored when the ledger was sealed. A caller tip alone does not promote.",
     });
   }
-  if (typeof opts.expected_tip !== "string" || !Number.isSafeInteger(opts.expected_length) || opts.expected_length < 0) {
-    return gateHold({ reason: "tip_mismatch", code: "BUDGET-TIP-MISMATCH", agent_version: version });
+  if (opts.expected_tip != null && opts.expected_tip !== ledger.tip) {
+    return gateHold({ reason: "caller_tip", code: "BUDGET-TIP-MISMATCH", agent_version: version });
   }
-  const verified = await verifyDecisionChain(ledger, { useCache: true });
+  if (opts.expected_length != null && opts.expected_length !== ledger.sealed_length) {
+    return gateHold({ reason: "caller_tip", code: "BUDGET-TIP-MISMATCH", agent_version: version });
+  }
+  const verified = await verifyDecisionChain(ledger);
   if (!verified.ok) {
     return gateHold({ reason: "chain", code: "BUDGET-CHAIN", chain_ok: false, errors: verified.errors, agent_version: version });
   }
-  if (verified.tip !== opts.expected_tip || verified.length !== opts.expected_length) {
+  if (verified.tip !== ledger.tip || verified.length !== ledger.sealed_length) {
     return gateHold({
       reason: "tip_mismatch",
       code: "BUDGET-TIP-MISMATCH",
@@ -741,6 +846,13 @@ export async function canaryGate(report, agentVersion, options = {}) {
       length: verified.length,
       agent_version: version,
     });
+  }
+  if (verified.length >= DECISION_CHAIN_CAP) {
+    return gateHold({ reason: "chain_cap", code: "BUDGET-CHAIN-CAP", agent_version: version, tip: verified.tip, length: verified.length });
+  }
+  const spent = capExhausted(ledger.receipts);
+  if (spent) {
+    return gateHold({ reason: "seal_cap", code: "BUDGET-SEAL-CAP", cap: spent, agent_version: version, tip: verified.tip, length: verified.length });
   }
   const rows = computeBudgetRows(ledger.receipts, windowMs, budget);
   if (canonicalize(rows) !== canonicalize(report.rows)) {

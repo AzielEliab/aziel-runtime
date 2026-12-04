@@ -29,15 +29,18 @@ Caps are `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, an
 
 Every row has `rollout: "canary"`. `canaryGate` holds (`canary` true, `promote` false) unless every one of these is true:
 
-- The ledger verifies, and `expected_tip` plus `expected_length` match that tip. Without them the gate holds. A dropped tail or a fully rewritten chain still hash-links, so the chain alone cannot show that loss.
+- The ledger verifies by recomputing every body hash. A stored hash field is not enough. `readBudget`, `sealBudgetReport`, and `canaryGate` do not use a verify cache.
+- The tip is the one stored on the ledger when a receipt was sealed (`ledger.tip` and `ledger.sealed_length`). A caller tip is checked only against that stored tip. With no stored tip the gate holds (`tip_unanchored`). A dropped tail still hash-links and does not promote.
 - The report rows recompute from the chain. A caller-supplied report, including `{ ok: true, rows: [] }`, does not promote.
-- The budget has at least one rate cap. A missing or empty budget is `BUDGET-BAD-BUDGET`.
+- The budget has at least one rate cap. A missing or empty budget is `BUDGET-BAD-BUDGET`. The caps are validated and remain caller-asserted: this module does not seal the caller's budget into the gate.
+- `now` is the caller's evaluation clock. It is validated (safe integer, or a string with `Z` or a numeric offset). A string with no zone is refused, because it would be parsed as local time. The clock stays caller-asserted. This module does not read a wall clock.
 - The version has sealed decisions in the window that contains `now`.
-- No window at or before that clock is over budget. A later clean window does not clear an earlier breach.
+- No window at or before that clock is over budget, and no later window is over budget either. A later clean window does not clear an earlier breach.
+- The chain is under `DECISION_CHAIN_CAP`, and no minute in the sealed receipts has spent `DECISION_SEAL_CAP`. Past either cap, promotion holds.
 
-A decision time more than `CLOCK_SKEW_MS` ahead of the seal clock is `BUDGET-BAD-TIME`. A time past the range `Date` can render, including `9e15` and `MAX_SAFE_INTEGER`, is the same code. `window_ms` is a safe integer of milliseconds. `true` and `"1e3"` are not windows.
+A decision time more than `CLOCK_SKEW_MS` ahead of the seal clock is `BUDGET-BAD-TIME`. A time past the range `Date` can render, including `9e15` and `MAX_SAFE_INTEGER`, is the same code. `window_ms` is a safe integer of milliseconds up to `MAX_WINDOW_MS`. `true` and `"1e3"` are not windows. A malformed gate returns `BUDGET-GATE-HOLD` and does not throw.
 
-Seals for one ledger are serialized. A repeated `decision_id` is `BUDGET-DUP-ID`. The same version, class, and time is `BUDGET-DEDUPE`. `DECISION_SEAL_CAP` bounds new seals per minute (total, per version, per class). `DECISION_CHAIN_CAP` bounds the chain length. Past either cap, the canary holds and nothing is appended. A verified tip and length are cached so a write does not rehash a chain that is still the one just verified.
+Seals for one ledger are serialized. A repeated `decision_id` is `BUDGET-DUP-ID`. Dedupe for decisions is that id. Two ids at the same millisecond are two decisions. A budget report spends the total cap, the `budget_report` class cap, and each version named in its rows. The same window, budget, and decision tip is `BUDGET-DEDUPE`. Counts are read from the receipts, so a copied ledger does not reset them. `total` and `per_class` are below the chain cap, so each cap can refuse while the chain still has room. Verify refuses a chain longer than the cap before it walks, and it hashes each receipt once.
 
 A rollback receipt records that an agent action was rolled back. It does not remove or rewrite any receipt.
 
