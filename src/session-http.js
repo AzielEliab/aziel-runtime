@@ -241,7 +241,9 @@ export async function handleSessionRequest(request, env, deps) {
     if (hash != null && hash !== "" && !/^[a-f0-9]{64}$/.test(hash)) {
       return json({ ok: false, live: false, code: "PROOF-BAD-QUERY", error: "hash must be 64 hex characters" }, 400, noStore);
     }
-    const covered = anchorForProofExport(body);
+    const { storeFor } = await import("./chainlock/store.js");
+    const store = env && (env.CHAINLOCK || env.__aziel_chainlock) ? storeFor(env) : null;
+    const covered = await anchorForProofExport(body, { store });
     if (!covered.ok) return json({ ok: false, live: false, code: covered.code, error: covered.error }, covered.status, noStore);
     const built = await buildReceiptProof({
       receipts: body.receipts,
@@ -252,6 +254,7 @@ export async function handleSessionRequest(request, env, deps) {
       anchor: covered.anchor,
       tip: covered.tip,
       witness: covered.witness,
+      witnessAuthority: "runtime",
     });
     if (!built.ok) return json({ ok: false, live: false, code: built.code, error: built.error }, built.status || 400, noStore);
     return json({ ok: true, live: false, bundle: built.bundle }, 200, noStore);

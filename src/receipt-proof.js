@@ -20,7 +20,8 @@
 
 import { canonicalize, sha256Hex, ZERO_HASH } from "./session-core.js";
 import { merkleProof, verifyMerkleInclusion } from "./checkpoints/merkle.js";
-import { anchoredThrough, anchorsKnown, WITNESS_LOG_URL } from "./anchor.js";
+import { anchoredThrough, anchorsKnown, ROW_WALK_MAX, WITNESS_LOG_URL, recomputeRowHash, rowHash, rowPrev } from "./anchor.js";
+import { hasTokenText, isTaintedKey, normalizeTaintKey } from "./taint-key.js";
 import {
   extractRuntimeToken,
   requireTokenFlag,
@@ -29,6 +30,8 @@ import {
   tokenPresentedInQuery,
   tokenSecret,
 } from "./production.js";
+
+export { isTaintedKey, normalizeTaintKey };
 
 export const PROOF_SPEC = "AZRT-RECEIPT-PROOF-1.0";
 export const PROOF_LIVE = false;
@@ -43,56 +46,8 @@ const PREV_LINK = /^(?:GENESIS|[a-f0-9]{64})$/;
 const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/;
 const FUTURE_SKEW_MS = 5000;
 
-const TAINT = new Set([
-  "username",
-  "submittinguser",
-  "offlineusername",
-  "issuerkey",
-  "runtimetoken",
-  "operatortoken",
-  "azielruntimetoken",
-  "password",
-  "secret",
-  "seed",
-  "privatekey",
-  "authorization",
-  "signature",
-  "sig",
-  "signingkey",
-  "pkcs8",
-  "apikey",
-  "cookie",
-  "setcookie",
-  "jwt",
-  "email",
-  "accesstoken",
-  "refreshtoken",
-  "bearer",
-  "credential",
-  "credentials",
-]);
-
 function fail(status, code, error) {
   return { ok: false, status, code, error, live: false };
-}
-
-/** NFKC, drop combining marks and invisible characters, then lowercase with separators removed. */
-export function normalizeTaintKey(key) {
-  return String(key == null ? "" : key)
-    .normalize("NFKC")
-    .normalize("NFKD")
-    .replace(/\p{Mn}/gu, "")
-    .replace(/[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, "")
-    .replace(/[\s_\-.]/g, "")
-    .normalize("NFC")
-    .toLowerCase();
-}
-
-export function isTaintedKey(key) {
-  const name = normalizeTaintKey(key);
-  if (!name) return false;
-  if (TAINT.has(name)) return true;
-  return /(token|secret|password|seed|apikey)$/.test(name);
 }
 
 function limited(value, fn) {
@@ -147,6 +102,7 @@ function collectTaint(value) {
         const norm = normalizeTaintKey(key);
         if (norm === "username" || norm === "submittinguser" || norm === "offlineusername") bag.username = key;
         else if (isTaintedKey(key)) bag.secret = key;
+        if (typeof node[key] === "string" && hasTokenText(node[key])) bag.secret = key;
       }
       rec(node[key], depth + 1);
     }
@@ -174,11 +130,16 @@ export function parseSeq(seq) {
   return n;
 }
 
-function ipv4Private(host) {
+function ipv4Parts(host) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!m) return false;
+  if (!m) return null;
   const parts = m.slice(1).map((x) => Number(x));
-  if (parts.some((n) => n > 255)) return false;
+  if (parts.some((n) => n > 255)) return null;
+  return parts;
+}
+
+function ipv4Private(parts) {
+  if (!parts) return false;
   const [a, b] = parts;
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true;
@@ -188,12 +149,61 @@ function ipv4Private(host) {
   return false;
 }
 
-function ipv6Private(host) {
-  const text = host.toLowerCase();
-  if (text === "::" || text === "::1") return true;
-  if (text.startsWith("fe80:") || text.startsWith("fc") || text.startsWith("fd")) return true;
-  if (text.startsWith("::ffff:")) return ipv4Private(text.slice(7));
-  return false;
+function parseIpv6(host) {
+  let text = host.toLowerCase();
+  if (text.startsWith("[") && text.endsWith("]")) text = text.slice(1, -1);
+  if (!text.includes(":")) return null;
+  let v4tail = null;
+  const lastColon = text.lastIndexOf(":");
+  const tail = text.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const parts = ipv4Parts(tail);
+    if (!parts) return null;
+    v4tail = [(parts[0] << 8) | parts[1], (parts[2] << 8) | parts[3]];
+    text = text.slice(0, lastColon + 1);
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const side = (chunk) => {
+    if (!chunk) return [];
+    return chunk.split(":").filter((part) => part !== "").map((part) => {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return NaN;
+      return Number.parseInt(part, 16);
+    });
+  };
+  const left = side(halves[0]);
+  let right = halves.length === 2 ? side(halves[1]) : [];
+  if (v4tail) right = right.concat(v4tail);
+  if (left.some((n) => !Number.isInteger(n)) || right.some((n) => !Number.isInteger(n))) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 0) return null;
+  return [...left, ...Array(missing).fill(0), ...right];
+}
+
+function embeddedIpv4(hextets) {
+  const zero = (from, to) => hextets.slice(from, to).every((n) => n === 0);
+  const fromPair = (hi, lo) => [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255];
+  if (zero(0, 5) && hextets[5] === 0xffff) return fromPair(hextets[6], hextets[7]);
+  if (zero(0, 6) && !(hextets[6] === 0 && hextets[7] <= 1)) return fromPair(hextets[6], hextets[7]);
+  if (hextets[0] === 0x64 && hextets[1] === 0xff9b && zero(2, 6)) return fromPair(hextets[6], hextets[7]);
+  if (hextets[0] === 0x64 && hextets[1] === 0xff9b && hextets[2] === 0x1 && (hextets[4] >> 8) === 0) {
+    return [(hextets[3] >> 8) & 255, hextets[3] & 255, hextets[4] & 255, (hextets[5] >> 8) & 255];
+  }
+  return null;
+}
+
+function ipv6LiteralRefused(host) {
+  const hextets = parseIpv6(host);
+  if (!hextets) return true;
+  if (hextets.every((n) => n === 0) || (hextets.slice(0, 7).every((n) => n === 0) && hextets[7] === 1)) return true;
+  if ((hextets[0] & 0xffc0) === 0xfe80) return true;
+  if ((hextets[0] & 0xfe00) === 0xfc00) return true;
+  return ipv4Private(embeddedIpv4(hextets));
+}
+
+function metadataHost(host) {
+  return host === "metadata.google.internal" || host.endsWith(".internal") || host.endsWith(".local");
 }
 
 export function validAnchorLocation(location) {
@@ -207,9 +217,14 @@ export function validAnchorLocation(location) {
   }
   if (url.protocol !== "https:") return false;
   if (url.username || url.password) return false;
-  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
-  if (ipv4Private(host) || ipv6Private(host)) return false;
+  for (const [key, value] of url.searchParams) {
+    if (isTaintedKey(key) || hasTokenText(key) || hasTokenText(value)) return false;
+  }
+  let host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host.endsWith(".")) host = host.slice(0, -1);
+  if (!host || host === "localhost" || host.endsWith(".localhost") || metadataHost(host)) return false;
+  if (host.includes(":")) return !ipv6LiteralRefused(host);
+  if (ipv4Private(ipv4Parts(host))) return false;
   return true;
 }
 
@@ -228,7 +243,7 @@ export function validAnchorTime(time, now = Date.now()) {
   const hour = Number(m[4]);
   const minute = Number(m[5]);
   const second = Number(m[6]);
-  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 60) return false;
+  if (year < 1 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 60) return false;
   const dim = new Date(Date.UTC(year, month, 0)).getUTCDate();
   if (day > dim) return false;
   const ms = Date.parse(time);
@@ -311,12 +326,53 @@ function witnessLocation(n) {
   return WITNESS_LOG_URL + "#n=" + n;
 }
 
+async function readChainPage(store, from, limit) {
+  if (store && typeof store.chainRows === "function") {
+    const got = await store.chainRows("session", from, limit).catch(() => null);
+    if (!got || !got.ok || !Array.isArray(got.rows)) return null;
+    return got.rows.map((item) => ({ seq: item.seq, row: item.row }));
+  }
+  if (store && typeof store.loadRecords === "function") {
+    const rows = await store.loadRecords("session").catch(() => null);
+    if (!Array.isArray(rows)) return null;
+    const out = [];
+    for (let i = 0; i < rows.length && out.length < limit; i++) {
+      const seq = i + 1;
+      if (seq >= from) out.push({ seq, row: rows[i] });
+    }
+    return out;
+  }
+  return null;
+}
+
+async function walkStampToWitness(store, from, to, firstHash, lastHash) {
+  if (to - from + 1 > ROW_WALK_MAX) return { ok: false, reason: "witnessed head is too far past the freeze stamp" };
+  let prev = null;
+  let seq = from;
+  while (seq <= to) {
+    const page = await readChainPage(store, seq, Math.min(100, to - seq + 1));
+    if (!page || !page.length) return { ok: false, reason: "freeze stamp could not be read" };
+    for (const item of page) {
+      if (item.seq !== seq) return { ok: false, reason: "chain gap while walking to the witness" };
+      const h = rowHash(item.row);
+      const again = await recomputeRowHash(item.row);
+      if (!h || again !== h) return { ok: false, reason: "stamp hash does not recompute" };
+      if (prev === null ? h !== firstHash : rowPrev(item.row) !== prev) return { ok: false, reason: "stamp link does not reach the witness" };
+      prev = h;
+      seq += 1;
+      if (seq > to) break;
+    }
+  }
+  if (prev !== lastHash) return { ok: false, reason: "walked head does not equal the witnessed head" };
+  return { ok: true };
+}
+
 /**
- * HTTP export: the sealed tip is the session freeze head, and the witness log
- * is cited only when the already-verified witness view covers that tip.
- * No witness coverage means no witness URL.
+ * HTTP export: the sealed tip is the session freeze head. The witness log is
+ * cited only after the freeze stamp is recomputed and a bounded walk reaches
+ * a verified witness head that covers it. A stored stamp hash is not trusted.
  */
-export function anchorForProofExport(body) {
+export async function anchorForProofExport(body, { store = null } = {}) {
   const session = body && body.session;
   if (!session || session.closed !== true) return fail(409, "PROOF-HEAD-UNSEALED", "the head is not sealed");
   const receipts = Array.isArray(body.receipts) ? body.receipts : [];
@@ -338,14 +394,24 @@ export function anchorForProofExport(body) {
   const queue = body.freeze.queue;
   const known = anchorsKnown();
   const best = known && known.ok !== false ? anchoredThrough(known.entries, "session") : null;
-  if (!queue || queue.queued !== true || !best || !HEX64.test(String(queue.stamp_sha256 || ""))) {
+  const freezeCl = queue && parseSeq(queue.cl_seq);
+  if (!queue || queue.queued !== true || !best || freezeCl == null || best.seq < freezeCl || !store) {
     return fail(409, "PROOF-WITNESS-UNCOVERED", "no verified witness entry covers this sealed tip");
   }
-  const freezeCl = parseSeq(queue.cl_seq);
-  if (freezeCl == null || best.seq < freezeCl || (best.seq === freezeCl && best.h !== queue.stamp_sha256)) {
-    return fail(409, "PROOF-WITNESS-UNCOVERED", "no verified witness entry covers this sealed tip");
+  const page = await readChainPage(store, freezeCl, 1);
+  const stampRow = page && page[0] && page[0].seq === freezeCl ? page[0].row : null;
+  const recomputed = stampRow ? await recomputeRowHash(stampRow) : null;
+  const { parseFreezeFact } = await import("./resume-anchor.js");
+  const parsed = stampRow ? parseFreezeFact(stampRow.fact) : null;
+  if (!recomputed || recomputed !== rowHash(stampRow) || !parsed || parsed.chain !== tip.chain || parsed.seq !== tip.seq || parsed.hash !== tip.hash) {
+    return fail(409, "PROOF-WITNESS-UNCOVERED", "freeze stamp does not recompute to this sealed tip");
   }
-  if (best.seq > freezeCl) return fail(409, "PROOF-WITNESS-UNCOVERED", "witness head is past the freeze stamp and this export did not walk that gap");
+  if (best.seq === freezeCl) {
+    if (best.h !== recomputed) return fail(409, "PROOF-WITNESS-UNCOVERED", "witness head is not this freeze stamp");
+  } else {
+    const walked = await walkStampToWitness(store, freezeCl, best.seq, recomputed, best.h);
+    if (!walked.ok) return fail(409, "PROOF-WITNESS-UNCOVERED", walked.reason || "witness walk did not cover this freeze stamp");
+  }
   let observed = null;
   for (const row of known.entries || []) {
     if (row && row.statement && Number(row.statement.n) === Number(best.n)) observed = row.statement.observed_at;
@@ -356,10 +422,10 @@ export function anchorForProofExport(body) {
     n: best.n,
     receipt_hash: tip.hash,
     freeze_cl_seq: freezeCl,
-    stamp_sha256: queue.stamp_sha256,
+    stamp_sha256: recomputed,
     head_seq: best.seq,
     head_hash: best.h,
-    walked: false,
+    walked: best.seq > freezeCl,
     observed_at: observed,
   };
   if (!witnessCoversTip(witness, tip)) return fail(409, "PROOF-WITNESS-UNCOVERED", "no verified witness entry covers this sealed tip");
@@ -381,7 +447,9 @@ async function linkCommitment(recordHash, links, tipHash) {
 }
 
 function headBodyOf(head) {
-  if (!head || typeof head !== "object" || Array.isArray(head)) return null;
+  if (!knownKeys(head, HEAD_KEYS)) return null;
+  const required = ["spec", "chain_id", "record_count", "end_hash", "tip_hash", "tip_seq", "tip_chain", "merkle_root", "link_commitment", "index", "anchor_location", "anchor_time", "witness_n", "witness_stamp", "witness_covers_tip", "time_role", "witness_source", "head_hash"];
+  if (required.some((key) => !Object.prototype.hasOwnProperty.call(head, key))) return null;
   return {
     spec: head.spec,
     chain_id: head.chain_id,
@@ -397,15 +465,31 @@ function headBodyOf(head) {
     anchor_time: head.anchor_time,
     witness_n: head.witness_n,
     witness_stamp: head.witness_stamp,
+    witness_covers_tip: head.witness_covers_tip,
+    time_role: head.time_role,
+    witness_source: head.witness_source,
   };
+}
+
+const HEAD_KEYS = new Set([
+  "spec", "chain_id", "record_count", "end_hash", "tip_hash", "tip_seq", "tip_chain",
+  "merkle_root", "link_commitment", "index", "anchor_location", "anchor_time",
+  "witness_n", "witness_stamp", "witness_covers_tip", "time_role", "witness_source", "head_hash",
+]);
+const ANCHOR_KEYS = new Set(["location", "time", "head_hash", "witness_covers_tip", "time_role", "witness_source"]);
+
+function knownKeys(obj, allowed) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  return Object.keys(obj).every((key) => allowed.has(key));
 }
 
 /**
  * Build a proof bundle for one receipt in a sealed chain.
  * The head hash commits to the real tip hash plus the anchor location and time.
- * A witness log URL is accepted only when `witness` covers that tip.
+ * A witness log URL is cited only when witnessAuthority is "runtime" and `witness` covers that tip.
+ * Caller-supplied witness data is labeled caller_asserted and cannot cite that log.
  */
-export async function buildReceiptProof({ receipts, seq = null, hash = null, chain_id = "session", sealed = false, anchor = null, tip = null, witness = null } = {}) {
+export async function buildReceiptProof({ receipts, seq = null, hash = null, chain_id = "session", sealed = false, anchor = null, tip = null, witness = null, witnessAuthority = "caller" } = {}) {
   try {
     if (sealed !== true) return fail(409, "PROOF-HEAD-UNSEALED", "the head is not sealed");
     if (!anchor || !validAnchorLocation(anchor.location) || !validAnchorTime(anchor.time)) {
@@ -422,13 +506,16 @@ export async function buildReceiptProof({ receipts, seq = null, hash = null, cha
     }
     const location = String(anchor.location).trim();
     const time = anchor.time;
+    const runtimeWitness = witnessAuthority === "runtime";
     if (isWitnessLogLocation(location)) {
-      if (!witnessCoversTip(witness, tip) || location !== witnessLocation(witness.n) || witness.observed_at !== time) {
-        return fail(409, "PROOF-WITNESS-UNCOVERED", "witness location does not cover this sealed tip");
+      if (!runtimeWitness || !witnessCoversTip(witness, tip) || location !== witnessLocation(witness.n) || witness.observed_at !== time) {
+        return fail(409, "PROOF-WITNESS-UNCOVERED", runtimeWitness ? "witness location does not cover this sealed tip" : "caller-supplied witness data cannot cite the witness log");
       }
-    } else if (witness) {
-      return fail(400, "PROOF-WITNESS-UNCOVERED", "a witness object requires the witness log location");
     }
+    const citeWitness = runtimeWitness && isWitnessLogLocation(location);
+    const timeRole = anchor.time_role ? String(anchor.time_role).slice(0, 160) : "";
+    const covers = citeWitness ? true : "not_claimed";
+    const witnessSource = citeWitness ? "runtime" : (witness ? "caller_asserted" : "");
     const picked = selectIndex(receipts, seq, hash);
     if (!picked.ok) return picked;
     const index = picked.index;
@@ -470,8 +557,11 @@ export async function buildReceiptProof({ receipts, seq = null, hash = null, cha
       index,
       anchor_location: location,
       anchor_time: time,
-      witness_n: witness ? witness.n : null,
-      witness_stamp: witness ? witness.stamp_sha256 : null,
+      witness_n: citeWitness ? witness.n : null,
+      witness_stamp: citeWitness ? witness.stamp_sha256 : null,
+      witness_covers_tip: covers,
+      time_role: timeRole,
+      witness_source: witnessSource,
     };
     const headHash = await sha256Hex(canonicalize(headBody));
     const bundle = {
@@ -492,8 +582,9 @@ export async function buildReceiptProof({ receipts, seq = null, hash = null, cha
         location,
         time,
         head_hash: headHash,
-        witness_covers_tip: Boolean(witness),
-        ...(anchor.time_role ? { time_role: String(anchor.time_role).slice(0, 160) } : {}),
+        witness_covers_tip: covers,
+        time_role: timeRole,
+        witness_source: witnessSource,
       },
     };
     const leaked = collectTaint(bundle);
@@ -550,6 +641,7 @@ export async function verifyReceiptProof(bundle, { expectHead = undefined } = {}
     else if (bundle.live !== false) steps.push(step("record", false, "live is not claimed for this bundle"));
     else if (bundle.cap7_is_icann !== false) steps.push(step("record", false, "Cap-7 is not ICANN"));
     else if (bundle.paid_sat !== "HELD") steps.push(step("record", false, "paid satellite stays HELD"));
+    else if (bundle.proves !== PROOF_PROVES || bundle.does_not_prove !== PROOF_DOES_NOT_PROVE) steps.push(step("record", false, "bundle claim text was edited"));
     else steps.push(step("record", true, "exported record hash recomputes"));
 
     const links = bundle.links;
@@ -595,13 +687,15 @@ export async function verifyReceiptProof(bundle, { expectHead = undefined } = {}
       again = null;
     }
     let anchorReason = null;
-    if (!anchor || !body || !validAnchorLocation(anchor.location) || !validAnchorTime(anchor.time)) {
+    if (!anchor || !knownKeys(anchor, ANCHOR_KEYS) || !body || !validAnchorLocation(anchor.location) || !validAnchorTime(anchor.time)) {
       anchorReason = "sealed head does not match its anchor";
-    } else if (anchor.location !== body.anchor_location || anchor.time !== body.anchor_time) {
+    } else if (anchor.location !== body.anchor_location || anchor.time !== body.anchor_time || anchor.time_role !== body.time_role || anchor.witness_covers_tip !== body.witness_covers_tip || anchor.witness_source !== body.witness_source) {
       anchorReason = "sealed head does not match its anchor";
     } else if (!again || again !== anchor.head_hash || again !== head.head_hash) {
       anchorReason = "sealed head does not match its anchor";
-    } else if (body.witness_n != null && (!isWitnessLogLocation(anchor.location) || anchor.location !== witnessLocation(body.witness_n) || anchor.witness_covers_tip !== true)) {
+    } else if (body.witness_covers_tip === true && (!isWitnessLogLocation(anchor.location) || anchor.location !== witnessLocation(body.witness_n) || body.witness_source !== "runtime")) {
+      anchorReason = "sealed head does not match its anchor";
+    } else if (body.witness_covers_tip !== true && (body.witness_covers_tip !== "not_claimed" || isWitnessLogLocation(anchor.location) || body.witness_n != null)) {
       anchorReason = "sealed head does not match its anchor";
     }
     steps.push(anchorReason ? step("anchor", false, anchorReason) : step("anchor", true, "sealed head matches its anchor"));
@@ -639,9 +733,9 @@ export async function verifyReceiptProof(bundle, { expectHead = undefined } = {}
 }
 
 /**
- * Header rules match a lattice entry pull and a session receipt read.
- * The bundle is stricter than that read: usernames are omitted even when the
- * operator token matches. A token in the query is refused. A presented token must match.
+ * Lattice entry-pull operator gate. A missing token is allowed. A token in the
+ * query is refused. A presented token must match. This is not the session
+ * receipt read, which has no token gate. Usernames stay omitted either way.
  */
 export function proofExportAuth(request, env) {
   if (tokenPresentedInQuery(request)) {

@@ -12,6 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resetAnchorMemo, seedAnchorMemo, WITNESS_LOG_URL } from "../src/anchor.js";
+import { append as clAppend } from "../src/chainlock/ops.js";
+import { MemoryStore } from "../src/chainlock/store.js";
+import { freezeFact } from "../src/resume-anchor.js";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
 import { CAP7_LOCKS, PAID_SATELLITE_HELD } from "../src/qnm-honesty.js";
 import {
@@ -130,6 +133,8 @@ const proofPath = runtimeStaticPaths()["/v1/session/{id}/proof"];
 ok(proofPath && proofPath.get && proofPath.get.operationId === "runtime_session_receipt_proof", "openapi export");
 assert.match(proofPath.get.summary, /internal consistency/);
 assert.match(proofPath.get.summary, /including when the operator token matches/);
+assert.match(proofPath.get.summary, /lattice entry-pull operator gate/);
+assert.match(proofPath.get.summary, /has no token gate/);
 assert.match(proofPath.get.summary, /no-store/);
 n += 3;
 
@@ -142,6 +147,26 @@ for (const bad of ["javascript:alert(1)", "//evil.example/a", "https://169.254.1
   ok(validAnchorLocation(bad) === false, "refuses " + bad);
 }
 ok(validAnchorLocation(ANCHOR.location) === true, "public https location is usable");
+for (const bad of [
+  "https://[::ffff:169.254.169.254]/",
+  "https://[::ffff:7f00:1]/",
+  "https://[::7f00:1]/",
+  "https://[64:ff9b::a9fe:a9fe]/",
+  "https://[64:ff9b:1:a9fe:a9:fe00::]/",
+  "https://[fc00::1]/",
+  "https://[fd12:3456::1]/",
+  "https://localhost./",
+  "https://foo.localhost./",
+  "https://metadata.google.internal/",
+  "https://example.internal/a",
+]) {
+  ok(validAnchorLocation(bad) === false, "refuses " + bad);
+}
+for (const good of ["https://fcc.gov/", "https://fcm.googleapis.com/", "https://fdic.gov/", "https://[2001:db8::1]/"]) {
+  ok(validAnchorLocation(good) === true, "allows " + good);
+}
+ok(validAnchorTime("0000-01-01T00:00:00.000Z") === false, "year 0000 is refused");
+ok(validAnchorLocation("https://example.com/a?token=abc") === false, "token query is refused");
 n += 1;
 
 const dirty = {
@@ -161,6 +186,10 @@ const dirty = {
 const cleaned = redactRecord(dirty);
 ok(cleaned.note === "keep" && Object.keys(cleaned).length === 1, "redaction keeps only the untainted field");
 ok(normalizeTaintKey("u\u200bsername") === "username" && isTaintedKey("apiKey") && isTaintedKey("Authorization"), "taint normalization");
+ok(isTaintedKey("usern\u0430me") && isTaintedKey("secretKey") && isTaintedKey("email_address") && isTaintedKey("hmac") && isTaintedKey("mnemonic") && isTaintedKey("passwd"), "look-alike and suffix names");
+ok(isTaintedKey("tr\u2066ust") === false || isTaintedKey("secret\u2066Key"), "format characters do not hide a secret name");
+ok(normalizeTaintKey("secret\u2066Key") === "secretkey" && normalizeTaintKey("a\u061Cc") === "ac" && isTaintedKey("email\u{E0020}address"), "bidi and tag characters fold away");
+ok(isTaintedKey("document_hash") === false, "hash names stay");
 
 const receipts = await sampleChain();
 const built = await buildReceiptProof({
@@ -194,6 +223,23 @@ globalThis.fetch = priorFetch;
 ok(fetches === 0 && clean.network === false, "verifier does not use the network");
 ok(clean.ok === true && clean.consistency_only === true && clean.later_edit === "not_claimed", "untouched bundle is consistency only");
 for (const name of ["record", "links", "merkle", "anchor", "expect"]) ok(stepOf(clean, name).ok === true, name + " passes");
+const claim = structuredClone(bundle);
+claim.proves = "immut" + "able";
+ok((await verifyReceiptProof(claim, { expectHead: bundle.head.head_hash })).ok === false, "edited proves fails");
+const denied = structuredClone(bundle);
+denied.does_not_prove = "sign" + "ed";
+ok((await verifyReceiptProof(denied, { expectHead: bundle.head.head_hash })).ok === false, "edited does_not_prove fails");
+const role = structuredClone(bundle);
+role.anchor.time_role = "LIVE";
+role.head.time_role = "LIVE";
+ok((await verifyReceiptProof(role, { expectHead: bundle.head.head_hash })).ok === false, "edited time_role fails");
+const coversEdit = structuredClone(bundle);
+coversEdit.anchor.witness_covers_tip = true;
+coversEdit.head.witness_covers_tip = true;
+ok((await verifyReceiptProof(coversEdit, { expectHead: bundle.head.head_hash })).ok === false, "edited covers flag fails");
+const extra = structuredClone(bundle);
+extra.head.extra = true;
+ok((await verifyReceiptProof(extra, { expectHead: bundle.head.head_hash })).ok === false, "unknown head key fails");
 
 const edited = structuredClone(bundle);
 edited.record.payload.note = "tampered";
@@ -259,7 +305,15 @@ leaked[2] = { ...leaked[2], prev_hash: leaked[1].hash };
 leaked[2].hash = await chainHash(leaked[2]);
 const leakedTip = tipOf(leaked);
 const leakedExport = await buildReceiptProof({ receipts: leaked, seq: "2", sealed: true, tip: leakedTip, anchor: ANCHOR });
-ok(leakedExport.ok === false && leakedExport.code === "PROOF-REDACT", "a name inside the chain hash is not exported");
+ok(leakedExport.ok === false && leakedExport.code === "PROOF-REDACT" && !JSON.stringify(leakedExport).includes("offline-handle"), "a name inside the chain hash is not exported");
+const look = structuredClone(receipts);
+const lookKey = "usern\u0430me";
+look[1] = { ...look[1], [lookKey]: "hidden-name" };
+look[1].hash = await chainHash(look[1]);
+look[2] = { ...look[2], prev_hash: look[1].hash };
+look[2].hash = await chainHash(look[2]);
+const lookExport = await buildReceiptProof({ receipts: look, seq: "2", sealed: true, tip: tipOf(look), anchor: ANCHOR });
+ok(lookExport.ok === false && lookExport.code === "PROOF-REDACT" && !JSON.stringify(lookExport).includes("hidden-name"), "look-alike username does not leak on export");
 
 const witness = {
   chain: "session",
@@ -278,9 +332,28 @@ const cited = await buildReceiptProof({
   sealed: true,
   tip: tipOf(receipts),
   witness,
+  witnessAuthority: "runtime",
   anchor: { location: WITNESS_LOG_URL + "#n=4", time: ANCHOR.time, time_role: "witness observed_at" },
 });
-ok(cited.ok === true && cited.bundle.anchor.witness_covers_tip === true, "covering witness may be cited");
+ok(cited.ok === true && cited.bundle.anchor.witness_covers_tip === true && cited.bundle.anchor.witness_source === "runtime", "runtime witness may be cited");
+const callerWitness = await buildReceiptProof({
+  receipts,
+  seq: "2",
+  sealed: true,
+  tip: tipOf(receipts),
+  witness,
+  anchor: { location: WITNESS_LOG_URL + "#n=4", time: ANCHOR.time },
+});
+ok(callerWitness.ok === false && callerWitness.code === "PROOF-WITNESS-UNCOVERED", "caller witness cannot cite the witness log");
+const callerPlain = await buildReceiptProof({
+  receipts,
+  seq: "2",
+  sealed: true,
+  tip: tipOf(receipts),
+  witness,
+  anchor: ANCHOR,
+});
+ok(callerPlain.ok === true && callerPlain.bundle.anchor.witness_covers_tip === "not_claimed" && callerPlain.bundle.anchor.witness_source === "caller_asserted" && !JSON.stringify(callerPlain.bundle).includes("raw.githubusercontent.com"), "caller witness is not a covering citation");
 const fakeLog = await buildReceiptProof({
   receipts,
   seq: "2",
@@ -353,9 +426,14 @@ ok(badToken.status === 401 && badToken.data.code === "token_mismatch", "bad pres
 const looseHttp = await http(`/v1/session/${sid}/proof?seq=1.0`);
 ok(looseHttp.status === 400 && looseHttp.data.code === "PROOF-BAD-QUERY", "http seq is strict");
 
+const store = new MemoryStore();
+httpEnv.__aziel_chainlock = store;
 const obj = httpEnv.SESSION.getByName(sid);
 const stored = await obj.load();
-stored.freeze.queue = { queued: true, cl_seq: 4, stamp_sha256: STAMP };
+const first = await clAppend(store, { c: "session", f: freezeFact(stored.freeze.freeze_head) });
+const second = await clAppend(store, { c: "session", f: "later witness row" });
+ok(first.ok === true && second.ok === true, "freeze stamp and a later row recompute");
+stored.freeze.queue = { queued: true, cl_seq: 1, stamp_sha256: "00".repeat(32) };
 await obj.save(stored);
 seedAnchorMemo("anchors", {
   ok: true,
@@ -364,18 +442,19 @@ seedAnchorMemo("anchors", {
     statement: {
       n: 4,
       observed_at: ANCHOR.time,
-      heads: { chains: [{ c: "session", seq: 4, h: STAMP }] },
+      heads: { chains: [{ c: "session", seq: 2, h: second.stamp.stamp_sha256 }] },
     },
     statement_hash: "cd".repeat(32),
   }],
 });
 try {
   const covered = await http(`/v1/session/${sid}/proof?seq=1`, { headers: { "x-aziel-runtime-token": "proof-operator-token" } });
-  ok(covered.status === 200 && covered.cache === "no-store" && covered.data.bundle, "covered witness exports " + (covered.data && covered.data.code));
+  ok(covered.status === 200 && covered.cache === "no-store" && covered.data.bundle, "covered witness exports " + JSON.stringify(covered.data && (covered.data.code || covered.data.error)));
   const httpPacked = JSON.stringify(covered.data.bundle);
   ok(!httpPacked.includes("proof-operator-token") && hasBanned(httpPacked) === false, "http bundle has no operator token");
   ok(covered.data.bundle.anchor.location === WITNESS_LOG_URL + "#n=4", "http cites the covering witness entry");
   ok(covered.data.bundle.head.tip_hash === stored.freeze.freeze_head.hash, "http head is the freeze tip");
+  ok(covered.data.bundle.head.witness_stamp === first.stamp.stamp_sha256 && covered.data.bundle.head.witness_stamp !== stored.freeze.queue.stamp_sha256, "stamp was recomputed, not trusted");
   const httpVerdict = await verifyReceiptProof(covered.data.bundle);
   ok(httpVerdict.ok === true && httpVerdict.consistency_only === true, "http bundle is consistency until an independent head is supplied");
 } finally {
