@@ -521,7 +521,7 @@ export class RuntimeSession {
   async proof() {
     const session = await this.load();
     if (!session) return json({ error: "session not found", code: "session_not_found" }, 404);
-    return json({ ok: true, session: publicSession(session), receipts: session.receipts });
+    return json({ ok: true, session: publicSession(session), receipts: session.receipts, freeze: session.freeze || null, head_hash: session.head_hash || null });
   }
 
   async stale(body = {}) {

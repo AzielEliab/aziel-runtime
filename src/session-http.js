@@ -4,8 +4,8 @@
  * Author: Aziel Eliab.
  */
 
-import { anchorRefNow, anchorsKnown, WITNESS_LOG_URL } from "./anchor.js";
-import { buildReceiptProof, proofExportAuth } from "./receipt-proof.js";
+import { anchorRefNow } from "./anchor.js";
+import { anchorForProofExport, buildReceiptProof, parseSeq, proofExportAuth } from "./receipt-proof.js";
 import { contextOf, currentSchemaHash, expectSpecOf, verdictOf } from "./receipt-guard.js";
 import { digestText, newSessionId, SESSION_ID_RE } from "./session-core.js";
 import { RUNTIME_VERSION } from "./runtime-api.js";
@@ -121,28 +121,6 @@ function gateSessionMutate(request, env, json) {
   return null;
 }
 
-/** Runtime-computed additive receipt fields. Callers never supply the anchor or schema hash. */
-function anchorForProof(body, id) {
-  const session = body && body.session;
-  const receipts = (body && body.receipts) || [];
-  const ref = receipts.map((row) => row && row.anchor).find((row) => row && row.log && row.n != null);
-  const known = anchorsKnown();
-  const observed = known && known.latest && known.latest.statement && known.latest.statement.observed_at;
-  const timeOk = typeof observed === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(observed);
-  const sameN = Boolean(ref && known && known.latest && Number(known.latest.statement.n) === Number(ref.n));
-  if (ref && sameN && timeOk) {
-    return { location: WITNESS_LOG_URL + "#n=" + ref.n, time: observed, time_role: "witness observed_at" };
-  }
-  if (ref) {
-    return {
-      location: WITNESS_LOG_URL + "#n=" + ref.n,
-      time: session && session.closed_at,
-      time_role: "session seal time; witness observed_at was not loaded",
-    };
-  }
-  return { location: "/v1/session/" + id, time: session && session.closed_at, time_role: "session seal time" };
-}
-
 function additiveForSession(_body) {
   const anchor = anchorRefNow();
   const schema_hash = currentSchemaHash();
@@ -244,26 +222,39 @@ export async function handleSessionRequest(request, env, deps) {
     return copyJson(await stubFetch(env, id, action, { method: "GET" }), json);
   }
   if (action === "proof" && request.method === "GET") {
+    const noStore = { "cache-control": "no-store" };
     const auth = proofExportAuth(request, env);
-    if (!auth.ok) return json(auth.body, auth.status);
+    if (!auth.ok) return json(auth.body, auth.status, noStore);
     let body;
     try {
       const res = await stubFetch(env, id, "proof", { method: "GET" });
       body = await res.json();
-      if (!res.ok) return json(body, res.status);
+      if (!res.ok) return json(body, res.status, noStore);
     } catch {
-      return json({ ok: false, live: false, code: "PROOF-NOT-FOUND", error: "session proof could not be read" }, 404);
+      return json({ ok: false, live: false, code: "PROOF-NOT-FOUND", error: "session proof could not be read" }, 404, noStore);
     }
+    const seq = url.searchParams.get("seq");
+    const hash = url.searchParams.get("hash");
+    if (seq != null && seq !== "" && parseSeq(seq) == null) {
+      return json({ ok: false, live: false, code: "PROOF-BAD-QUERY", error: "seq must be a strict integer starting at 1" }, 400, noStore);
+    }
+    if (hash != null && hash !== "" && !/^[a-f0-9]{64}$/.test(hash)) {
+      return json({ ok: false, live: false, code: "PROOF-BAD-QUERY", error: "hash must be 64 hex characters" }, 400, noStore);
+    }
+    const covered = anchorForProofExport(body);
+    if (!covered.ok) return json({ ok: false, live: false, code: covered.code, error: covered.error }, covered.status, noStore);
     const built = await buildReceiptProof({
       receipts: body.receipts,
-      seq: url.searchParams.get("seq"),
-      hash: url.searchParams.get("hash"),
+      seq,
+      hash,
       chain_id: id,
-      sealed: Boolean(body.session && body.session.closed === true),
-      anchor: anchorForProof(body, id),
+      sealed: true,
+      anchor: covered.anchor,
+      tip: covered.tip,
+      witness: covered.witness,
     });
-    if (!built.ok) return json({ ok: false, live: false, code: built.code, error: built.error }, built.status || 400);
-    return json({ ok: true, live: false, bundle: built.bundle }, 200);
+    if (!built.ok) return json({ ok: false, live: false, code: built.code, error: built.error }, built.status || 400, noStore);
+    return json({ ok: true, live: false, bundle: built.bundle }, 200, noStore);
   }
   if (action === "tip" && request.method === "GET") {
     return copyJson(await stubFetch(env, id, "tip", { method: "GET" }), json);

@@ -1255,7 +1255,7 @@ export function runtimeStaticPaths() {
       get: {
         operationId: "runtime_session_receipt_proof",
         summary:
-          "AZRT-RECEIPT-PROOF-1.0 (RIB-068 @interchained, not the model-provenance gate): export one sealed receipt as a hash-linked tamper-evident bundle. The bundle holds the record, prev and next link hashes, the Merkle path, the sealed head, and the anchor location and time. Offline usernames and secret fields are omitted. No token: allowed, same as a receipt read and a lattice entry pull. A token in the query is refused. A presented operator token must match. The verifier checks inclusion and no later edit. It does not show that the original entry was honest. Not LIVE. Not an MCP tool. Cap-7 is not ICANN. Paid satellite stays HELD.",
+          "AZRT-RECEIPT-PROOF-1.0 (RIB-068 @interchained, not the model-provenance gate): export one sealed receipt as a hash-linked tamper-evident bundle. The bundle holds the record, prev and next link hashes, the Merkle path, the sealed tip, and the anchor location and time. Those location and time bytes are inside the head hash. Offline usernames and secret fields are omitted, including when the operator token matches. That is stricter than GET /v1/session/{id}/receipt, which returns the stored receipt. The witness log is cited only when a verified witness entry covers this freeze head. verify proves internal consistency. No later edit holds only when head_hash matches an independently published or witnessed value the verifier compares against. It does not show that the original entry was honest. Cache-Control is no-store. Not LIVE. Not an MCP tool. Cap-7 is not ICANN. Paid satellite stays HELD.",
         tags: ["session"],
         parameters: [
           SESSION_ID_PARAM,
@@ -1264,10 +1264,10 @@ export function runtimeStaticPaths() {
         ],
         responses: {
           "200": { description: "Proof bundle. live false. No offline username. No secret field." },
-          "400": { description: "PROOF-BAD-QUERY, PROOF-ANCHOR-ABSENT, PROOF-LINK-MISMATCH, or TOKEN-QUERY-REFUSED" },
+          "400": { description: "PROOF-BAD-QUERY, PROOF-ANCHOR-ABSENT, PROOF-LINK-MISMATCH, PROOF-CHAIN-BROKEN, PROOF-REDACT, PROOF-LIMIT, or TOKEN-QUERY-REFUSED" },
           "401": { description: "token_mismatch when an operator token is presented and does not match" },
           "404": { description: "session_not_found or PROOF-NOT-FOUND" },
-          "409": { description: "PROOF-HEAD-UNSEALED" },
+          "409": { description: "PROOF-HEAD-UNSEALED, PROOF-TIP-ABSENT, or PROOF-WITNESS-UNCOVERED. The witness log is not cited unless that entry covers the freeze head." },
           "503": { description: "token_not_configured when a token is presented and RUNTIME_TOKEN is missing" },
         },
       },

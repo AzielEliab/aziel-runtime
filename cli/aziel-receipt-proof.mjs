@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
  * Offline receipt proof.
- *   aziel-receipt-proof export --receipts chain.json --seq N --location LOC --time ISO --out bundle.json
- *   aziel-receipt-proof verify bundle.json
+ *   aziel-receipt-proof export --receipts chain.json --seq N --location https://... --time ISO --out bundle.json
+ *   aziel-receipt-proof verify bundle.json [--expect-head HEX]
  *
  * verify does not use the network. It reports pass or fail for each step.
- * A pass is inclusion and no later edit. It does not show that the original entry was honest.
+ * A pass proves internal consistency of the bundle. No later edit holds only
+ * when --expect-head matches head_hash to an independently published or
+ * witnessed value. It does not show that the original entry was honest.
  * Not LIVE. Cap-7 is not ICANN. Paid satellite stays HELD.
  * Author: Aziel Eliab.
  */
@@ -29,20 +31,25 @@ if (cmd === "verify") {
     throw err;
   };
   const file = rest.find((arg) => arg && !arg.startsWith("--"));
+  const expectAt = rest.indexOf("--expect-head");
+  const expectHead = expectAt >= 0 ? rest[expectAt + 1] : undefined;
   if (!file) {
-    emit({ ok: false, code: "PROOF-USAGE", error: "verify <bundle.json>" }, 64);
+    emit({ ok: false, code: "PROOF-USAGE", error: "verify <bundle.json> [--expect-head HEX]" }, 64);
+  } else if (expectAt >= 0 && (!expectHead || String(expectHead).startsWith("--"))) {
+    emit({ ok: false, code: "PROOF-USAGE", error: "--expect-head needs a 64 hex head hash" }, 64);
   } else {
     const { verifyReceiptProof } = await import("../src/receipt-proof.js");
     let bundle;
+    let readFailed = false;
     try {
       bundle = JSON.parse(await readFile(file, "utf8"));
     } catch (err) {
       emit({ ok: false, code: "PROOF-READ", error: String((err && err.message) || err) }, 1);
-      bundle = null;
+      readFailed = true;
     }
-    if (bundle) {
-      const verdict = await verifyReceiptProof(bundle);
-      emit(verdict, verdict.ok ? 0 : 2);
+    if (!readFailed) {
+      const verdict = await verifyReceiptProof(bundle, expectAt >= 0 ? { expectHead } : {});
+      emit(verdict, verdict && verdict.ok === true ? 0 : 2);
     }
   }
 } else if (cmd === "export") {
@@ -57,7 +64,7 @@ if (cmd === "verify") {
     emit({
       ok: false,
       code: "PROOF-USAGE",
-      error: "export --receipts chain.json --seq N|--hash HEX --location LOC --time ISO --out bundle.json",
+      error: "export --receipts chain.json --seq N|--hash HEX --location https://... --time ISO --out bundle.json",
     }, 64);
   } else {
     let chain;
@@ -74,6 +81,8 @@ if (cmd === "verify") {
         hash,
         chain_id: chain.chain_id || "session",
         sealed: chain.sealed === true,
+        tip: chain.tip,
+        witness: chain.witness || null,
         anchor: { location, time, time_role: chain.time_role || "caller supplied" },
       });
       if (!built.ok) emit(built, built.status === 404 ? 2 : 1);
@@ -82,6 +91,7 @@ if (cmd === "verify") {
         emit({
           ok: true,
           live: false,
+          consistency_only: built.bundle.anchor.witness_covers_tip !== true,
           file: out,
           record_hash: built.bundle.record_hash,
           head_hash: built.bundle.head.head_hash,
