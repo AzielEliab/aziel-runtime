@@ -11,7 +11,7 @@ import { lambCheck } from "../src/engines/azai/engine.js";
 import { CAP7_LOCKS, PAID_SATELLITE_HELD } from "../src/qnm-honesty.js";
 import { guardianAudit } from "../src/operator-surfaces.js";
 import { BLOCK_KEYS } from "../src/sweepgate.js";
-import { latticeOnlineSecondary, latticePrimary } from "../src/dual-lattice.js";
+import { latticeDocumentHash, latticeOnlineSecondary, latticePrimary, planLattice } from "../src/dual-lattice.js";
 import { canonicalize, sha256Hex } from "../src/session-core.js";
 import {
   ENSEMBLE_OUTCOME_SPEC,
@@ -35,6 +35,7 @@ import {
   stubAdapter,
   verifyEnsembleBundle,
   verifyStewardChain,
+  verifyStewardReceipt,
 } from "../src/steward-constitution.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -132,6 +133,24 @@ fails((bad) => {
 fails((bad) => {
   bad.interop.external_may_mark_live = true;
 }, "STEWARD-INTEROP-UNTRUSTED");
+fails((bad) => {
+  bad.steward_may_disable = true;
+}, "STEWARD-SHAPE");
+fails((bad) => {
+  bad.legalName = "stored";
+}, "STEWARD-NO-KEY-CUSTODY");
+fails((bad) => {
+  bad.heir = "creator";
+}, "STEWARD-SHAPE");
+assert.throws(() => reviewConstitution(clone(doc), {
+  root,
+  readText: (_root, rel) => (rel === "src/steward-constitution.js"
+    ? ["STEWARD-LIVE-WITHOUT-CODE", "authority_moved: false", "STEWARD-ACTION-1.0", "STEWARD-INTEROP-UNTRUSTED", "STEWARD-ENSEMBLE-OUTCOME-1.0", "STEWARD-ADAPTER-NOT-LIVE"].map((marker) => `// ${marker}`).join("\n") + "\nexport const kept = 1;\n"
+    : read(rel)),
+}), (err) => err instanceof StewardError && err.code === "STEWARD-LIVE-MARKER-MISSING");
+fails((bad) => {
+  bad.guardian.public_append = true;
+}, "STEWARD-PUBLIC-APPEND");
 const banned = ["legal", "name"].join("_");
 fails((bad) => {
   bad[banned] = "stored-value";
@@ -331,5 +350,149 @@ assert.match(read("docs/STEWARDSHIP.md"), /Paid satellite stays HELD/);
 assert.match(read("README.md"), /docs\/STEWARDSHIP\.md/);
 assert.match(read("docs/GOVERNANCE.md"), /STEWARDSHIP\.md/);
 assert.match(read("docs/designs/README.md"), /STEWARDSHIP-1\.0/);
+
+async function reseal(spec, body, tips) {
+  const hash = await latticeDocumentHash(body);
+  const lattice = await planLattice({ document_hash: hash, tips: tips || undefined, rows: tips ? null : [] });
+  return { spec, live: false, public_append: false, hash, body, lattice };
+}
+
+const forgedActor = await reseal(first.spec, { ...first.body, actor: { id: "bad id", kind: "human" } });
+const actorCheck = await verifyStewardReceipt(forgedActor);
+assert.equal(actorCheck.ok, false);
+assert.equal(actorCheck.reason, "validation");
+assert.equal(actorCheck.code, "STEWARD-ACTOR");
+const forgedTime = await reseal(first.spec, { ...first.body, at: "not-a-time" });
+assert.equal((await verifyStewardReceipt(forgedTime)).code, "STEWARD-TIME");
+const forgedActivation = await reseal(first.spec, { ...first.body, activation: "live" });
+assert.equal((await verifyStewardReceipt(forgedActivation)).code, "STEWARD-SHAPE");
+
+for (const detail of ["Write person@example.com today", "Meet at 12 high street", "The note names Given Family"]) {
+  await assert.rejects(
+    () => sealStewardAction({
+      action: "rule_change",
+      actor: { id: "creator", kind: "human" },
+      detail,
+      at: AT,
+    }),
+    (err) => err instanceof StewardError && err.code === "STEWARD-IDENTITY",
+  );
+}
+const named = await sealStewardAction({
+  action: "rule_change",
+  actor: { id: "creator", kind: "human" },
+  detail: "Public identity Aziel Eliab stays on the receipt.",
+  at: AT,
+});
+assert.equal((await verifyStewardReceipt(named)).ok, true);
+
+const splitTips = { primary: split.runs[2].lattice.primary, secondary: split.runs[2].lattice.secondary };
+const unanimousLie = await reseal(ENSEMBLE_OUTCOME_SPEC, {
+  ...split.outcome.body,
+  agreement: "agree",
+  disagreement: false,
+  human_review: false,
+  decision: "unanimous",
+  outcome_hash: await sha256Hex("yes"),
+}, splitTips);
+const unanimousCheck = await verifyEnsembleBundle([...split.runs, unanimousLie]);
+assert.equal(unanimousCheck.ok, false);
+assert.equal(unanimousCheck.reason, "agreement");
+const inputLie = await reseal(ENSEMBLE_OUTCOME_SPEC, {
+  ...split.outcome.body,
+  input_hash: "ab".repeat(32),
+}, splitTips);
+const inputCheck = await verifyEnsembleBundle([...split.runs, inputLie]);
+assert.equal(inputCheck.ok, false);
+assert.equal(inputCheck.reason, "input");
+
+let tips = null;
+const relinked = [];
+for (const row of agreed.runs) {
+  const body = {
+    ...row.body,
+    model: { ...row.body.model, maker: "maker-local", local: true },
+    prev_hash: relinked.length ? relinked[relinked.length - 1].hash : row.body.prev_hash,
+  };
+  const next = await reseal(row.spec, body, tips);
+  relinked.push(next);
+  tips = { primary: next.lattice.primary, secondary: next.lattice.secondary };
+}
+const sameMakerOutcome = await reseal(ENSEMBLE_OUTCOME_SPEC, {
+  ...agreed.outcome.body,
+  prev_hash: relinked[relinked.length - 1].hash,
+  run_hashes: relinked.map((row) => row.hash),
+}, tips);
+const diversityCheck = await verifyEnsembleBundle([...relinked, sameMakerOutcome]);
+assert.equal(diversityCheck.ok, false);
+assert.equal(diversityCheck.reason, "diversity");
+
+async function rehashed(patch) {
+  return reseal(first.spec, { ...first.body, ...patch });
+}
+async function expectValidation(patch, code) {
+  const got = await verifyStewardReceipt(await rehashed(patch));
+  assert.equal(got.ok, false);
+  assert.equal(got.reason, "validation");
+  assert.equal(got.code, code);
+}
+await expectValidation({ detail: "Meet at 12 high street" }, "STEWARD-IDENTITY");
+await expectValidation({ detail: "Write person@example.com today" }, "STEWARD-IDENTITY");
+await expectValidation({ detail: "The note names Given Family" }, "STEWARD-IDENTITY");
+await expectValidation({ actor: { id: "creator", kind: "admin" } }, "STEWARD-ACTOR");
+await expectValidation({ at: "" }, "STEWARD-TIME");
+await expectValidation({ at: "2026-13-40" }, "STEWARD-TIME");
+await expectValidation({ witnesses: ["not a handle"] }, "STEWARD-ACTOR");
+await expectValidation({ action: "mint" }, "STEWARD-ACTION");
+await expectValidation({ legalName: "stored" }, "STEWARD-NO-KEY-CUSTODY");
+await expectValidation({ heir: "creator" }, "STEWARD-SHAPE");
+
+async function expectAuthority(patch) {
+  const got = await verifyStewardReceipt(await rehashed(patch));
+  assert.equal(got.ok, false);
+  assert.equal(got.reason, "authority");
+}
+async function expectReason(patch, reason) {
+  const got = await verifyStewardReceipt(await rehashed(patch));
+  assert.equal(got.ok, false);
+  assert.equal(got.reason, reason);
+}
+await expectReason({ identity: "Other Name" }, "identity");
+await expectReason({ author: "Other Name" }, "identity");
+await expectReason({ live: true }, "identity");
+await expectReason({ public_append: true }, "identity");
+await expectAuthority({ authority_moved: true });
+await expectAuthority({ quorum: "met" });
+await expectAuthority({ signatures_checked: true });
+
+const voteLie = await reseal(ENSEMBLE_OUTCOME_SPEC, { ...split.outcome.body, majority_vote: true }, splitTips);
+assert.equal((await verifyEnsembleBundle([...split.runs, voteLie])).reason, "vote");
+const winnerLie = await reseal(ENSEMBLE_OUTCOME_SPEC, {
+  ...split.outcome.body,
+  outcome_hash: await sha256Hex("yes"),
+}, splitTips);
+assert.equal((await verifyEnsembleBundle([...split.runs, winnerLie])).ok, false);
+const reviewLie = await reseal(ENSEMBLE_OUTCOME_SPEC, { ...split.outcome.body, human_review: false }, splitTips);
+assert.equal((await verifyEnsembleBundle([...split.runs, reviewLie])).ok, false);
+
+let inputTips = null;
+const mixedInputs = [];
+for (let i = 0; i < split.runs.length; i += 1) {
+  const body = {
+    ...split.runs[i].body,
+    prev_hash: mixedInputs.length ? mixedInputs[mixedInputs.length - 1].hash : split.runs[i].body.prev_hash,
+  };
+  if (i === 1) body.input_hash = "cd".repeat(32);
+  const next = await reseal(split.runs[i].spec, body, inputTips);
+  mixedInputs.push(next);
+  inputTips = { primary: next.lattice.primary, secondary: next.lattice.secondary };
+}
+const mixedOutcome = await reseal(ENSEMBLE_OUTCOME_SPEC, {
+  ...split.outcome.body,
+  input_hash: mixedInputs[0].body.input_hash,
+  prev_hash: mixedInputs[mixedInputs.length - 1].hash,
+  run_hashes: mixedInputs.map((row) => row.hash),
+}, inputTips);
+assert.equal((await verifyEnsembleBundle([...mixedInputs, mixedOutcome])).reason, "input");
 
 console.log("ok stewardship: constitution, local receipts, interop refusal, stub ensemble");

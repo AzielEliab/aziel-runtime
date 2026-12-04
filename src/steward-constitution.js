@@ -11,7 +11,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  * SPDX-License-Identifier: Apache-2.0
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LATTICE_GENESIS, isHex64, latticeDocumentHash, planLattice, verifyLattice } from "./dual-lattice.js";
@@ -68,7 +68,23 @@ const FORBIDDEN_KEYS = new Set([
   "signatures",
 ]);
 const PEM_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
-const STREET_RE = /\b\d{1,5}\s+[A-Za-z0-9.'-]+\s+(street|st|road|rd|lane|ln|avenue|ave|drive|dr|close|court|way)\b/i;
+const STREET_RE = /\b\d{1,5}[a-z]?\s+(?:[A-Za-z0-9.'-]+\s+){0,3}(?:street|st|road|rd|lane|ln|avenue|ave|drive|dr|close|court|way|place|terrace|boulevard|blvd)\b\.?/i;
+const EMAIL_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
+const NAME_RE = /\b[A-Z][a-z]{2,}\s+[A-Z][a-z]{2,}\b/g;
+const ALLOWED_NAMES = new Set([PUBLIC_IDENTITY, PUBLIC_AKA, "Aziel Elroi", "Elroi Eliab"]);
+const KNOWN_KEYS = new Set([
+  "actions", "activation", "adapters", "adapters_not_live", "aka", "always_on", "arithmetic", "audits_others", "author",
+  "authority_moved", "calls_network", "can_disable", "cap7", "code", "constitution_string", "corpus_append",
+  "deposited_by_this_spec", "ensemble", "external_is_untrusted", "external_may_mark_live", "external_may_write_constitution",
+  "filled", "fork", "full_source", "guardian", "holds_all", "holds_keys", "home_address_published", "human_review_on_disagreement",
+  "id", "identity", "interop", "is_icann", "kind", "lamb_lens", "lapse_days", "lattice", "legal_name_published", "listing",
+  "live", "local", "local_receipt", "m", "majority_vote", "maker", "marker", "mirrors", "n", "network_call",
+  "nothing_live_without_code", "off_switch", "order", "owner_ok_path", "paid_calls", "paid_satellite", "primary",
+  "public_append", "public_icann", "public_icann_registrar", "public_identity", "real_adapters_live", "remote_session",
+  "require_distinct_makers", "require_local", "reversible", "role", "runnable", "scope", "secondary", "single_heir",
+  "slots", "spec", "spend", "status", "succession", "systemic_auditor", "test", "threshold", "threats", "url", "version",
+  "wired", "without_owner_ok",
+]);
 
 export class StewardError extends Error {
   constructor(code, message) {
@@ -150,7 +166,7 @@ function checkStatus(value, root, opts, isRoot) {
     const readText = opts.readText || defaultRead;
     if (!exists(root, code)) throw new StewardError("STEWARD-LIVE-CODE-MISSING", `Missing code file ${code}.`);
     if (!exists(root, test)) throw new StewardError("STEWARD-LIVE-TEST-MISSING", `Missing test file ${test}.`);
-    if (!readText(root, code).includes(value.marker)) {
+    if (!markerInCode(readText(root, code), value.marker)) {
       throw new StewardError("STEWARD-LIVE-MARKER-MISSING", `Code file ${code} does not contain the marker for this live entry.`);
     }
   }
@@ -163,8 +179,11 @@ function walk(value, root, opts, isRoot) {
     return;
   }
   for (const [key, child] of Object.entries(value)) {
-    if (FORBIDDEN_KEYS.has(key) && child != null) {
+    if (forbiddenKey(key) && child != null) {
       throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The constitution stores no legal name, home address, key, or signature.");
+    }
+    if (!KNOWN_KEYS.has(key)) {
+      throw new StewardError("STEWARD-SHAPE", "The constitution allows a fixed set of keys.");
     }
     if (typeof child === "string" && (PEM_RE.test(child) || STREET_RE.test(child))) {
       throw new StewardError("STEWARD-IDENTITY", "A constitution string holds neither a private key nor a street address.");
@@ -380,16 +399,87 @@ export function evaluateLapse({ last_checkin, now, lapse_days }) {
   };
 }
 
+function stripJsComments(source) {
+  let out = "";
+  let i = 0;
+  let mode = "code";
+  while (i < source.length) {
+    const c = source[i];
+    const n = source[i + 1];
+    if (mode === "code") {
+      if (c === "/" && n === "/") { mode = "line"; i += 2; continue; }
+      if (c === "/" && n === "*") { mode = "block"; i += 2; continue; }
+      if (c === "'") mode = "squote";
+      else if (c === '"') mode = "dquote";
+      else if (c === "`") mode = "template";
+      out += c;
+      i += 1;
+      continue;
+    }
+    if (mode === "line") {
+      if (c === "\n") { mode = "code"; out += c; }
+      i += 1;
+      continue;
+    }
+    if (mode === "block") {
+      if (c === "*" && n === "/") { mode = "code"; i += 2; continue; }
+      if (c === "\n") out += "\n";
+      i += 1;
+      continue;
+    }
+    out += c;
+    if (c === "\\") {
+      out += source[i + 1] || "";
+      i += 2;
+      continue;
+    }
+    const end = mode === "squote" ? "'" : mode === "dquote" ? '"' : "`";
+    if (c === end) mode = "code";
+    i += 1;
+  }
+  return out;
+}
+
+function markerInCode(source, marker) {
+  return stripJsComments(String(source)).includes(marker);
+}
+
+function nameLeak(text) {
+  NAME_RE.lastIndex = 0;
+  let match = NAME_RE.exec(text);
+  while (match) {
+    if (!ALLOWED_NAMES.has(match[0])) return true;
+    match = NAME_RE.exec(text);
+  }
+  return false;
+}
+
+function identityLeak(text) {
+  return typeof text === "string" && (PEM_RE.test(text) || STREET_RE.test(text) || EMAIL_RE.test(text) || nameLeak(text) || /home address\s*[:=]/i.test(text) || /legal name\s*[:=]/i.test(text));
+}
+
 function refuseCustody(value, depth = 0) {
-  if (depth > 6 || !value || typeof value !== "object") return;
+  if (depth > 6 || value == null) return;
+  if (typeof value === "string") {
+    if (identityLeak(value)) {
+      throw new StewardError("STEWARD-IDENTITY", "A free-text field holds a name, address, or email. Nothing was sealed.");
+    }
+    return;
+  }
+  if (typeof value !== "object") return;
   if (!Array.isArray(value)) {
-    for (const key of Object.keys(value)) {
-      if (FORBIDDEN_KEYS.has(key) && value[key] != null) {
+    for (const [key, child] of Object.entries(value)) {
+      if (FORBIDDEN_KEYS.has(key) && child != null) {
         throw new StewardError("STEWARD-NO-KEY-CUSTODY", "This slice does not hold or check keys, signatures, or a legal name. Nothing was sealed.");
+      }
+      if (key === "envelope") continue;
+      if (typeof child === "string" && identityLeak(child)) {
+        throw new StewardError("STEWARD-IDENTITY", "A free-text field holds a name, address, or email. Nothing was sealed.");
       }
     }
   }
-  for (const child of Object.values(value)) {
+  for (const [key, child] of Object.entries(value)) {
+    if (!Array.isArray(value) && key === "envelope") continue;
     if (child && typeof child === "object") refuseCustody(child, depth + 1);
   }
 }
@@ -397,8 +487,11 @@ function refuseCustody(value, depth = 0) {
 function oneLine(text) {
   if (typeof text !== "string") throw new StewardError("STEWARD-DETAIL", "The detail is one short sentence. Nothing was sealed.");
   const detail = text.trim();
-  if (!detail || detail.length > 240 || /[\r\n]/.test(detail) || PEM_RE.test(detail)) {
+  if (!detail || detail.length > 240 || /[\r\n]/.test(detail)) {
     throw new StewardError("STEWARD-DETAIL", "The detail is one short sentence. Nothing was sealed.");
+  }
+  if (identityLeak(detail)) {
+    throw new StewardError("STEWARD-IDENTITY", "A free-text field holds a name, address, or email. Nothing was sealed.");
   }
   return detail;
 }
@@ -657,6 +750,71 @@ export async function runEnsemble({ task, models, at, tips }) {
   };
 }
 
+const STEWARD_BODY_KEYS = new Set(["spec", "action", "actor", "witnesses", "detail", "prev_hash", "at", "author", "identity", "public_append", "live", "authority_moved", "activation", "signatures_checked", "quorum"]);
+const ACTOR_KEYS = new Set(["id", "kind"]);
+const INTEROP_BODY_KEYS = new Set(["spec", "peer", "direction", "payload_hash", "trust", "constitution_write", "live_mark", "refused", "code", "applied", "prev_hash", "at", "author", "identity", "public_append", "live"]);
+const MODEL_BODY_KEYS = new Set(["spec", "model", "input_hash", "output_hash", "adapter", "calls_network", "prev_hash", "at", "author", "identity", "public_append", "live"]);
+const MODEL_KEYS = new Set(["id", "version", "maker", "local"]);
+const OUTCOME_BODY_KEYS = new Set(["spec", "input_hash", "run_hashes", "agreement", "disagreement", "human_review", "decision", "majority_vote", "outcome_hash", "prev_hash", "at", "author", "identity", "public_append", "live"]);
+
+function forbiddenKey(key) {
+  const folded = String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (FORBIDDEN_KEYS.has(key)) return true;
+  for (const item of FORBIDDEN_KEYS) {
+    if (item.replace(/[^a-z0-9]/g, "") === folded) return true;
+  }
+  return false;
+}
+
+function assertKeys(obj, allowed) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw new StewardError("STEWARD-SHAPE", "The receipt body is one object.");
+  }
+  for (const key of Object.keys(obj)) {
+    if (forbiddenKey(key)) {
+      throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The receipt stores no legal name, home address, key, or signature.");
+    }
+    if (!allowed.has(key)) throw new StewardError("STEWARD-SHAPE", "The receipt allows a fixed set of keys.");
+  }
+}
+
+function recheckBody(body) {
+  if (body.spec === STEWARD_RECEIPT_SPEC) assertKeys(body, STEWARD_BODY_KEYS);
+  else if (body.spec === INTEROP_SPEC) assertKeys(body, INTEROP_BODY_KEYS);
+  else if (body.spec === MODEL_RUN_SPEC) assertKeys(body, MODEL_BODY_KEYS);
+  else if (body.spec === ENSEMBLE_OUTCOME_SPEC) assertKeys(body, OUTCOME_BODY_KEYS);
+  if (body.actor) assertKeys(body.actor, ACTOR_KEYS);
+  if (body.model) assertKeys(body.model, MODEL_KEYS);
+  timeOk(body.at);
+  if (!isHex64(body.prev_hash)) throw new StewardError("STEWARD-PREV", "prev_hash is 64 hex characters.");
+  if (body.spec === STEWARD_RECEIPT_SPEC) {
+    if (!STEWARD_ACTIONS.includes(body.action)) throw new StewardError("STEWARD-ACTION", "The action is one of the steward actions.");
+    actorOk(body.actor);
+    witnessIds(body.witnesses);
+    oneLine(body.detail);
+    const activation = body.action === "succession_witness" ? "spec-only" : "not-succession";
+    if (body.activation !== activation) throw new StewardError("STEWARD-SHAPE", "Activation stays the value the sealer writes.");
+  }
+  if (body.spec === INTEROP_SPEC) {
+    if (!HANDLE_RE.test(String(body.peer || ""))) throw new StewardError("STEWARD-ACTOR", "A peer id is a short handle.");
+    if (body.direction !== "in" && body.direction !== "out") throw new StewardError("STEWARD-INTEROP-DIRECTION", "Direction is in or out.");
+    if (!isHex64(body.payload_hash)) throw new StewardError("STEWARD-PREV", "The payload hash is 64 hex characters.");
+  }
+  if (body.spec === MODEL_RUN_SPEC) {
+    const model = body.model;
+    if (!model || !HANDLE_RE.test(String(model.id || "")) || !HANDLE_RE.test(String(model.maker || "")) || typeof model.version !== "string" || !model.version || model.version.length > 40 || (model.local !== true && model.local !== false)) {
+      throw new StewardError("STEWARD-ACTOR", "A model id, maker, and version are short handles.");
+    }
+    if (REAL_IDS.has(model.id)) throw new StewardError("STEWARD-ADAPTER-NOT-LIVE", "A real model adapter is not wired.");
+    if (!isHex64(body.input_hash) || !isHex64(body.output_hash)) throw new StewardError("STEWARD-PREV", "Model hashes are 64 hex characters.");
+  }
+  if (body.spec === ENSEMBLE_OUTCOME_SPEC) {
+    if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.some((hash) => !isHex64(hash))) {
+      throw new StewardError("STEWARD-PREV", "The outcome names 64-hex receipt hashes.");
+    }
+  }
+}
+
 export async function verifyStewardReceipt(row) {
   if (!row || !RECEIPT_SPECS.has(row.spec) || row.spec !== row.body?.spec || row.live !== false || row.public_append !== false) {
     return { ok: false, reason: "shape" };
@@ -667,18 +825,24 @@ export async function verifyStewardReceipt(row) {
   if (row.body.identity !== PUBLIC_IDENTITY || row.body.author !== PUBLIC_IDENTITY || row.body.live !== false || row.body.public_append !== false) {
     return { ok: false, reason: "identity" };
   }
+  try {
+    recheckBody(row.body);
+  } catch (err) {
+    if (err instanceof StewardError) return { ok: false, reason: "validation", code: err.code };
+    throw err;
+  }
   if (row.spec === STEWARD_RECEIPT_SPEC && (row.body.authority_moved !== false || row.body.signatures_checked !== false || row.body.quorum !== "spec-only")) {
     return { ok: false, reason: "authority" };
   }
   if (row.spec === INTEROP_SPEC && (row.body.trust !== "untrusted" || row.body.constitution_write !== false || row.body.live_mark !== false || row.body.applied !== false)) {
     return { ok: false, reason: "interop" };
   }
-  if (row.spec === MODEL_RUN_SPEC && (row.body.adapter !== "stub" || row.body.calls_network !== false || !isHex64(row.body.input_hash) || !isHex64(row.body.output_hash))) {
+  if (row.spec === MODEL_RUN_SPEC && (row.body.adapter !== "stub" || row.body.calls_network !== false)) {
     return { ok: false, reason: "model" };
   }
   if (row.spec === ENSEMBLE_OUTCOME_SPEC) {
     if (row.body.majority_vote !== false) return { ok: false, reason: "vote" };
-    if (row.body.disagreement === true && (row.body.human_review !== true || row.body.outcome_hash != null || row.body.decision !== "human-review")) {
+    if (row.body.disagreement === true && (row.body.human_review !== true || row.body.decision !== "human-review")) {
       return { ok: false, reason: "review" };
     }
     if (row.body.agreement === "agree" && (row.body.disagreement !== false || row.body.human_review !== false || !isHex64(row.body.outcome_hash))) {
@@ -712,6 +876,25 @@ export async function verifyEnsembleBundle(rows) {
       return { ok: false, reason: "run-ref" };
     }
   }
-  assertDiversity(prior.map((row) => row.body.model));
+  try {
+    assertDiversity(prior.map((row) => row.body.model));
+  } catch (err) {
+    if (err instanceof StewardError) return { ok: false, reason: "diversity", code: err.code };
+    throw err;
+  }
+  const inputs = prior.map((row) => row.body.input_hash);
+  if (inputs.some((hash) => hash !== inputs[0]) || outcome.body.input_hash !== inputs[0]) {
+    return { ok: false, reason: "input" };
+  }
+  const outputs = prior.map((row) => row.body.output_hash);
+  const same = outputs.every((hash) => hash === outputs[0]);
+  const claimed = outcome.body;
+  if (same) {
+    if (claimed.agreement !== "agree" || claimed.disagreement !== false || claimed.human_review !== false || claimed.decision !== "unanimous" || claimed.outcome_hash !== outputs[0]) {
+      return { ok: false, reason: "agreement" };
+    }
+  } else if (claimed.agreement !== "disagree" || claimed.disagreement !== true || claimed.human_review !== true || claimed.decision !== "human-review" || claimed.outcome_hash != null) {
+    return { ok: false, reason: "agreement" };
+  }
   return { ok: true, lattice: chain.lattice };
 }

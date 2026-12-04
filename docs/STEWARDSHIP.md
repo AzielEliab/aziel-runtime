@@ -155,7 +155,7 @@ Outcome receipt `STEWARD-ENSEMBLE-OUTCOME-1.0` carries:
 - `majority_vote: false` always
 - `outcome_hash` set to the shared output hash only when every hash matches, otherwise null
 
-A 2-of-3 split is disagreement. The outcome hash stays null. The hash of the larger group is not chosen.
+A 2-of-3 split is disagreement. The outcome hash stays null. The hash of the larger group is not chosen. `verifyEnsembleBundle` recomputes that agreement and the input hash from the per-model receipts. A unanimous label on a split fails. A thrown diversity miss returns `{ ok: false }`.
 
 Correlated-error rule, checked before any receipt is sealed: the run has two to eight models, at least one with `local: true`, and at least two makers. A set that fails the rule throws `STEWARD-ENSEMBLE-CORRELATED` and seals nothing.
 
@@ -200,6 +200,8 @@ The author's presence is not an input to `verifyStewardChain` or `verifyEnsemble
 - Guardian disable and other-machine requests bind to the existing codes
 - Lamb, Cap-7, paid-satellite, and SweepGate block keys bind to the existing modules
 - a steward receipt recomputes, chains primary and secondary, and ignores an authority claim
+- `verifyStewardReceipt` repeats the sealer checks on a rehashed body, so a matching hash still fails for a bad actor, a garbage time, `activation: "live"`, a forbidden or unknown key, or a name, address, or email in the detail
+- a comment-only marker fails, and an unknown constitution key (`steward_may_disable`, `legalName`, `heir`) fails
 - a key or a signature refuses the seal
 - lapse at 90 days reports lapsed and moves nothing; a return clears the lapse flag and still moves nothing
 - an external envelope that carries a constitution or `live: true` is refused, recorded, and leaves the constitution bytes unchanged
