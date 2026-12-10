@@ -3690,7 +3690,8 @@ async function toolsSchemaHash(env = null) {
     const tools = toolList();
     toolsSchemaHashMemo = await schemaHashOf(tools);
     setCurrentSchemaHash(toolsSchemaHashMemo);
-    // RIB-071: the same tools/list and the MCP instructions are the harness this isolate stamps.
+    // RIB-071: hash the MCP initialize instructions and the tools/list. retain stays false.
+    // The instructions exceed 2048 bytes, so the receipt does not carry harness_stored.
     const { setHarnessInputs } = await import("./harness-fingerprint.js");
     setHarnessInputs({
       system_prompt: mcpInitializeInstructions(env || {}),

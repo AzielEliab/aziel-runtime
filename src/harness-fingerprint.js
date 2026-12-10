@@ -1,18 +1,21 @@
 /**
  * RIB-071 / AZRT-HARNESS-FINGERPRINT-1.0 — harness fingerprint on run and session receipts.
  *
- * Each new receipt carries harness_fingerprint:
- *   system_prompt_hash   sha256 of the canonical system prompt
- *   tool_schema_hash     sha256 of the canonical tool schema (key order does not change it)
- *   harness_version      harness version string
- *   model_id             model id, or null when the run did not name one
+ * system_prompt_hash is the sha256 of the MCP initialize instructions
+ * (mcpInitializeInstructions). It is not an LLM harness prompt.
+ * tool_schema_hash is the sha256 of the canonical tools/list schema.
+ * Key order does not change that hash.
+ * model_id is self-reported by the harness registration. Session extras cannot set it.
+ * harness_version is the runtime version string.
  *
- * The fingerprint holds hashes only. Prompt text is not a fingerprint field.
- * When harness_stored is present, verify recomputes those hashes and flags a mismatch.
- * A diff names which of the four fields changed between two receipts.
+ * An isolate that has not registered those inputs does not stamp a fingerprint.
+ * Empty instructions and an empty tool list are not a real stamp.
  *
- * Not LIVE until an AZBot CLEAR. The check runs; live is false.
- * Hash-linked, sealed, and tamper-evident.
+ * retain is false on the public path. The MCP instructions are larger than
+ * STORED_MAX (2048 bytes), so production receipts do not carry harness_stored.
+ * Verify says not_recomputed (shape-only) until a stored copy is recomputed.
+ * It says verified only after that recompute matches. This spec is not LIVE.
+ *
  * Cap-7 and .aziel values that appear here are names only. They are not resolved.
  * Cap-7 is not ICANN. Paid satellite stays HELD.
  *
@@ -29,20 +32,29 @@ export const FINGERPRINT_FIELDS = Object.freeze([
   "model_id",
 ]);
 export const STORED_MAX = 2048;
+export const HARNESS_FIELD_LABELS = Object.freeze({
+  system_prompt_hash_of: "mcp-initialize-instructions",
+  model_id: "self-reported",
+  prod_retain: false,
+  prod_harness_stored: false,
+  stored_max: STORED_MAX,
+});
 
 const HASH = /^[a-f0-9]{64}$/;
 const VERSION_RE = /^[A-Za-z0-9._:+-]{1,64}$/;
-const MODEL_RE = /^[A-Za-z0-9._:@-]{1,160}$/;
+const MODEL_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+const KEY_SHAPED = /^(?:sk|pk|rk|ak|api|key|tok|bearer)[-_]/i;
 
-const DEFAULTS = Object.freeze({
+const UNARMED = Object.freeze({
+  armed: false,
   system_prompt: "",
-  tool_schema: Object.freeze({ spec: HARNESS_FINGERPRINT_SPEC, tools: Object.freeze([]) }),
+  tool_schema: null,
   harness_version: "2.0.0-rc1",
   model_id: null,
   retain: false,
 });
 
-let current = { ...DEFAULTS, tool_schema: { spec: HARNESS_FINGERPRINT_SPEC, tools: [] } };
+let current = { ...UNARMED };
 let hashCache = null;
 
 function cleanVersion(value) {
@@ -51,21 +63,23 @@ function cleanVersion(value) {
   return VERSION_RE.test(text) ? text : null;
 }
 
-function cleanModel(value) {
-  if (value == null || value === "") return null;
+/** Self-reported model id. Non-strings and key-shaped strings are rejected. */
+export function cleanModel(value) {
   if (typeof value !== "string") return null;
-  const text = value.trim();
-  if (!MODEL_RE.test(text)) return null;
-  if (text.includes("..")) return null;
-  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(text)) return null;
-  return text;
+  if (value !== value.trim()) return null;
+  if (!MODEL_RE.test(value)) return null;
+  if (KEY_SHAPED.test(value)) return null;
+  if (/^[a-f0-9]{16,}$/i.test(value)) return null;
+  if (value.includes("..")) return null;
+  return value;
 }
 
 /** Parsed tool schema. JSON text is parsed so key order cannot change the hash. */
 export function toolSchemaValue(schema) {
-  if (schema == null) return { spec: HARNESS_FINGERPRINT_SPEC, tools: [] };
+  if (schema == null) return null;
   if (typeof schema === "string") {
     const trimmed = schema.trim();
+    if (!trimmed) return null;
     const wrapped =
       (trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"));
     if (wrapped) {
@@ -80,32 +94,55 @@ export function toolSchemaValue(schema) {
   return schema;
 }
 
-export function resetHarnessInputs() {
-  current = { ...DEFAULTS, tool_schema: { spec: HARNESS_FINGERPRINT_SPEC, tools: [] } };
-  hashCache = null;
+function schemaReady(schema) {
+  const value = toolSchemaValue(schema);
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (value && typeof value === "object") {
+    if (Array.isArray(value.tools)) return value.tools.length > 0;
+    return Object.keys(value).length > 0;
+  }
+  return false;
 }
 
-/** Register the harness this process stamps. retain keeps a small copy for verify. */
-export function setHarnessInputs(src = {}) {
-  const next = src && typeof src === "object" ? src : {};
-  current = {
-    system_prompt: typeof next.system_prompt === "string" ? next.system_prompt : DEFAULTS.system_prompt,
-    tool_schema: next.tool_schema !== undefined ? next.tool_schema : DEFAULTS.tool_schema,
-    harness_version: cleanVersion(next.harness_version) || DEFAULTS.harness_version,
+function asReady(next) {
+  const system_prompt = typeof next.system_prompt === "string" ? next.system_prompt : "";
+  const tool_schema = next.tool_schema === undefined ? null : next.tool_schema;
+  const armed = system_prompt.length > 0 && schemaReady(tool_schema);
+  if (!armed) return { ...UNARMED };
+  return {
+    armed: true,
+    system_prompt,
+    tool_schema,
+    harness_version: cleanVersion(next.harness_version) || UNARMED.harness_version,
     model_id: cleanModel(next.model_id),
     retain: next.retain === true,
   };
+}
+
+export function resetHarnessInputs() {
+  current = { ...UNARMED };
+  hashCache = null;
+}
+
+/** Register MCP initialize instructions and the tool schema. Empty inputs stay unarmed. */
+export function setHarnessInputs(src = {}) {
+  const next = src && typeof src === "object" ? src : {};
+  current = asReady(next);
   hashCache = null;
   return currentHarnessInputs();
 }
 
 export function currentHarnessInputs() {
   return {
+    armed: current.armed === true,
     system_prompt: current.system_prompt,
     tool_schema: current.tool_schema,
     harness_version: current.harness_version,
     model_id: current.model_id,
     retain: current.retain === true,
+    system_prompt_hash_of: HARNESS_FIELD_LABELS.system_prompt_hash_of,
+    model_id_label: HARNESS_FIELD_LABELS.model_id,
   };
 }
 
@@ -125,18 +162,24 @@ export async function hashToolSchema(schema) {
 async function cachedHashes(prompt, schema) {
   const text = typeof prompt === "string" ? prompt : "";
   const value = toolSchemaValue(schema);
-  if (hashCache && hashCache.prompt === text && hashCache.schema === value) return hashCache.hashes;
+  let key = null;
+  try {
+    key = canonicalize(value);
+  } catch {
+    key = null;
+  }
+  if (hashCache && hashCache.prompt === text && key != null && hashCache.key === key) return hashCache.hashes;
   const hashes = {
     system_prompt_hash: await hashSystemPrompt(text),
     tool_schema_hash: await hashCanonical(value),
   };
-  hashCache = { prompt: text, schema: value, hashes };
+  if (key != null) hashCache = { prompt: text, key, hashes };
   return hashes;
 }
 
 /**
- * Four-field fingerprint. Hashes only. Prompt text is not copied into the result.
- * @param {{ system_prompt?: string, tool_schema?: unknown, harness_version?: string, model_id?: string|null }} src
+ * Four-field fingerprint. Hashes only. The instructions text is not copied.
+ * model_id is the self-reported harness id, or null.
  */
 export async function harnessFingerprint(src = {}) {
   const prompt = typeof src.system_prompt === "string" ? src.system_prompt : "";
@@ -144,17 +187,18 @@ export async function harnessFingerprint(src = {}) {
   return {
     system_prompt_hash: hashes.system_prompt_hash,
     tool_schema_hash: hashes.tool_schema_hash,
-    harness_version: cleanVersion(src.harness_version) || DEFAULTS.harness_version,
+    harness_version: cleanVersion(src.harness_version) || UNARMED.harness_version,
     model_id: cleanModel(src.model_id),
   };
 }
 
 function storedCopy(src) {
   if (!src || src.retain !== true) return null;
-  const stored = {};
-  if (typeof src.system_prompt === "string") stored.system_prompt = src.system_prompt;
-  if (src.tool_schema !== undefined) stored.tool_schema = toolSchemaValue(src.tool_schema);
-  if (!Object.keys(stored).length) return null;
+  if (typeof src.system_prompt !== "string" || !schemaReady(src.tool_schema)) return null;
+  const stored = {
+    system_prompt: src.system_prompt,
+    tool_schema: toolSchemaValue(src.tool_schema),
+  };
   let text = "";
   try {
     text = JSON.stringify(stored);
@@ -165,65 +209,114 @@ function storedCopy(src) {
   return JSON.parse(text);
 }
 
+function labelFor() {
+  return {
+    spec: HARNESS_FINGERPRINT_SPEC,
+    system_prompt_hash_of: HARNESS_FIELD_LABELS.system_prompt_hash_of,
+    model_id: HARNESS_FIELD_LABELS.model_id,
+    live: false,
+  };
+}
+
 /**
- * Stamp partial in place. Caller-supplied fingerprint fields are not accepted here;
- * appendReceipt strips them before calling this.
+ * Stamp partial in place when this isolate has registered inputs.
+ * model_id comes from that registration, not from the receipt extra.
+ * Unarmed isolates write no fingerprint and no empty-hash stand-in.
  */
-export async function attachHarnessFingerprint(partial, { model_id, harness_version, material = null } = {}) {
-  const src = material && typeof material === "object" ? { ...current, ...material } : current;
-  const version = cleanVersion(harness_version) || cleanVersion(src.harness_version) || DEFAULTS.harness_version;
-  const model = model_id !== undefined ? model_id : src.model_id;
+export async function attachHarnessFingerprint(partial, { harness_version, material = null } = {}) {
+  const src = material && typeof material === "object" ? asReady({ ...current, ...material }) : current;
+  if (!src.armed) {
+    delete partial.harness_fingerprint;
+    delete partial.harness_stored;
+    delete partial.harness_label;
+    return null;
+  }
+  const version = cleanVersion(harness_version) || src.harness_version;
   partial.harness_fingerprint = await harnessFingerprint({
-    system_prompt: typeof src.system_prompt === "string" ? src.system_prompt : "",
-    tool_schema: src.tool_schema,
-    harness_version: version,
-    model_id: model,
-  });
-  const stored = storedCopy({
     system_prompt: src.system_prompt,
     tool_schema: src.tool_schema,
-    retain: src.retain === true,
+    harness_version: version,
+    model_id: src.model_id,
   });
+  partial.harness_label = labelFor();
+  const stored = storedCopy(src);
   if (stored) partial.harness_stored = stored;
   else delete partial.harness_stored;
   return partial.harness_fingerprint;
 }
 
-export function readFingerprint(src) {
-  if (!src || typeof src !== "object") return null;
-  const fp = src.harness_fingerprint && typeof src.harness_fingerprint === "object" ? src.harness_fingerprint : null;
-  const bag = fp || src;
-  if (!FINGERPRINT_FIELDS.every((key) => Object.prototype.hasOwnProperty.call(bag, key))) return null;
-  const out = {};
-  for (const key of FINGERPRINT_FIELDS) out[key] = bag[key] ?? null;
-  return out;
+function hashShape(value) {
+  return typeof value === "string" && HASH.test(value);
 }
 
-/** Which fingerprint fields differ. The result never includes prompt text. */
+function versionShape(value) {
+  return typeof value === "string" && value === value.trim() && VERSION_RE.test(value);
+}
+
+function modelShape(value) {
+  if (value == null) return true;
+  return cleanModel(value) === value;
+}
+
+export function fingerprintShape(fp) {
+  if (!fp || typeof fp !== "object" || Array.isArray(fp)) return false;
+  const keys = Object.keys(fp);
+  if (keys.length !== FINGERPRINT_FIELDS.length) return false;
+  if (!FINGERPRINT_FIELDS.every((key) => keys.includes(key))) return false;
+  if (!hashShape(fp.system_prompt_hash) || !hashShape(fp.tool_schema_hash)) return false;
+  if (!versionShape(fp.harness_version)) return false;
+  if (!modelShape(fp.model_id)) return false;
+  return true;
+}
+
+function sameValue(a, b) {
+  if (Object.is(a, b)) return true;
+  if (a == null || b == null || typeof a !== "object" || typeof b !== "object") return false;
+  try {
+    return canonicalize(a) === canonicalize(b);
+  } catch {
+    return false;
+  }
+}
+
+export function readFingerprint(src) {
+  if (!src || typeof src !== "object" || Array.isArray(src)) return null;
+  const fp = src.harness_fingerprint && typeof src.harness_fingerprint === "object" && !Array.isArray(src.harness_fingerprint)
+    ? src.harness_fingerprint
+    : src;
+  if (!fingerprintShape(fp)) return null;
+  return {
+    system_prompt_hash: fp.system_prompt_hash,
+    tool_schema_hash: fp.tool_schema_hash,
+    harness_version: fp.harness_version,
+    model_id: fp.model_id ?? null,
+  };
+}
+
+function diffError() {
+  return {
+    ok: false,
+    code: "HARNESS-DIFF-INPUT",
+    spec: HARNESS_FINGERPRINT_SPEC,
+    rib: "RIB-071",
+    live: HARNESS_FINGERPRINT_LIVE,
+    changed: [],
+    fields: {},
+    same: false,
+  };
+}
+
+/** Which validated fingerprint fields differ. Invalid input is not echoed. */
 export function diffHarnessFingerprints(left, right) {
   const a = readFingerprint(left);
   const b = readFingerprint(right);
-  if (!a || !b) {
-    return {
-      ok: false,
-      code: "HARNESS-DIFF-INPUT",
-      spec: HARNESS_FINGERPRINT_SPEC,
-      rib: "RIB-071",
-      live: HARNESS_FINGERPRINT_LIVE,
-      hash_linked: true,
-      sealed: true,
-      tamper_evident: true,
-      changed: [],
-      fields: {},
-      same: false,
-    };
-  }
+  if (!a || !b) return diffError();
   const fields = {};
   const changed = [];
   for (const key of FINGERPRINT_FIELDS) {
     const from = a[key] ?? null;
     const to = b[key] ?? null;
-    const fieldChanged = from !== to;
+    const fieldChanged = !sameValue(from, to);
     fields[key] = { from, to, changed: fieldChanged };
     if (fieldChanged) changed.push(key);
   }
@@ -232,9 +325,6 @@ export function diffHarnessFingerprints(left, right) {
     spec: HARNESS_FINGERPRINT_SPEC,
     rib: "RIB-071",
     live: HARNESS_FINGERPRINT_LIVE,
-    hash_linked: true,
-    sealed: true,
-    tamper_evident: true,
     same: changed.length === 0,
     changed,
     fields,
@@ -243,90 +333,107 @@ export function diffHarnessFingerprints(left, right) {
 
 export function harnessDiffFromBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return { status: 400, body: diffHarnessFingerprints(null, null) };
+    return { status: 400, body: diffError() };
   }
   const diff = diffHarnessFingerprints(body.left ?? body.a ?? null, body.right ?? body.b ?? null);
   return { status: diff.ok ? 200 : 400, body: diff };
 }
 
 function shapeOk(fp) {
-  if (!fp || typeof fp !== "object" || Array.isArray(fp)) return false;
-  const keys = Object.keys(fp);
-  if (keys.length !== FINGERPRINT_FIELDS.length) return false;
-  if (!FINGERPRINT_FIELDS.every((key) => keys.includes(key))) return false;
-  if (!HASH.test(String(fp.system_prompt_hash || ""))) return false;
-  if (!HASH.test(String(fp.tool_schema_hash || ""))) return false;
-  if (!cleanVersion(fp.harness_version)) return false;
-  if (!(fp.model_id == null || cleanModel(fp.model_id))) return false;
-  return true;
+  return fingerprintShape(fp);
 }
 
 function carriesPrompt(fp, stored) {
-  if (!fp || typeof fp !== "object") return false;
+  if (!fp || typeof fp !== "object" || Array.isArray(fp)) return false;
   const extra = Object.keys(fp).some((key) => !FINGERPRINT_FIELDS.includes(key));
   if (extra) return true;
-  const prompt = stored && typeof stored.system_prompt === "string" ? stored.system_prompt : "";
+  const prompt = stored && typeof stored === "object" && !Array.isArray(stored) && typeof stored.system_prompt === "string"
+    ? stored.system_prompt
+    : "";
   if (prompt && Object.values(fp).some((value) => value === prompt)) return true;
   return false;
 }
 
-function reportNote(flagged, checked, recomputed, count) {
-  if (flagged) return "Harness fingerprint mismatch. The finding is hash-linked and sealed. This spec is not LIVE.";
-  if (recomputed) return "Harness fingerprint recomputed from the stored prompt or schema over " + recomputed + " receipt(s). This spec is not LIVE.";
-  if (checked) return "Harness fingerprint present on " + checked + " receipt(s). No stored prompt or schema to recompute. This spec is not LIVE.";
-  return "Harness fingerprint NOT checked: no stamped receipts in this window (" + count + " receipt(s)). Receipts sealed before this spec are unchanged. This spec is not LIVE.";
+function storedOk(stored) {
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return false;
+  if (typeof stored.system_prompt !== "string") return false;
+  if (!Object.prototype.hasOwnProperty.call(stored, "tool_schema") || stored.tool_schema == null) return false;
+  return true;
+}
+
+function reportNote(status, checked, recomputed, count) {
+  if (status === "mismatch") return "Harness fingerprint mismatch. This spec is not LIVE.";
+  if (status === "malformed") return "Harness fingerprint or harness_stored is not usable. This spec is not LIVE.";
+  if (status === "verified") return "Harness fingerprint recomputed from harness_stored over " + recomputed + " receipt(s). This spec is not LIVE. Production receipts do not carry harness_stored.";
+  if (status === "not_recomputed") return "Shape-only. Stamp checked, nothing recomputed (not_recomputed). Not verified. Production retain is false and the MCP initialize instructions exceed " + STORED_MAX + " bytes, so prod receipts carry no harness_stored. This spec is not LIVE.";
+  return "Harness fingerprint not checked: no stamped receipts in this window (" + count + " receipt(s), checked " + checked + "). Receipts from before this spec are unchanged. This spec is not LIVE.";
 }
 
 /**
- * Recompute from harness_stored when that copy is present. Receipts with no fingerprint are skipped.
+ * Shape-check stamped receipts. Recompute only when harness_stored has both fields.
+ * verified is used only after a matching recompute. Otherwise not_recomputed.
  */
 export async function checkHarnessFingerprints(receipts) {
   const errors = [];
   let checked = 0;
   let recomputed = 0;
+  let seen = false;
   const list = receipts || [];
   for (const rec of list) {
     if (!rec || typeof rec !== "object") continue;
     const fp = rec.harness_fingerprint;
-    const stored = rec.harness_stored;
-    if (fp == null && (stored == null || stored === undefined)) continue;
+    const hasFp = fp != null;
     const seq = rec.seq ?? null;
+    if (seen && !hasFp) errors.push({ seq, error: "HARNESS-FINGERPRINT-MISSING" });
+    if (!hasFp && (rec.harness_stored == null || rec.harness_stored === undefined)) {
+      continue;
+    }
+    if (hasFp) seen = true;
     checked++;
-    if (carriesPrompt(fp, stored)) errors.push({ seq, error: "HARNESS-FINGERPRINT-PROMPT-TEXT" });
+    if (carriesPrompt(fp, rec.harness_stored)) errors.push({ seq, error: "HARNESS-FINGERPRINT-PROMPT-TEXT" });
     if (!shapeOk(fp)) {
       errors.push({ seq, error: "HARNESS-FINGERPRINT-MALFORMED" });
       continue;
     }
-    if (!stored || typeof stored !== "object" || Array.isArray(stored)) continue;
-    const hasPrompt = Object.prototype.hasOwnProperty.call(stored, "system_prompt");
-    const hasSchema = Object.prototype.hasOwnProperty.call(stored, "tool_schema");
-    if (!hasPrompt && !hasSchema) continue;
+    if (rec.harness_stored == null || rec.harness_stored === undefined) continue;
+    if (!storedOk(rec.harness_stored)) {
+      errors.push({ seq, error: "HARNESS-FINGERPRINT-STORED-BAD" });
+      continue;
+    }
     recomputed++;
     const again = await harnessFingerprint({
-      system_prompt: hasPrompt && typeof stored.system_prompt === "string" ? stored.system_prompt : "",
-      tool_schema: hasSchema ? stored.tool_schema : undefined,
+      system_prompt: rec.harness_stored.system_prompt,
+      tool_schema: rec.harness_stored.tool_schema,
       harness_version: fp.harness_version,
       model_id: fp.model_id,
     });
     const changed = [];
-    if (hasPrompt && again.system_prompt_hash !== fp.system_prompt_hash) changed.push("system_prompt_hash");
-    if (hasSchema && again.tool_schema_hash !== fp.tool_schema_hash) changed.push("tool_schema_hash");
+    if (again.system_prompt_hash !== fp.system_prompt_hash) changed.push("system_prompt_hash");
+    if (again.tool_schema_hash !== fp.tool_schema_hash) changed.push("tool_schema_hash");
     if (changed.length) errors.push({ seq, error: "HARNESS-FINGERPRINT-MISMATCH", changed });
   }
   const flagged = errors.length > 0;
+  let status = "not_checked";
+  if (flagged) {
+    status = errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH" || e.error === "HARNESS-FINGERPRINT-MISSING")
+      ? "mismatch"
+      : "malformed";
+  } else if (checked > 0 && recomputed === checked) status = "verified";
+  else if (checked > 0) status = "not_recomputed";
+  const ok = status === "verified" ? true : status === "not_checked" || status === "not_recomputed" ? null : false;
   return {
     spec: HARNESS_FINGERPRINT_SPEC,
     rib: "RIB-071",
     live: HARNESS_FINGERPRINT_LIVE,
-    hash_linked: true,
-    sealed: true,
-    tamper_evident: true,
-    ok: flagged ? false : checked ? true : null,
-    status: flagged ? "mismatch" : checked ? "verified" : "not_checked",
+    system_prompt_hash_of: HARNESS_FIELD_LABELS.system_prompt_hash_of,
+    model_id_label: HARNESS_FIELD_LABELS.model_id,
+    prod_harness_stored: false,
+    ok,
+    status,
     checked,
     recomputed,
     receipts: list.length,
     errors,
-    note: reportNote(flagged, checked, recomputed, list.length),
+    note: reportNote(status, checked, recomputed, list.length),
   };
 }

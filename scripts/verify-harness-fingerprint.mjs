@@ -1,14 +1,20 @@
 /**
  * RIB-071 / AZRT-HARNESS-FINGERPRINT-1.0.
- * Tool-text formatting changes tool_schema_hash and shows in the diff.
- * Key order does not. Tampering a hash that still matches the outer receipt hash
- * fails verify when the stored schema is present. Not LIVE.
+ * Shape-only stamps stay not_recomputed. verified requires a recompute.
+ * Source mutants m1, m4, m16, and m17 are loaded from edited source. Not LIVE.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { CAP7_LOCKS, PAID_SATELLITE_HELD } from "../src/qnm-honesty.js";
+import { BUILD_BUNDLE_DIGEST } from "../src/build-bundle-digest.js";
+import * as realMod from "../src/harness-fingerprint.js";
 import {
   HARNESS_FINGERPRINT_LIVE,
+  HARNESS_FIELD_LABELS,
+  STORED_MAX,
   checkHarnessFingerprints,
   diffHarnessFingerprints,
   harnessDiffFromBody,
@@ -30,7 +36,7 @@ import {
 let n = 0;
 const HEX = /^[a-f0-9]{64}$/;
 const now = "2026-12-10T00:00:00.000Z";
-const PROMPT = "You are the harness. Answer from the tools.";
+const PROMPT = "MCP initialize instructions for this test.";
 const toolsPlain = [{ name: "search", description: "Look up a paper.", inputSchema: { type: "object", properties: { q: { type: "string" } } } }];
 const toolsFormatted = [{ name: "search", description: "Look up a paper.\n", inputSchema: { type: "object", properties: { q: { type: "string" } } } }];
 function swapKeyOrder(value) {
@@ -44,50 +50,98 @@ function swapKeyOrder(value) {
 }
 const textA = JSON.stringify(toolsPlain);
 const textB = JSON.stringify(swapKeyOrder(toolsPlain));
-const textC = JSON.stringify(toolsFormatted);
 
-assert.equal(HARNESS_FINGERPRINT_LIVE, false);
-assert.equal(CAP7_LOCKS.cap7_public_icann, false);
-assert.equal(CAP7_LOCKS.public_icann, false);
-assert.equal(PAID_SATELLITE_HELD.held, true);
-assert.equal(PAID_SATELLITE_HELD.live, false);
-assert.equal(PAID_SATELLITE_HELD.purchased, false);
-assert.equal(PAID_SATELLITE_HELD.spend, false);
-n++;
-
-assert.notEqual(textA, textB);
-assert.equal(await hashToolSchema(textA), await hashToolSchema(textB));
-assert.equal(await hashToolSchema(toolsPlain), await hashToolSchema(textA));
-assert.notEqual(await hashToolSchema(textA), await hashToolSchema(textC));
-assert.notEqual(await hashToolSchema(toolsPlain), await hashToolSchema(toolsFormatted));
-n++;
-
-const mutants = [];
-
-async function mutantRawJson(text) {
-  return sha256Hex(text);
+function noFlags(body, label) {
+  const keys = Object.keys(body || {});
+  for (const key of ["hash_linked", "sealed", "tamper_evident"]) {
+    assert.equal(keys.includes(key), false, label + " " + key);
+  }
 }
-const rawDiffers = (await mutantRawJson(textA)) !== (await mutantRawJson(textB));
-const realSame = (await hashToolSchema(textA)) === (await hashToolSchema(textB));
-assert.equal(rawDiffers, true);
-assert.equal(realSame, true);
-mutants.push({ id: "raw-json-key-order", killed: rawDiffers && realSame });
-n++;
 
 function session() {
   return openSession({ id: newSessionId(), now, version: "2.0.0-rc1", source: "test" });
 }
 
-resetHarnessInputs();
-setHarnessInputs({
+function arm(extra = {}) {
+  setHarnessInputs({
+    system_prompt: PROMPT,
+    tool_schema: toolsPlain,
+    harness_version: "2.0.0-rc1",
+    model_id: "local-core",
+    retain: true,
+    ...extra,
+  });
+}
+
+assert.equal(HARNESS_FINGERPRINT_LIVE, false);
+assert.equal(HARNESS_FIELD_LABELS.system_prompt_hash_of, "mcp-initialize-instructions");
+assert.equal(HARNESS_FIELD_LABELS.model_id, "self-reported");
+assert.equal(HARNESS_FIELD_LABELS.prod_harness_stored, false);
+assert.equal(HARNESS_FIELD_LABELS.prod_retain, false);
+assert.equal(CAP7_LOCKS.cap7_public_icann, false);
+assert.equal(PAID_SATELLITE_HELD.held, true);
+assert.equal(PAID_SATELLITE_HELD.live, false);
+n++;
+
+const paper = readFileSync(new URL("../docs/designs/AZRT-HARNESS-FINGERPRINT-1.0.md", import.meta.url), "utf8");
+assert.match(paper, /mcp-initialize-instructions/);
+assert.match(paper, /Not an LLM prompt/);
+assert.match(paper, /self-reported/);
+assert.match(paper, /not_recomputed/);
+assert.match(paper, /Production receipts carry no `harness_stored`|production receipts carry no `harness_stored`/);
+assert.match(paper, /Not LIVE|not LIVE/);
+n++;
+
+assert.notEqual(textA, textB);
+assert.equal(await hashToolSchema(textA), await hashToolSchema(textB));
+assert.equal(await hashToolSchema(toolsPlain), await hashToolSchema(textA));
+assert.notEqual(await hashToolSchema(toolsPlain), await hashToolSchema(toolsFormatted));
+n++;
+
+const liveObj = { name: "search", description: "Look up a paper." };
+const h1 = (await harnessFingerprint({ system_prompt: PROMPT, tool_schema: liveObj, harness_version: "2.0.0-rc1" })).tool_schema_hash;
+liveObj.description = "Look up a paper.\n";
+const h2 = (await harnessFingerprint({ system_prompt: PROMPT, tool_schema: liveObj, harness_version: "2.0.0-rc1" })).tool_schema_hash;
+const h3 = (await harnessFingerprint({
   system_prompt: PROMPT,
-  tool_schema: toolsPlain,
+  tool_schema: { description: "Look up a paper.", name: "search" },
   harness_version: "2.0.0-rc1",
-  model_id: "local-core",
-  retain: true,
-});
+})).tool_schema_hash;
+assert.notEqual(h1, h2);
+assert.equal(h1, h3);
+n++;
+
+resetHarnessInputs();
+assert.equal(setHarnessInputs({ system_prompt: "", tool_schema: [] }).armed, false);
+const bare = session();
+const unstamped = await appendReceipt(bare, "open", {}, now, { model_id: "spoof-model" });
+assert.equal(unstamped.harness_fingerprint, undefined);
+assert.equal(unstamped.harness_stored, undefined);
+assert.equal(JSON.stringify(unstamped).includes("spoof-model") ? unstamped.harness_fingerprint : undefined, undefined);
+resetLedger();
+await appendLedger({ asked: true, refused: false, code: "FG-OK", name: "Memory", op: "observe", model_id: "spoof-model" });
+assert.equal(currentLedger().entries[0].harness_fingerprint, undefined);
+const uninit = await checkHarnessFingerprints(bare.receipts);
+assert.equal(uninit.status, "not_checked");
+assert.equal(uninit.recomputed, 0);
+assert.notEqual(uninit.status, "verified");
+n++;
+
+arm();
 const s1 = session();
-const left = await appendReceipt(s1, "open", { note: "left" }, now);
+const left = await appendReceipt(s1, "open", { note: "left" }, now, { model_id: "spoof-model" });
+assert.match(left.harness_fingerprint.system_prompt_hash, HEX);
+assert.match(left.harness_fingerprint.tool_schema_hash, HEX);
+assert.equal(left.harness_fingerprint.model_id, "local-core");
+assert.notEqual(left.harness_fingerprint.model_id, "spoof-model");
+assert.equal(left.model_id, undefined);
+assert.equal(left.harness_label.system_prompt_hash_of, "mcp-initialize-instructions");
+assert.equal(left.harness_label.model_id, "self-reported");
+assert.equal(left.harness_label.live, false);
+assert.equal(JSON.stringify(left.harness_fingerprint).includes(PROMPT), false);
+assert.equal(left.harness_stored.system_prompt, PROMPT);
+n++;
+
 setHarnessInputs({
   system_prompt: PROMPT,
   tool_schema: toolsFormatted,
@@ -96,41 +150,12 @@ setHarnessInputs({
   retain: true,
 });
 const right = await appendReceipt(s1, "policy", { note: "right" }, now);
-
-assert.match(left.harness_fingerprint.system_prompt_hash, HEX);
-assert.match(left.harness_fingerprint.tool_schema_hash, HEX);
-assert.equal(left.harness_fingerprint.harness_version, "2.0.0-rc1");
-assert.equal(left.harness_fingerprint.model_id, "local-core");
-assert.equal(JSON.stringify(left.harness_fingerprint).includes(PROMPT), false);
-assert.equal(JSON.stringify(left.harness_fingerprint).includes("Look up a paper"), false);
-assert.equal(left.harness_stored.system_prompt, PROMPT);
-assert.notEqual(left.harness_fingerprint.tool_schema_hash, right.harness_fingerprint.tool_schema_hash);
-assert.equal(left.harness_fingerprint.system_prompt_hash, right.harness_fingerprint.system_prompt_hash);
-n++;
-
 const diff = diffHarnessFingerprints(left, right);
 assert.equal(diff.ok, true);
-assert.equal(diff.live, false);
-assert.equal(diff.hash_linked, true);
-assert.equal(diff.sealed, true);
-assert.equal(diff.tamper_evident, true);
 assert.deepEqual(diff.changed, ["tool_schema_hash"]);
-assert.equal(diff.fields.tool_schema_hash.changed, true);
 assert.equal(diff.fields.system_prompt_hash.changed, false);
-assert.equal(diff.fields.harness_version.changed, false);
-assert.equal(diff.fields.model_id.changed, false);
+noFlags(diff, "diff");
 assert.equal(JSON.stringify(diff).includes(PROMPT), false);
-assert.equal(JSON.stringify(diff).includes("signed"), false);
-n++;
-
-const mutantDiff = {
-  ...diff,
-  changed: diff.changed.filter((key) => key !== "tool_schema_hash"),
-  fields: { ...diff.fields, tool_schema_hash: { ...diff.fields.tool_schema_hash, changed: false } },
-};
-assert.equal(mutantDiff.changed.includes("tool_schema_hash"), false);
-assert.equal(diff.changed.includes("tool_schema_hash"), true);
-mutants.push({ id: "diff-drops-tool-schema", killed: mutantDiff.changed.includes("tool_schema_hash") === false && diff.changed.includes("tool_schema_hash") });
 n++;
 
 setHarnessInputs({
@@ -141,146 +166,167 @@ setHarnessInputs({
   retain: true,
 });
 const reordered = await appendReceipt(s1, "close", { note: "reorder" }, now);
-const orderDiff = diffHarnessFingerprints(left, reordered);
-assert.equal(orderDiff.fields.tool_schema_hash.changed, false);
-assert.deepEqual(orderDiff.changed, []);
-n++;
-
+assert.deepEqual(diffHarnessFingerprints(left, reordered).changed, []);
 const honest = await verifyChainStrict(s1.receipts);
 assert.equal(honest.ok, true, JSON.stringify(honest.errors));
 assert.equal(honest.harness_fingerprint.status, "verified");
-assert.ok(honest.harness_fingerprint.recomputed >= 3);
+assert.equal(honest.harness_fingerprint.recomputed, honest.harness_fingerprint.checked);
+noFlags(honest.harness_fingerprint, "verify");
+n++;
+
+for (const bad of ["sk-live-secret", "a".repeat(32), "key_abc", "bearer-token", "  local-core", new String("local-core"), 42]) {
+  const fp = await harnessFingerprint({
+    system_prompt: PROMPT,
+    tool_schema: toolsPlain,
+    harness_version: "2.0.0-rc1",
+    model_id: bad,
+  });
+  assert.equal(fp.model_id, null, String(bad));
+}
+n++;
+
+setHarnessInputs({
+  system_prompt: PROMPT,
+  tool_schema: toolsPlain,
+  harness_version: "2.0.0-rc1",
+  model_id: "local-core",
+  retain: false,
+});
+const sRetain = session();
+const noStore = await appendReceipt(sRetain, "open", {}, now);
+assert.equal(noStore.harness_stored, undefined);
+const shapeOnly = await checkHarnessFingerprints(sRetain.receipts);
+assert.equal(shapeOnly.status, "not_recomputed");
+assert.equal(shapeOnly.recomputed, 0);
+assert.equal(shapeOnly.ok, null);
+assert.notEqual(shapeOnly.status, "verified");
+assert.match(shapeOnly.note, /shape-only|Shape-only/);
+assert.match(shapeOnly.note, /not_recomputed/);
+n++;
+
+const big = "M".repeat(16000);
+assert.ok(big.length > STORED_MAX);
+setHarnessInputs({
+  system_prompt: big,
+  tool_schema: toolsPlain,
+  harness_version: "2.0.0-rc1",
+  model_id: "local-core",
+  retain: true,
+});
+const sBig = session();
+const bigRow = await appendReceipt(sBig, "open", {}, now);
+assert.equal(bigRow.harness_stored, undefined);
+assert.equal(JSON.stringify(bigRow).includes(big), false);
+const bigReport = await checkHarnessFingerprints([bigRow]);
+assert.equal(bigReport.status, "not_recomputed");
+assert.equal(bigReport.recomputed, 0);
+assert.notEqual(bigReport.status, "verified");
+n++;
+
+const forged = {
+  seq: 1,
+  harness_fingerprint: { ...noStore.harness_fingerprint, tool_schema_hash: "ab".repeat(32) },
+};
+const forgedReport = await checkHarnessFingerprints([forged]);
+assert.equal(forgedReport.status, "not_recomputed");
+assert.equal(forgedReport.recomputed, 0);
+assert.notEqual(forgedReport.status, "verified");
+n++;
+
+for (const stored of [{}, [], "schema", { system_prompt: PROMPT }, { tool_schema: toolsPlain }, null]) {
+  if (stored == null) continue;
+  const report = await checkHarnessFingerprints([{
+    seq: 1,
+    harness_fingerprint: left.harness_fingerprint,
+    harness_stored: stored,
+  }]);
+  assert.equal(report.errors.some((e) => e.error === "HARNESS-FINGERPRINT-STORED-BAD"), true, JSON.stringify(stored));
+  assert.notEqual(report.status, "verified");
+  assert.equal(report.recomputed, 0);
+}
 n++;
 
 const tampered = structuredClone(right);
-tampered.harness_fingerprint = {
-  ...tampered.harness_fingerprint,
-  tool_schema_hash: "ab".repeat(32),
-};
+tampered.harness_fingerprint = { ...tampered.harness_fingerprint, tool_schema_hash: "ab".repeat(32) };
 const { hash: _drop, signature: _sig, ...unsigned } = tampered;
 tampered.hash = await sha256Hex(canonicalize(unsigned));
 const broken = await verifyChainStrict([left, tampered]);
-assert.equal(broken.ok, false);
-assert.equal(broken.harness_fingerprint.ok, false);
+assert.equal(broken.harness_fingerprint.status, "mismatch");
 assert.equal(broken.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH"), true);
+assert.notEqual(broken.harness_fingerprint.status, "verified");
 n++;
 
-async function mutantSkipMismatch(receipts) {
-  const report = await checkHarnessFingerprints(receipts);
-  const errors = report.errors.filter((e) => e.error !== "HARNESS-FINGERPRINT-MISMATCH");
-  return { ...report, errors, ok: errors.length ? false : report.checked ? true : null };
-}
-const skipped = await mutantSkipMismatch([left, tampered]);
-assert.equal(skipped.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH"), false);
-assert.equal(broken.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH"), true);
-mutants.push({
-  id: "skip-recompute",
-  killed: skipped.ok === true && broken.harness_fingerprint.ok === false,
-});
+const stripped = structuredClone(right);
+delete stripped.harness_fingerprint;
+const { hash: _h2, signature: _s2, ...unsigned2 } = stripped;
+stripped.hash = await sha256Hex(canonicalize(unsigned2));
+const gap = await verifyChainStrict([left, stripped]);
+assert.equal(gap.ok, false);
+assert.equal(gap.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISSING"), true);
+assert.equal(gap.harness_fingerprint.status, "mismatch");
 n++;
 
 const reshuffled = structuredClone(right);
-reshuffled.harness_stored = {
-  ...reshuffled.harness_stored,
-  tool_schema: swapKeyOrder(reshuffled.harness_stored.tool_schema),
-};
-const { hash: _h2, signature: _s2, ...unsigned2 } = reshuffled;
-reshuffled.hash = await sha256Hex(canonicalize(unsigned2));
-const still = await verifyChainStrict([left, reshuffled]);
-assert.equal(still.harness_fingerprint.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH"), false);
-assert.equal(still.ok, true, JSON.stringify(still.errors));
-n++;
-
-const leaked = structuredClone(left);
-leaked.harness_fingerprint = { ...leaked.harness_fingerprint, system_prompt: PROMPT };
-const { hash: _h3, signature: _s3, ...unsigned3 } = leaked;
-leaked.hash = await sha256Hex(canonicalize(unsigned3));
-const leak = await checkHarnessFingerprints([leaked]);
-assert.equal(leak.ok, false);
-assert.equal(leak.errors.some((e) => e.error === "HARNESS-FINGERPRINT-PROMPT-TEXT"), true);
+reshuffled.harness_stored = { ...reshuffled.harness_stored, tool_schema: swapKeyOrder(reshuffled.harness_stored.tool_schema) };
+const { hash: _h3, signature: _s3, ...unsigned3 } = reshuffled;
+reshuffled.hash = await sha256Hex(canonicalize(unsigned3));
+const still = await checkHarnessFingerprints([left, reshuffled]);
+assert.equal(still.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH"), false);
 n++;
 
 resetHarnessInputs();
-const bare = session();
-const quiet = await appendReceipt(bare, "open", {}, now, {
+const quiet = await appendReceipt(session(), "open", {}, now, {
   harness_fingerprint: {
     system_prompt_hash: "f".repeat(64),
     tool_schema_hash: "e".repeat(64),
     harness_version: "spoof",
     model_id: "spoof",
   },
-  harness_stored: { system_prompt: "SECRET PROMPT TEXT", tool_schema: { tools: [] } },
+  harness_stored: { system_prompt: "SECRET PROMPT TEXT", tool_schema: toolsPlain },
 });
-assert.notEqual(quiet.harness_fingerprint.harness_version, "spoof");
+assert.equal(quiet.harness_fingerprint, undefined);
 assert.equal(JSON.stringify(quiet).includes("SECRET PROMPT TEXT"), false);
-assert.equal(quiet.harness_stored, undefined);
-const quietCheck = await verifyChainStrict(bare.receipts);
-assert.equal(quietCheck.ok, true, JSON.stringify(quietCheck.errors));
-assert.equal(quietCheck.harness_fingerprint.recomputed, 0);
 n++;
 
 const fixture = JSON.parse(readFileSync(new URL("../fixtures/session-receipt-chain.json", import.meta.url), "utf8"));
 const old = await verifyChainStrict(fixture.receipts);
 assert.equal(old.ok, true, JSON.stringify(old.errors));
 assert.equal(old.harness_fingerprint.status, "not_checked");
-assert.equal(old.harness_fingerprint.checked, 0);
+n++;
+
+const badHash = ["ab".repeat(32)];
+const padded = " 2.0.0-rc1 ";
+const badDiff = harnessDiffFromBody({
+  left: { harness_fingerprint: { ...left.harness_fingerprint, system_prompt_hash: badHash, harness_version: padded } },
+  right: left,
+});
+assert.equal(badDiff.status, 400);
+assert.equal(badDiff.body.code, "HARNESS-DIFF-INPUT");
+noFlags(badDiff.body, "400");
+assert.equal(JSON.stringify(badDiff.body).includes(padded), false);
+assert.equal(JSON.stringify(badDiff.body).includes(badHash[0]), false);
+const keyDiff = diffHarnessFingerprints(
+  { harness_fingerprint: { ...left.harness_fingerprint, model_id: "sk-live-secret" } },
+  left,
+);
+assert.equal(keyDiff.ok, false);
+assert.equal(JSON.stringify(keyDiff).includes("sk-live-secret"), false);
 n++;
 
 resetLedger();
-setHarnessInputs({
-  system_prompt: PROMPT,
-  tool_schema: toolsPlain,
-  harness_version: "2.0.0-rc1",
-  model_id: "local-core",
-  retain: true,
-});
-await appendLedger({ asked: true, refused: false, code: "FG-OK", name: "Search", op: "run" });
-setHarnessInputs({
-  system_prompt: PROMPT,
-  tool_schema: toolsFormatted,
-  harness_version: "2.0.0-rc1",
-  model_id: "local-core",
-  retain: true,
-});
+arm({ retain: true });
+await appendLedger({ asked: true, refused: false, code: "FG-OK", name: "Search", op: "run", model_id: "spoof-model" });
 await appendLedger({ asked: true, refused: false, code: "FG-OK", name: "Search", op: "run" });
 const rows = currentLedger().entries;
-assert.equal(rows.length, 2);
-assert.equal(JSON.stringify(rows[0].harness_fingerprint).includes(PROMPT), false);
-const ledgerDiff = diffHarnessFingerprints(rows[0], rows[1]);
-assert.deepEqual(ledgerDiff.changed, ["tool_schema_hash"]);
+assert.equal(rows[0].harness_fingerprint.model_id, "local-core");
+assert.notEqual(rows[0].harness_fingerprint.model_id, "spoof-model");
 const ledgerOk = await verifyLedger();
 assert.equal(ledgerOk.ok, true, JSON.stringify(ledgerOk.harness_fingerprint));
-const forged = structuredClone(rows[1]);
-forged.harness_fingerprint = { ...forged.harness_fingerprint, tool_schema_hash: "cd".repeat(32) };
-const { hash: _lh, idemp: _id, ...ledgerBody } = forged;
-forged.hash = await sha256Hex(canonicalize(ledgerBody));
-const ledgerBad = await verifyLedger({ ...currentLedger(), entries: [rows[0], forged] });
-assert.equal(ledgerBad.ok, false);
-assert.equal(ledgerBad.harness_fingerprint.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH"), true);
-n++;
-
-resetHarnessInputs();
-const fp = await harnessFingerprint({
-  system_prompt: PROMPT,
-  tool_schema: toolsPlain,
-  harness_version: "2.0.0-rc1",
-  model_id: null,
-});
-assert.equal(fp.model_id, null);
-assert.equal(Object.keys(fp).sort().join(","), "harness_version,model_id,system_prompt_hash,tool_schema_hash");
-n++;
-
-const missing = harnessDiffFromBody(null);
-assert.equal(missing.status, 400);
-assert.equal(missing.body.code, "HARNESS-DIFF-INPUT");
-const http = harnessDiffFromBody({ left, right });
-assert.equal(http.status, 200);
-assert.deepEqual(http.body.changed, ["tool_schema_hash"]);
-assert.equal(JSON.stringify(http.body).includes(PROMPT), false);
+assert.equal(ledgerOk.harness_fingerprint.status, "verified");
 n++;
 
 const { default: worker } = await import("../src/index.js");
-const res = await worker.fetch(
+const http = await worker.fetch(
   new Request("https://rt.example/v1/harness/diff", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -288,47 +334,169 @@ const res = await worker.fetch(
   }),
   {},
 );
-assert.equal(res.status, 200);
-const body = await res.json();
-assert.deepEqual(body.changed, ["tool_schema_hash"]);
-assert.equal(body.live, false);
-assert.equal(JSON.stringify(body).includes(PROMPT), false);
-const bad = await worker.fetch(
-  new Request("https://rt.example/v1/harness/diff", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  }),
-  {},
-);
-assert.equal(bad.status, 400);
+assert.equal(http.status, 200);
+const httpBody = await http.json();
+assert.deepEqual(httpBody.changed, ["tool_schema_hash"]);
+noFlags(httpBody, "http");
+assert.equal(JSON.stringify(httpBody).includes(PROMPT), false);
 const spec = await (await worker.fetch(new Request("https://rt.example/openapi.json"), {})).json();
 assert.equal(spec.paths["/v1/harness/diff"].post.operationId, "runtime_harness_diff");
 assert.match(spec.paths["/v1/harness/diff"].post.summary, /Not LIVE/);
-assert.match(JSON.stringify(spec.components.schemas.SessionReceipt.properties.harness_fingerprint), /Hashes only/);
+assert.match(JSON.stringify(spec.components.schemas.SessionReceipt.properties.harness_fingerprint), /MCP initialize instructions/);
+assert.match(JSON.stringify(spec.components.schemas.SessionReceipt.properties.harness_fingerprint), /self-reported/);
+assert.match(JSON.stringify(spec.components.schemas.SessionReceipt.properties.harness_fingerprint), /do not carry harness_stored/);
 n++;
 
-const core = readFileSync(new URL("../src/session-core.js", import.meta.url), "utf8");
-const ledgerSrc = readFileSync(new URL("../src/fraggate/ledger.js", import.meta.url), "utf8");
-const indexSrc = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+resetHarnessInputs();
+resetLedger();
+const observed = await worker.fetch(
+  new Request("https://rt.example/v1/memory/observe", {
+    method: "POST",
+    headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
+    body: JSON.stringify({ subject: "fresh-isolate", fact: "no harness stamp", confirm: true }),
+  }),
+  {},
+);
+assert.equal(observed.status < 500, true, "observe status " + observed.status);
+const observedRows = currentLedger().entries;
+assert.ok(observedRows.length >= 1, "fresh observe wrote a ledger row");
+for (const row of observedRows) {
+  assert.equal(row.harness_fingerprint, undefined);
+  assert.equal(row.harness_stored, undefined);
+}
+n++;
+
+const SOURCE = new URL("../src/harness-fingerprint.js", import.meta.url);
+const SESSION = fileURLToPath(new URL("../src/session-core.js", import.meta.url));
+
+async function loadMutant(id, mutate) {
+  let text = readFileSync(SOURCE, "utf8");
+  text = text.replace(
+    'import { canonicalize, sha256Hex } from "./session-core.js";',
+    `import { canonicalize, sha256Hex } from ${JSON.stringify(SESSION)};`,
+  );
+  const next = mutate(text);
+  assert.notEqual(next, text, id + " did not edit the source");
+  const dir = mkdtempSync(join(tmpdir(), "hf-mut-"));
+  const file = join(dir, id + ".js");
+  writeFileSync(file, next);
+  const mod = await import(pathToFileURL(file).href + "?id=" + id);
+  return { mod, dir };
+}
+
+async function kill(id, mutate, probe) {
+  assert.equal(await probe(realMod), true, id + " real");
+  const loaded = await loadMutant(id, mutate);
+  let killed = false;
+  try {
+    killed = (await probe(loaded.mod)) !== true;
+  } catch {
+    killed = true;
+  }
+  rmSync(loaded.dir, { recursive: true, force: true });
+  return killed;
+}
+
+const mutants = [];
+mutants.push({
+  id: "m1",
+  killed: await kill(
+    "m1",
+    (text) => text.replace(
+      'if (again.system_prompt_hash !== fp.system_prompt_hash) changed.push("system_prompt_hash");',
+      "if (false && again.system_prompt_hash !== fp.system_prompt_hash) changed.push(\"system_prompt_hash\");",
+    ),
+    async (mod) => {
+      const fp = await mod.harnessFingerprint({
+        system_prompt: "one",
+        tool_schema: [{ name: "search" }],
+        harness_version: "2.0.0-rc1",
+        model_id: null,
+      });
+      const report = await mod.checkHarnessFingerprints([{
+        seq: 1,
+        harness_fingerprint: fp,
+        harness_stored: { system_prompt: "two", tool_schema: [{ name: "search" }] },
+      }]);
+      return report.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH" && (e.changed || []).includes("system_prompt_hash"));
+    },
+  ),
+});
+mutants.push({
+  id: "m4",
+  killed: await kill(
+    "m4",
+    (text) => text.replace(
+      "function shapeOk(fp) {\n  return fingerprintShape(fp);\n}",
+      "function shapeOk(fp) {\n  return true;\n}",
+    ),
+    async (mod) => {
+      const report = await mod.checkHarnessFingerprints([{
+        seq: 1,
+        harness_fingerprint: {
+          system_prompt_hash: "nope",
+          tool_schema_hash: "ab".repeat(32),
+          harness_version: "2.0.0-rc1",
+          model_id: null,
+        },
+      }]);
+      return report.errors.some((e) => e.error === "HARNESS-FINGERPRINT-MALFORMED");
+    },
+  ),
+});
+mutants.push({
+  id: "m16",
+  killed: await kill(
+    "m16",
+    (text) => text.replace("if (!text || text.length > STORED_MAX) return null;", "if (!text) return null;"),
+    async (mod) => {
+      mod.resetHarnessInputs();
+      mod.setHarnessInputs({
+        system_prompt: "m".repeat(3000),
+        tool_schema: [{ name: "search" }],
+        harness_version: "2.0.0-rc1",
+        model_id: "local-core",
+        retain: true,
+      });
+      const partial = {};
+      await mod.attachHarnessFingerprint(partial, { harness_version: "2.0.0-rc1" });
+      return partial.harness_stored == null;
+    },
+  ),
+});
+mutants.push({
+  id: "m17",
+  killed: await kill(
+    "m17",
+    (text) => text.replace(
+      "if (typeof value !== \"string\") return null;\n  if (value !== value.trim()) return null;",
+      "if (value == null || value === \"\") return null;\n  value = String(value);\n  if (value !== value.trim()) return null;",
+    ),
+    async (mod) => {
+      const fp = await mod.harnessFingerprint({
+        system_prompt: "mcp",
+        tool_schema: [{ name: "search" }],
+        harness_version: "2.0.0-rc1",
+        model_id: new String("local-core"),
+      });
+      return fp.model_id === null;
+    },
+  ),
+});
+for (const row of mutants) assert.equal(row.killed, true, row.id + " survived");
+n++;
+
 const gate = readFileSync(new URL("../scripts/verify-audit-gate.mjs", import.meta.url), "utf8");
-assert.match(core, /checkHarnessFingerprints/);
-assert.match(ledgerSrc, /checkHarnessFingerprints/);
-assert.match(indexSrc, /\/v1\/harness\/diff/);
-assert.match(gate, /assertDropFails/);
+assert.match(gate, /function assertDropFails/);
 assert.match(gate, /ANCHOR-AUDIT-FAIL/);
-assert.match(gate, /auditGate/);
-n++;
-
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const scripts = pkg.scripts["test:suite"].split(" && ").map((part) => part.trim()).filter(Boolean);
 assert.ok(scripts.some((part) => part.includes("verify-harness-fingerprint.mjs")));
 assert.ok(scripts.at(-1).includes("verify-audit-gate.mjs"));
 const suiteDigest = await sha256Hex(canonicalize(scripts));
-const killed = mutants.filter((row) => row.killed).length;
-assert.equal(killed, mutants.length);
 n++;
 
+const table = mutants.map((row) => row.id + ":" + (row.killed ? "killed" : "alive")).join(",");
 console.log(
-  `verify-harness-fingerprint: ${n} checks ok (RIB-071 / AZRT-HARNESS-FINGERPRINT-1.0; hash-linked, sealed, tamper-evident; not LIVE); mutants=${killed}/${mutants.length} ${mutants.map((row) => row.id + ":" + (row.killed ? "killed" : "alive")).join(",")}; test:suite scripts=${scripts.length} digest=${suiteDigest}`,
+  `verify-harness-fingerprint: ${n} checks ok (RIB-071 / AZRT-HARNESS-FINGERPRINT-1.0; not LIVE); mutants=${mutants.filter((row) => row.killed).length}/${mutants.length} ${table}; test:suite scripts=${scripts.length} digest=${suiteDigest}; bundle digest=${BUILD_BUNDLE_DIGEST}`,
 );

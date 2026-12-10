@@ -192,10 +192,16 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "harness_material",
     "harness_fingerprint",
     "harness_stored",
+    "harness_label",
   ]) {
     delete rest[key];
   }
   for (const key of Object.keys(rest)) rest[key] = redactValue(rest[key]);
+  // A session extra may not plant a lone model_id. The provider triple arrives together.
+  const modelCore = ["requested_alias", "model_id", "model_version"].filter((key) => rest[key] != null && rest[key] !== "");
+  if (modelCore.length > 0 && modelCore.length < 3) {
+    for (const key of ["requested_alias", "model_id", "model_version", "model_basis", "model_finding"]) delete rest[key];
+  }
   // RIB-051: the harness mints issuer_kind. A caller field cannot.
   const { harnessFieldsFor } = await import("./harness-seal.js");
   const harness = harnessFieldsFor(event);
@@ -251,10 +257,10 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     ...epochFields,
     ...(buildAttest ? { build_attest: buildAttest } : {}),
   };
-  // RIB-071: runtime stamps the harness fingerprint. A caller field cannot.
+  // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
+  // model_id on the fingerprint is the harness self-report, not this extra.
   const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
   await attachHarnessFingerprint(partial, {
-    model_id: Object.prototype.hasOwnProperty.call(partial, "model_id") ? partial.model_id : undefined,
     harness_version: session.runtime_version || null,
   });
   // Dual hash lattice: primary + secondary chain over every session receipt.

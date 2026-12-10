@@ -155,7 +155,7 @@ export async function composeLedgerEntry(record, { seq, prev, latticeTips = null
     at: (record && record.at) || new Date().toISOString(),
   };
   // Additive optional fields (2.0 additive-only): absent on old rows, so old hashes are unchanged.
-  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding", "harness_fingerprint", "harness_stored"]) {
+  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding", "harness_fingerprint", "harness_stored", "harness_label"]) {
     if (record && record[key] != null) body[key] = record[key];
   }
   if (latticeTips) {
@@ -273,16 +273,20 @@ export async function appendLedger(record, second = isolateLedger) {
     // AZRT-GOAL-LINK-1.0 / AZRT-CONTEXT-HASH-1.0 / AZRT-SCHEMA-PIN-1.0: current call's additive fields.
     const meta = callMetaLedgerFields();
     for (const [k, v] of Object.entries(meta)) if (record[k] == null) record = { ...record, [k]: v };
-    // RIB-071: new run receipts carry the harness fingerprint. A caller field is replaced.
+    const modelCore = ["requested_alias", "model_id", "model_version"].filter((key) => record[key] != null && record[key] !== "");
+    if (modelCore.length > 0 && modelCore.length < 3) {
+      record = { ...record };
+      for (const key of ["requested_alias", "model_id", "model_version", "model_basis", "model_finding"]) delete record[key];
+    }
+    // RIB-071: stamp only when this isolate has registered inputs. A caller field is dropped.
     // composeLedgerEntry stays additive: a record without the field keeps its old hash.
+    // model_id on the fingerprint is the harness self-report, not this record's model_id.
     const { attachHarnessFingerprint } = await import("../harness-fingerprint.js");
     const stamped = { ...record };
     delete stamped.harness_fingerprint;
     delete stamped.harness_stored;
-    await attachHarnessFingerprint(stamped, {
-      model_id: Object.prototype.hasOwnProperty.call(stamped, "model_id") ? stamped.model_id : undefined,
-      harness_version: null,
-    });
+    delete stamped.harness_label;
+    await attachHarnessFingerprint(stamped, { harness_version: null });
     record = stamped;
   }
   if (isLedgerSnapshot(second) && second !== isolateLedger) {

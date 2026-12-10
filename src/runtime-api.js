@@ -1028,7 +1028,7 @@ export function attemptOpenApiSchemas() {
         harness_fingerprint: {
           type: "object",
           description:
-            "RIB-071. Hashes only: system_prompt_hash, tool_schema_hash, harness_version, model_id. No prompt text. Not LIVE until AZBot CLEAR. Hash-linked and sealed.",
+            "RIB-071. Hashes only. system_prompt_hash is the MCP initialize instructions, not an LLM prompt. tool_schema_hash is the canonical tools/list. model_id is self-reported. Not LIVE. Production receipts do not carry harness_stored. Verify says not_recomputed until a stored copy is recomputed.",
           properties: {
             system_prompt_hash: { type: "string" },
             tool_schema_hash: { type: "string" },
@@ -1113,7 +1113,7 @@ export function runtimeStaticPaths() {
       post: {
         operationId: "runtime_harness_diff",
         summary:
-          "RIB-071. Compare harness_fingerprint on two run or session receipts and name which fields changed. Hashes only. Writes nothing. Not LIVE.",
+          "RIB-071. Compare harness_fingerprint on two receipts and name which validated fields changed. Hashes only. Rejects a bad shape and does not echo it. Writes nothing. Not LIVE.",
         tags: ["runtime"],
         requestBody: {
           required: true,
