@@ -297,9 +297,9 @@ async function writeReceipt(eventBody) {
   const hash = await sha256Hex(canonicalize(body));
   const receipt = { ...body, hash };
   ring.push(receipt);
-  if (ring === refusals && refusals.length > MCP_PIN_RECEIPT_CAP) {
-    const drop = refusals.length - MCP_PIN_RECEIPT_CAP;
-    refusals.splice(0, drop);
+  if (ring.length > MCP_PIN_RECEIPT_CAP) {
+    const drop = ring.length - MCP_PIN_RECEIPT_CAP;
+    ring.splice(0, drop);
     evicted += drop;
   }
   return { ...receipt };
@@ -313,9 +313,10 @@ async function sealReceipt(eventBody) {
 export async function verifyMcpPinReceipts(rows = refusals) {
   const errors = [];
   const list = Array.isArray(rows) ? rows : [];
+  const unproven = list.length === 0 && evicted > 0;
   const headCut = list.length > 0 && list[0].prev !== ZERO_HASH;
-  if (headCut) {
-    errors.push({ seq: list[0].seq, code: "MCP-PIN-TRUNCATED", evicted });
+  if (unproven || headCut) {
+    errors.push({ seq: list.length ? list[0].seq : null, code: "MCP-PIN-TRUNCATED", evicted, unproven });
   }
   let prev = list.length ? list[0].prev : ZERO_HASH;
   for (const rec of list) {
@@ -349,8 +350,9 @@ export async function verifyMcpPinReceipts(rows = refusals) {
     ok: errors.length === 0,
     live: MCP_PIN_LIVE,
     in_memory: true,
-    hash_linked: errors.every((row) => row.code === "MCP-PIN-TRUNCATED"),
-    truncated: headCut,
+    hash_linked: !unproven && errors.every((row) => row.code === "MCP-PIN-TRUNCATED"),
+    truncated: headCut || unproven,
+    unproven,
     evicted,
     durable: false,
     cap: MCP_PIN_RECEIPT_CAP,

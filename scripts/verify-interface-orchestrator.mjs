@@ -628,6 +628,7 @@ assert.doesNotMatch(veil, /data-slug="veillock"[^>]*data-kind="door"/);
 
 const openapi = await (await get("/openapi.json")).json();
 assert.equal(typeof openapi.paths["/v1/interface"].post.operationId, "string");
+assert.equal(openapi.paths["/v1/interface/orchestrate"].post.operationId, "interface_orchestrate_alias");
 assert.equal(typeof openapi.paths["/v1/interface/forensic"].get.operationId, "string");
 
 const before = await orchestrate({ call: "forensic_tip" });

@@ -4545,7 +4545,36 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/operator" || url.pathname === "/operator/") {
       let result = null;
       if (request.method === "POST") {
-        const form = await request.formData();
+        const ctype = String(request.headers.get("content-type") || "").toLowerCase();
+        if (ctype.includes("json")) {
+          return json(
+            {
+              ok: false,
+              code: "AZOS-FORM",
+              error: "POST /operator expects form fields. A JSON body was not read.",
+              executed: false,
+              written: false,
+            },
+            400,
+            extra(url.pathname),
+          );
+        }
+        let form;
+        try {
+          form = await request.formData();
+        } catch {
+          return json(
+            {
+              ok: false,
+              code: "AZOS-FORM",
+              error: "POST /operator expects form fields. The body was not read.",
+              executed: false,
+              written: false,
+            },
+            400,
+            extra(url.pathname),
+          );
+        }
         const slug = String(form.get("slug") || "").trim().toLowerCase();
         const op = String(form.get("op") || "").trim();
         const fields = {};

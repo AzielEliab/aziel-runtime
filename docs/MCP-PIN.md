@@ -12,7 +12,8 @@ server hash and flags drift when receipts are verified. RIB-073 refuses **before
 the named call runs. `runNamedDoor` is the check used by FragGate, `library_lookup`,
 `decisiongate_check`, session exec, a named `POST /operator`, and interface
 orchestration (`POST /v1/interface`, `POST /v1/interface/orchestrate`, and MCP
-`interface/orchestrate`).
+`interface/orchestrate`). `POST /v1/interface/orchestrate` is the same planner and
+the same `fraggate_call` rate bucket as `POST /v1/interface` (429 from request 241).
 
 | field | meaning |
 |---|---|
@@ -47,11 +48,12 @@ On a named call:
 
 The refusal receipt is in-memory and hash-linked. It names `expected_hash` and
 `observed_hash`. The call does not run. A matching pin returns the dispatch result
-unchanged. Refusal rows are capped (`MCP_PIN_RECEIPT_CAP`). An uncapped list of
-50,000 refusals was about 23 MB. Re-pin receipts sit in a separate ring and are
-not dropped when refusals are evicted. `verifyMcpPinReceipts` reports `evicted`
-and, when the first row's `prev` is not the zero hash, `truncated: true`
-with `ok: false` and `MCP-PIN-TRUNCATED`. That is not a plain pass.
+unchanged. Refusal rows and re-pin rows are each capped (`MCP_PIN_RECEIPT_CAP`). An uncapped
+list of 50,000 refusals was about 23 MB. Re-pin receipts sit in a separate ring,
+so a refusal does not evict a re-pin, and that ring has the same cap.
+`verifyMcpPinReceipts` reports `evicted`. A window whose first `prev` is not the
+zero hash, and an empty window after any eviction, are `truncated: true` with
+`ok: false` and `MCP-PIN-TRUNCATED`. That is not a plain pass.
 
 The registry is process-local. It is not a durable store. A new isolate starts
 empty, so a named call with no pin in this process fails closed. `POST /operator`
