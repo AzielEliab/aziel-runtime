@@ -213,7 +213,7 @@ export function searchAssociationSurfaces(origin) {
   ];
 }
 
-export function searchAssociationField(origin) {
+export function searchAssociationField(origin, env) {
   return {
     spec: SEARCH_ASSOCIATION_SPEC,
     person_id: SEARCH_PERSON_ID,
@@ -235,15 +235,15 @@ export function searchAssociationField(origin) {
     identity_jsonld: originBase(origin) ? `${originBase(origin)}/runtime/identity.jsonld` : "/runtime/identity.jsonld",
     graph_jsonld: originBase(origin) ? `${originBase(origin)}/runtime/graph.jsonld` : "/runtime/graph.jsonld",
     well_known_person: originBase(origin) ? `${originBase(origin)}/.well-known/person.jsonld` : "/.well-known/person.jsonld",
-    tip_hold: tipHold(),
+    tip_hold: tipHold(env),
     surfaces: searchAssociationSurfaces(origin),
     note:
       "Each name form is the same Person @id and the same official sites, including this Softwares Worker. Machine files only. No IndexNow ping. No DNS change. No Search Console submission. Sitemap-index membership is unchanged.",
   };
 }
 
-export function searchAssociationLlmsBlock(origin) {
-  const field = searchAssociationField(origin);
+export function searchAssociationLlmsBlock(origin, env) {
+  const field = searchAssociationField(origin, env);
   const lines = [
     "## Search association (machine)",
     "",
@@ -257,7 +257,7 @@ export function searchAssociationLlmsBlock(origin) {
     `Identity: ${originBase(origin) ? `${originBase(origin)}/runtime/identity.jsonld` : "/runtime/identity.jsonld"}`,
     `Graph: ${originBase(origin) ? `${originBase(origin)}/runtime/graph.jsonld` : "/runtime/graph.jsonld"}`,
     `Well-known person: ${originBase(origin) ? `${originBase(origin)}/.well-known/person.jsonld` : "/.well-known/person.jsonld"}`,
-    `Tip hold matches live Softwares ${LIVE_SOFTWARES_TIP_HOLD.git_sha.slice(0, 8)} / vid ${LIVE_SOFTWARES_TIP_HOLD.version_id.slice(0, 8)}. No new tip.`,
+    tipHoldLine(env),
     "",
   ];
   for (const site of field.surfaces) {
@@ -268,20 +268,20 @@ export function searchAssociationLlmsBlock(origin) {
   return lines.join("\n");
 }
 
-export function searchAssociationRobotsLines() {
+export function searchAssociationRobotsLines(env) {
   return [
     "# Search association (machine): Aziel Eliab / AzielEliab / azieleliab / Aziel Elroi Eliab / Elias Artista share Person @id https://www.azieleliab.com/#aziel.",
     "# Official sites: www.azieleliab.com, www.azielcorpuslibrary.net, godlock.uk, furnaceisntfree.com, timetounsealthebook.net, hedidntjump.com, whitestone.vibelock.workers.dev, trades-runtime.vibelock.workers.dev, miragegrid.vibelock.workers.dev (mesh-only, public_icann false), and this Softwares Worker.",
     "# No IndexNow ping. No DNS change. No Search Console submission. Sitemap-index membership is unchanged.",
     "# Machine identity: /runtime/identity.jsonld /runtime/graph.jsonld /.well-known/person.jsonld. Hub /runtime/ strips one prefix onto /identity.jsonld and /graph.jsonld.",
-    `# Tip hold matches live Softwares ${LIVE_SOFTWARES_TIP_HOLD.git_sha.slice(0, 8)} / vid ${LIVE_SOFTWARES_TIP_HOLD.version_id.slice(0, 8)}. No new tip.`,
+    `# ${tipHoldLine(env)}`,
   ];
 }
 
 /** Homepage JSON-LD node. Script only. Not visible HTML. */
-export function searchAssociationJsonLd(origin) {
+export function searchAssociationJsonLd(origin, env) {
   const base = originBase(origin);
-  const field = searchAssociationField(origin);
+  const field = searchAssociationField(origin, env);
   return {
     "@type": "WebPage",
     "@id": `${base}/#search-association`,
@@ -294,24 +294,56 @@ export function searchAssociationJsonLd(origin) {
   };
 }
 
-/**
- * Live Softwares tip, read from GET /v1/software on the deployed Worker.
- * git_sha source deploy_var. version_id source cf_version_metadata.
- * This hold matches that tip. It does not mint a new one.
- */
-export const LIVE_SOFTWARES_TIP_HOLD = Object.freeze({
-  match: "live Softwares",
-  git_sha: "16b543b5961f03813076e38ff19d883d46845c48",
-  version_id: "21b64dc5-6f0f-4f60-9009-5d4da59a1683",
-  git_sha_source: "deploy_var",
-  version_id_source: "cf_version_metadata",
-  source: "https://aziel-runtime.vibelock.workers.dev/v1/software",
-  invented: false,
-  note: "Tip hold matches live Softwares. This document does not mint a tip.",
-});
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const VERSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function tipHold() {
-  return { ...LIVE_SOFTWARES_TIP_HOLD };
+/**
+ * Tip hold for cite.json search_association. A live claim needs this isolate's GIT_SHA
+ * deploy var and CF_VERSION_METADATA.id together. Anything else is absent: no baked
+ * commit, no invented version, and match is not "live Softwares".
+ */
+export function searchAssociationTipHold(env) {
+  const gitRaw = env && typeof env.GIT_SHA === "string" ? env.GIT_SHA.trim() : "";
+  const git_sha = GIT_SHA_RE.test(gitRaw) ? gitRaw.toLowerCase() : null;
+  const meta = env && env.CF_VERSION_METADATA && typeof env.CF_VERSION_METADATA === "object" ? env.CF_VERSION_METADATA : null;
+  const vidRaw = meta && typeof meta.id === "string" ? meta.id.trim() : "";
+  const version_id = VERSION_ID_RE.test(vidRaw) ? vidRaw.toLowerCase() : null;
+  if (git_sha && version_id) {
+    return {
+      match: "live Softwares",
+      git_sha,
+      version_id,
+      git_sha_source: "deploy_var",
+      version_id_source: "cf_version_metadata",
+      source: "env.GIT_SHA + env.CF_VERSION_METADATA.id",
+      invented: false,
+      live: true,
+      note: "Tip hold is this isolate's deploy stamp. It does not mint a tip.",
+    };
+  }
+  return {
+    match: "absent",
+    git_sha: null,
+    version_id: null,
+    git_sha_source: git_sha ? "deploy_var" : null,
+    version_id_source: version_id ? "cf_version_metadata" : null,
+    source: "https://aziel-runtime.vibelock.workers.dev/v1/software",
+    invented: false,
+    live: false,
+    note: "No deploy stamp was observed in this isolate. GIT_SHA and CF_VERSION_METADATA.id were not both present. Nothing was invented.",
+  };
+}
+
+function tipHold(env) {
+  return searchAssociationTipHold(env);
+}
+
+function tipHoldLine(env) {
+  const hold = tipHold(env);
+  if (hold.live && hold.git_sha && hold.version_id) {
+    return `Tip hold matches this deploy stamp ${hold.git_sha.slice(0, 8)} / vid ${hold.version_id.slice(0, 8)}. No new tip.`;
+  }
+  return "Tip hold: no deploy stamp in this isolate. Nothing was invented.";
 }
 
 function pushUnique(out, seen, url) {
@@ -348,7 +380,7 @@ export function runtimeLatticeSameAs(origin) {
   return out;
 }
 
-function identityFlags() {
+function identityFlags(env) {
   return {
     machine_only: true,
     visible_html_chrome: false,
@@ -360,12 +392,12 @@ function identityFlags() {
     decryption_complete: false,
     pattern_live: false,
     remain_off: "untouched",
-    tip_hold: tipHold(),
+    tip_hold: tipHold(env),
   };
 }
 
 /** Person document for /runtime/identity.jsonld and /.well-known/person.jsonld. */
-export function runtimeIdentityJsonLd(origin) {
+export function runtimeIdentityJsonLd(origin, env) {
   const base = originBase(origin);
   return {
     "@context": "https://schema.org",
@@ -376,14 +408,14 @@ export function runtimeIdentityJsonLd(origin) {
     url: "https://www.azieleliab.com/",
     sameAs: runtimeLatticeSameAs(origin),
     mainEntityOfPage: base ? `${base}/runtime/identity.jsonld` : "/runtime/identity.jsonld",
-    ...identityFlags(),
+    ...identityFlags(env),
   };
 }
 
 /** @graph for /runtime/graph.jsonld. One Person, then one page per sameAs URL. */
-export function runtimeGraphJsonLd(origin) {
+export function runtimeGraphJsonLd(origin, env) {
   const base = originBase(origin);
-  const person = runtimeIdentityJsonLd(origin);
+  const person = runtimeIdentityJsonLd(origin, env);
   const pages = person.sameAs.map((url) => ({
     "@type": "WebPage",
     "@id": `${url}#page`,
@@ -410,7 +442,7 @@ export function runtimeGraphJsonLd(origin) {
       },
       ...pages,
     ],
-    tip_hold: tipHold(),
+    tip_hold: tipHold(env),
     identity: base ? `${base}/runtime/identity.jsonld` : "/runtime/identity.jsonld",
     graph: base ? `${base}/runtime/graph.jsonld` : "/runtime/graph.jsonld",
     ...{
@@ -429,7 +461,7 @@ export function runtimeGraphJsonLd(origin) {
 }
 
 /** Machine index at /runtime/ on this Worker. Not an HTML page. */
-export function runtimeSelfJsonLd(origin) {
+export function runtimeSelfJsonLd(origin, env) {
   const base = originBase(origin);
   const self = base ? `${base}/runtime/` : "/runtime/";
   return {
@@ -446,6 +478,6 @@ export function runtimeSelfJsonLd(origin) {
       base ? `${base}/.well-known/person.jsonld` : "/.well-known/person.jsonld",
     ],
     sameAs: runtimeLatticeSameAs(origin),
-    ...identityFlags(),
+    ...identityFlags(env),
   };
 }

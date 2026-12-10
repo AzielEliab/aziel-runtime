@@ -17,7 +17,7 @@ statement is compared; an older statement never stands in for it.
 | `verified` | true | 200 if the rest passes | both fields witnessed and equal to live |
 | `partial` | true | 200 if the rest passes | the witness statement predates a field (legacy rows: git_sha only); the rest matched |
 | `failed` | false | 409 | `BUILD-WITNESS-MISMATCH`: a witnessed field differs from live, a witnessed field is unknown live, or the newest statement has no build though earlier ones did |
-| `pending` | null | 503 + Retry-After | `BUILD-WITNESS-PENDING`: strict window below. Never 200 / ANCHOR-OK |
+| `pending` | null | 503 + Retry-After | `BUILD-WITNESS-PENDING`: strict window below. Never 200 / ANCHOR-OK. `code` stays `BUILD-WITNESS-PENDING`. It does not stay 409 `ANCHOR-AUDIT-FAIL` during this window. `blocking` still lists later failing gates, including `ANCHOR-AUDIT-FAIL` |
 | `not_checked` | null | (log state) | no verified witness log, or no statement has ever carried a build. Never a pass |
 
 `partial` is only for a field the WITNESS lacks. If the witness has a field and the live build does
@@ -31,6 +31,13 @@ rollbacks and old uploads:
 
 Pending reports `pending_since`, `pending_until`, `pending_max_minutes`, `pending_max_source` and `last_witnessed`.
 Pending is `ok:null`, HTTP 503 with `Retry-After` (30–600 s), never 200 or `ANCHOR-OK`.
+Gate order on `GET /v1/anchor` is slot-1, then this build witness, then witness quorum, then the auditor.
+`code` is only the first failing gate. `blocking` lists every failing gate in that order, or `[]` when every gate passes.
+`ok` is true only then, and only then is `code` `ANCHOR-OK`.
+A pending build together with `AUDIT-FAIL` is still 503. `code` is `BUILD-WITNESS-PENDING`. `blocking` is `["BUILD-WITNESS-PENDING","ANCHOR-AUDIT-FAIL"]`.
+That response does not stay 409 `ANCHOR-AUDIT-FAIL` during the window.
+After the window, a build mismatch is 409. An audit fail with the other gates passing is 409 `ANCHOR-AUDIT-FAIL`.
+Nested per-head checks use `HEAD-MATCH`. They are not the verdict.
 
 **Why 4 h, not 22 min.** The witness cron says `*/15`, but GitHub runs scheduled workflows best-effort.
 The real log (statements 1–34) shows gaps of about 2–7 hours (19:00, 22:03, 00:25 UTC on 2026-10-16).

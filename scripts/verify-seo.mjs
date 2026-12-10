@@ -48,6 +48,7 @@ import {
   prefersHtml,
 } from "../src/seo-html.js";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
+import { searchAssociationTipHold } from "../src/search-association.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
@@ -391,11 +392,13 @@ assert.equal(identity["@type"], "Person");
 assert.equal(identity["@id"], "https://www.azieleliab.com/#aziel");
 assert.equal(identity.name, "Aziel Eliab");
 assert.equal(identity.url, "https://www.azieleliab.com/");
-assert.equal(identity.tip_hold.git_sha, "16b543b5961f03813076e38ff19d883d46845c48");
-assert.equal(identity.tip_hold.version_id, "21b64dc5-6f0f-4f60-9009-5d4da59a1683");
+assert.equal(identity.tip_hold.live, false);
+assert.equal(identity.tip_hold.match, "absent");
+assert.equal(identity.tip_hold.git_sha, null);
+assert.equal(identity.tip_hold.version_id, null);
 assert.equal(identity.tip_hold.invented, false);
-assert.equal(identity.tip_hold.git_sha.startsWith("16b543b5"), true);
-assert.equal(identity.tip_hold.version_id.startsWith("21b64dc5"), true);
+assert.doesNotMatch(JSON.stringify(identity.tip_hold), /16b543b5|21b64dc5/);
+assert.notEqual(identity.tip_hold.match, "live Softwares");
 assert.equal(identity.indexnow, false);
 assert.equal(identity.dns, false);
 assert.equal(identity.search_console, false);
@@ -678,6 +681,37 @@ assert.equal(cite.author_id, AUTHOR_ID);
 assert.equal(cite.aka, AUTHOR_ALTERNATE_NAME);
 assert.equal(cite.alternateName, AUTHOR_ALTERNATE_NAME);
 assert.equal(cite.search_association.person_id, AUTHOR_ID);
+assert.equal(cite.search_association.tip_hold.live, false);
+assert.equal(cite.search_association.tip_hold.match, "absent");
+assert.equal(cite.search_association.tip_hold.git_sha, null);
+assert.equal(cite.search_association.tip_hold.invented, false);
+assert.doesNotMatch(JSON.stringify(cite), /canonical hubs are immutable while up|on the dual lattice|16b543b5961f03813076e38ff19d883d46845c48|21b64dc5-6f0f-4f60-9009-5d4da59a1683/);
+assert.doesNotMatch(llms, /canonical hubs are immutable while up|on the dual lattice/);
+assert.match(llms, /tamper-evident \(hash-linked\) while up/);
+{
+  const absent = searchAssociationTipHold({});
+  assert.equal(absent.live, false);
+  assert.notEqual(absent.match, "live Softwares");
+  const partial = searchAssociationTipHold({ GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed" });
+  assert.equal(partial.live, false);
+  assert.equal(partial.git_sha, null);
+  const stamped = searchAssociationTipHold({
+    GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(stamped.live, true);
+  assert.equal(stamped.match, "live Softwares");
+  assert.equal(stamped.git_sha, "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed");
+  assert.equal(stamped.version_id, "11111111-2222-4333-8444-555555555555");
+  assert.equal(stamped.invented, false);
+  const served = await (await handler(new Request(origin + "/cite.json"), {
+    GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  })).json();
+  assert.equal(served.search_association.tip_hold.git_sha, stamped.git_sha);
+  assert.equal(served.search_association.tip_hold.version_id, stamped.version_id);
+  assert.equal(served.search_association.tip_hold.live, true);
+}
 assert.equal(cite.search_association.spec, "AZINDEX-SEARCH-ASSOCIATION-1.0");
 assert.deepEqual(cite.search_association.name_forms, [
   "Aziel Eliab",
