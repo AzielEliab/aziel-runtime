@@ -15,8 +15,9 @@
  * Local stdio (--local): the CLI registers the resolved module file and its sha256.
  * Proxy fallback: server_path is the upstream URL; its code cannot be hashed from here (null).
  *
- * RIB-073 (src/mcp-pin.js) reuses this observation and refuses before dispatch when a
- * named MCP server's hash or version does not match its pin. Verify-time drift stays here.
+ * RIB-073 (src/mcp-pin.js) reuses this observation for a named call. The pin hash is the
+ * stdio startup entry file, or the Worker deploy identity, not the bundle bytes.
+ * Verify-time drift stays here.
  * Verify (checkServerDrift) walks receipts in order and reports SERVER-DRIFT per tool name when
  * server_path or server_hash differs from the previous receipt for that tool, and fails closed
  * (SERVER-PROVENANCE-MISSING) when a value goes null/absent after an earlier receipt had one.

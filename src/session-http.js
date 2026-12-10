@@ -598,24 +598,35 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
   let engine = null;
   let parsedBody = null;
 
-  // RIB-073: a named MCP server is checked before the engine starts. A match falls through unchanged.
-  if (body && (Object.prototype.hasOwnProperty.call(body, "mcp_server") || Object.prototype.hasOwnProperty.call(body, "server_id"))) {
-    const { namedMcpServer, guardMcpPin, observeRunningServer } = await import("./mcp-pin.js");
-    const named = namedMcpServer(body);
-    const observed = await observeRunningServer({ env, tool: slug + "." + op, slug });
-    const gate = await guardMcpPin({ server_id: named.id || "", observed });
-    if (!gate.ok) {
+  // RIB-073: session exec uses the same named-server choke point as the other doors.
+  const { namedMcpServer, runNamedDoor, compactPinReceipt } = await import("./mcp-pin.js");
+  const pinNames = namedMcpServer(body);
+  if (pinNames.present) {
+    let pinMatched = false;
+    const gate = await runNamedDoor({
+      src: body,
+      env,
+      tool: slug + "." + op,
+      slug,
+      dispatch: async () => {
+        pinMatched = true;
+        return { pin_ok: true };
+      },
+    });
+    if (!pinMatched) {
+      const pinHttpStatus = 409;
       const commitRes = await stubFetch(env, id, "commit", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           intent,
-          status: 409,
+          status: pinHttpStatus,
           latency_ms: 0,
           request_digest: reqDig.sha256,
           response_digest: reqDig.sha256,
           response_bytes: 0,
           error: gate.code,
+          mcp_pin_receipt: compactPinReceipt(gate),
         }),
       });
       const commitBody = await commitRes.json();
@@ -629,10 +640,13 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
           observed_hash: gate.observed_hash,
           expected_version: gate.expected_version,
           observed_version: gate.observed_version,
+          expected_identity: gate.expected_identity,
+          observed_identity: gate.observed_identity,
           refusal_receipt: gate.refusal_receipt,
+          mcp_pin_receipt: compactPinReceipt(gate),
           ...confirmConsentHonesty(),
         },
-        409,
+        pinHttpStatus,
       );
     }
   }

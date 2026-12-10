@@ -5,11 +5,15 @@ Author: Aziel Eliab only. Status: **the check runs** (not an AZBot CLEAR, not a 
 RIB-039 stamps the server path and binary hash and flags drift at verify time.
 This spec fails closed before dispatch.
 
-The server registry stores `pinned_version` and `pinned_hash` per MCP server.
-A call whose observed hash or version does not match the pin is refused with
-`MCP-PIN-MISMATCH`. A missing pin (`MCP-PIN-ABSENT`) or an unreadable hash
-(`MCP-PIN-UNREADABLE`) also refuses. The refusal receipt is hash-linked and sealed
-and names the expected and observed hash. Dispatch does not run.
+The process-local registry stores `pinned_version`, `pinned_hash`, and
+`pinned_identity` per named server. It is not durable and not LIVE. A call that
+names a server is refused before dispatch when the identity, hash, or version
+does not match (`MCP-PIN-MISMATCH`), when the pin is missing (`MCP-PIN-ABSENT`),
+or when the hash is unreadable (`MCP-PIN-UNREADABLE`). The refusal receipt is
+in-memory and hash-linked. It names the expected and observed hash. Dispatch
+does not run. The check is opt-in and self-observing: unnamed calls are not
+checked, and the hash is this process (stdio startup entry file only, or the
+Worker deploy identity). It is not a remote server's bytes.
 
 Re-pin is an explicit operator action (`confirm: true`) and is itself receipted.
 

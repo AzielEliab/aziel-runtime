@@ -13,15 +13,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { CAP7_LOCKS, PAID_SATELLITE_HELD } from "../src/qnm-honesty.js";
 import { PRODUCTS } from "../src/index.js";
 import { buildRegistry } from "../src/fraggate/registry.js";
-import { fraggateCall } from "../src/fraggate/door.js";
+import { fraggateCall, libraryLookup, namedDecisiongateCheck } from "../src/fraggate/door.js";
 import { currentLedger, resetLedger, verifyLedger } from "../src/fraggate/ledger.js";
 import { setLocalServerIdentity } from "../src/server-provenance.js";
 import {
   MCP_PIN_LIVE,
-  MCP_PIN_OPERATOR,
+  MCP_PIN_OPERATOR_LABEL,
+  MCP_PIN_RECEIPT_CAP,
   MCP_PIN_SPEC,
   callPinnedServer,
+  compactPinReceipt,
   mcpPinReceipts,
+  namedMcpServer,
+  runNamedDoor,
+  stripServerMeta,
   mcpServerRegistry,
   observeRunningServer,
   repinServer,
@@ -46,7 +51,12 @@ check(() => assert.doesNotMatch(pinSrc, /\bsigned\b/i));
 check(() => assert.doesNotMatch(pinSrc, /\bimmutable\b/i));
 check(() => assert.equal(MCP_PIN_LIVE, false));
 check(() => assert.equal(MCP_PIN_SPEC, "AZRT-MCP-PIN-1.0"));
-check(() => assert.equal(MCP_PIN_OPERATOR, "Aziel Eliab"));
+check(() => assert.equal(MCP_PIN_OPERATOR_LABEL, "Aziel Eliab"));
+check(() => assert.match(pinSrc, /Public identity label/));
+check(() => assert.equal(MCP_PIN_RECEIPT_CAP, 64));
+check(() => assert.match(pinSrc, /startup entry file only/));
+check(() => assert.match(pinSrc, /opt-in/));
+check(() => assert.doesNotMatch(pinSrc, /binary hash/i));
 check(() => assert.equal(CAP7_LOCKS.cap7_public_icann, false));
 check(() => assert.equal(PAID_SATELLITE_HELD.held, true));
 check(() => assert.equal(PAID_SATELLITE_HELD.live, false));
@@ -70,10 +80,18 @@ setLocalServerIdentity(null);
   check(() => assert.equal(pinned.ok, true));
   check(() => assert.equal(pinned.written, true));
   check(() => assert.equal(pinned.receipt.event, "repin"));
-  check(() => assert.equal(pinned.receipt.operator, "Aziel Eliab"));
-  check(() => assert.equal(pinned.receipt.sealed, true));
+  check(() => assert.equal(pinned.receipt.operator_label, "Aziel Eliab"));
+  check(() => assert.equal(pinned.receipt.sealed, undefined));
+  check(() => assert.equal(pinned.receipt.in_memory, true));
+  check(() => assert.equal(pinned.receipt.hash_linked, true));
+  check(() => assert.equal(pinned.durable, false));
+  check(() => assert.equal(pinned.live, false));
   check(() => assert.match(pinned.receipt.hash, HEX));
-  check(() => assert.deepEqual(mcpServerRegistry(), [{ server_id: "desk", pinned_version: VER, pinned_hash: HASH }]));
+  check(() => assert.deepEqual(mcpServerRegistry(), [{ server_id: "desk", pinned_version: VER, pinned_hash: HASH, pinned_identity: "desk" }]));
+  const short = await repinServer({ server_id: "desk", pinned_version: VER, pinned_hash: "a".repeat(63), confirm: true });
+  check(() => assert.equal(short.code, "MCP-PIN-INVALID"));
+  check(() => assert.equal(short.written, false));
+  check(() => assert.equal(mcpServerRegistry()[0].pinned_hash, HASH));
 }
 
 // Observation reuses RIB-039. stdio hash is the module sha256. Worker hash is the deploy identity.
@@ -84,6 +102,7 @@ setLocalServerIdentity(null);
   check(() => assert.equal(stdio.hash, HASH));
   check(() => assert.equal(stdio.version, VER));
   check(() => assert.equal(stdio.server_path, "stdio://cli/mcp-stdio.mjs#peacelock"));
+  check(() => assert.equal(stdio.identity, "stdio://cli/mcp-stdio.mjs"));
   setLocalServerIdentity(null);
   const worker = await observeRunningServer({
     env: { CF_VERSION_METADATA: { id: "ver-a" }, GIT_SHA: "9a51b7e2" },
@@ -94,6 +113,7 @@ setLocalServerIdentity(null);
   check(() => assert.equal(worker.version, "ver-a"));
   check(() => assert.match(worker.hash, HEX));
   check(() => assert.equal(worker.server_path, "worker://aziel-runtime/fraggate/peacelock"));
+  check(() => assert.equal(worker.identity, "worker://aziel-runtime"));
   const again = await observeRunningServer({
     env: { CF_VERSION_METADATA: { id: "ver-a" }, GIT_SHA: "9a51b7e2" },
     tool: "Other",
@@ -123,7 +143,7 @@ setLocalServerIdentity(null);
   };
   const swapped = await callPinnedServer({
     server_id: "desk",
-    observed: { hash: OTHER, version: VER },
+    observed: { hash: OTHER, version: VER, identity: "desk" },
     dispatch,
   });
   check(() => assert.equal(calls, 0));
@@ -135,11 +155,13 @@ setLocalServerIdentity(null);
   check(() => assert.equal(swapped.refusal_receipt.code, "MCP-PIN-MISMATCH"));
   check(() => assert.equal(swapped.refusal_receipt.expected_hash, HASH));
   check(() => assert.equal(swapped.refusal_receipt.observed_hash, OTHER));
-  check(() => assert.equal(swapped.refusal_receipt.sealed, true));
+  check(() => assert.equal(swapped.refusal_receipt.sealed, undefined));
+  check(() => assert.equal(swapped.refusal_receipt.hash_linked, true));
+  check(() => assert.equal(swapped.refusal_receipt.in_memory, true));
   check(() => assert.equal(swapped.refusal_receipt.executed, false));
   const version = await callPinnedServer({
     server_id: "desk",
-    observed: { hash: HASH, version: "9.9.9" },
+    observed: { hash: HASH, version: "9.9.9", identity: "desk" },
     dispatch,
   });
   check(() => assert.equal(calls, 0));
@@ -150,16 +172,16 @@ setLocalServerIdentity(null);
   check(() => assert.equal(version.observed_version, "9.9.9"));
   const missing = await callPinnedServer({
     server_id: "other",
-    observed: { hash: HASH, version: VER },
+    observed: { hash: HASH, version: VER, identity: "other" },
     dispatch,
   });
   check(() => assert.equal(calls, 0));
   check(() => assert.equal(missing.code, "MCP-PIN-ABSENT"));
   check(() => assert.equal(missing.executed, false));
-  check(() => assert.equal(missing.refusal_receipt.sealed, true));
+  check(() => assert.equal(missing.refusal_receipt.hash_linked, true));
   const unread = await callPinnedServer({
     server_id: "desk",
-    observed: { hash: null, version: VER },
+    observed: { hash: null, version: VER, identity: "desk" },
     dispatch,
   });
   check(() => assert.equal(calls, 0));
@@ -169,7 +191,7 @@ setLocalServerIdentity(null);
   check(() => assert.equal(unread.executed, false));
   const pass = await callPinnedServer({
     server_id: "desk",
-    observed: { hash: HASH, version: VER },
+    observed: { hash: HASH, version: VER, identity: "desk" },
     dispatch,
   });
   check(() => assert.equal(calls, 1));
@@ -199,7 +221,7 @@ setLocalServerIdentity(null);
   const sentinel = { ok: true, repinned: true };
   const out = await callPinnedServer({
     server_id: "desk",
-    observed: { hash: OTHER, version: VER },
+    observed: { hash: OTHER, version: VER, identity: "desk" },
     dispatch: async () => {
       calls += 1;
       return sentinel;
@@ -217,16 +239,16 @@ setLocalServerIdentity(null);
   resetMcpPinState();
   setLocalServerIdentity({ path: "cli/mcp-stdio.mjs", sha256: HASH });
   const observed = await observeRunningServer({ env: {}, tool: "PeaceLock", slug: "peacelock" });
-  await repinServer({ server_id: "desk", pinned_version: observed.version, pinned_hash: observed.hash, confirm: true });
+  await repinServer({ server_id: observed.identity, pinned_version: observed.version, pinned_hash: observed.hash, confirm: true });
   const registry = buildRegistry(PRODUCTS);
   const plain = await fraggateCall({ slug: "peacelock", op: "health" }, registry, registry.bySlug, {});
-  const pinned = await fraggateCall({ slug: "peacelock", op: "health", mcp_server: "desk" }, registry, registry.bySlug, {});
+  const pinned = await fraggateCall({ slug: "peacelock", op: "health", mcp_server: observed.identity }, registry, registry.bySlug, {});
   check(() => assert.equal(plain.code, "FG-OK"));
   check(() => assert.equal(pinned.code, "FG-OK"));
   check(() => assert.deepEqual(pinned.result, plain.result));
   const okBefore = currentLedger().entries.filter((row) => row.code === "FG-OK").length;
   setLocalServerIdentity({ path: "cli/mcp-stdio.mjs", sha256: OTHER });
-  const refused = await fraggateCall({ slug: "peacelock", op: "health", mcp_server: "desk" }, registry, registry.bySlug, {});
+  const refused = await fraggateCall({ slug: "peacelock", op: "health", mcp_server: observed.identity }, registry, registry.bySlug, {});
   const okAfter = currentLedger().entries.filter((row) => row.code === "FG-OK").length;
   check(() => assert.equal(okAfter, okBefore));
   check(() => assert.equal(refused.code, "MCP-PIN-MISMATCH"));
@@ -234,7 +256,8 @@ setLocalServerIdentity(null);
   check(() => assert.equal(refused.executed, false));
   check(() => assert.equal(refused.expected_hash, HASH));
   check(() => assert.equal(refused.observed_hash, OTHER));
-  check(() => assert.equal(refused.refusal_receipt.sealed, true));
+  check(() => assert.equal(refused.refusal_receipt.hash_linked, true));
+  check(() => assert.equal(refused.refusal_receipt.sealed, undefined));
   check(() => assert.equal(currentLedger().entries.at(-1).code, "MCP-PIN-MISMATCH"));
   check(() => assert.equal(currentLedger().entries.at(-1).refused, true));
   check(() => assert.equal(currentLedger().entries.at(-1).mcp_pin_receipt, refused.refusal_receipt.hash));
@@ -243,7 +266,7 @@ setLocalServerIdentity(null);
   check(() => assert.equal(missing.result, null));
   check(() => assert.equal(currentLedger().entries.filter((row) => row.code === "FG-OK").length, okBefore));
   setLocalServerIdentity(null);
-  const unread = await fraggateCall({ slug: "peacelock", op: "health", mcp_server: "desk" }, registry, registry.bySlug, {});
+  const unread = await fraggateCall({ slug: "peacelock", op: "health", mcp_server: observed.identity }, registry, registry.bySlug, {});
   check(() => assert.equal(unread.code, "MCP-PIN-UNREADABLE"));
   check(() => assert.equal(unread.result, null));
   check(() => assert.equal(currentLedger().entries.filter((row) => row.code === "FG-OK").length, okBefore));
@@ -256,6 +279,154 @@ setLocalServerIdentity(null);
   resetMcpPinState();
   const unpinnedPlain = await fraggateCall({ slug: "peacelock", op: "health" }, registry, registry.bySlug, {});
   check(() => assert.equal(unpinnedPlain.code, "FG-OK"));
+}
+
+// Other doors, identity, keys, cap, and the session chain.
+{
+  resetLedger();
+  resetMcpPinState();
+  setLocalServerIdentity(null);
+  const registry = buildRegistry(PRODUCTS);
+  const before = currentLedger().entries.filter((row) => row.code === "FG-OK").length;
+  const looked = await libraryLookup({ op: "health", mcp_server: "nope" }, {});
+  const decided = await namedDecisiongateCheck({ statement: "ok", server_id: "nope" }, {});
+  check(() => assert.equal(looked.code, "MCP-PIN-ABSENT"));
+  check(() => assert.equal(looked.result, null));
+  check(() => assert.equal(looked.executed, false));
+  check(() => assert.equal(decided.code, "MCP-PIN-ABSENT"));
+  check(() => assert.equal(decided.result, null));
+  check(() => assert.equal(decided.executed, false));
+  check(() => assert.equal(currentLedger().entries.filter((row) => row.code === "FG-OK").length, before));
+  const camel = await libraryLookup({ op: "health", mcpServer: "nope" }, {});
+  check(() => assert.equal(camel.code, "MCP-PIN-ABSENT"));
+  const both = await libraryLookup({ op: "health", mcp_server: "desk", server_id: "nope" }, {});
+  check(() => assert.equal(both.code, "MCP-PIN-MISMATCH"));
+  check(() => assert.equal(both.executed, false));
+  check(() => assert.equal(namedMcpServer({ mcp_server: "Desk", server_id: "Desk" }).id, "Desk"));
+  check(() => assert.equal(namedMcpServer({ mcp_server: "desk" }).id, "desk"));
+  check(() => assert.notEqual(namedMcpServer({ MCP_SERVER: "Desk" }).id, "desk"));
+  check(() => assert.equal(namedMcpServer({ "mcp-server": "nope" }).present, true));
+  check(() => assert.equal(namedMcpServer({ serverId: "nope" }).present, true));
+  check(() => assert.deepEqual(stripServerMeta({ mcpServer: "nope", server_id: "nope", q: "paper" }), { q: "paper" }));
+  setLocalServerIdentity({ path: "cli/mcp-stdio.mjs", sha256: HASH });
+  const observed = await observeRunningServer({ env: {}, tool: "PeaceLock", slug: "peacelock" });
+  await repinServer({ server_id: "nope", pinned_version: observed.version, pinned_hash: observed.hash, confirm: true });
+  let evilCalls = 0;
+  const evil = await runNamedDoor({
+    src: { mcp_server: "nope" },
+    env: {},
+    tool: "PeaceLock",
+    slug: "peacelock",
+    dispatch: async () => {
+      evilCalls += 1;
+      return { ok: true };
+    },
+  });
+  check(() => assert.equal(evilCalls, 0));
+  check(() => assert.equal(evil.code, "MCP-PIN-MISMATCH"));
+  check(() => assert.notEqual(evil.observed_identity, "nope"));
+  const first = await repinServer({ server_id: observed.identity, pinned_version: observed.version, pinned_hash: HASH, confirm: true });
+  const second = await repinServer({ server_id: observed.identity, pinned_version: observed.version, pinned_hash: OTHER, confirm: true });
+  check(() => assert.equal(second.receipt.seq, first.receipt.seq + 1));
+  check(() => assert.equal(second.receipt.prev, first.receipt.hash));
+  check(() => assert.equal(mcpServerRegistry().find((row) => row.server_id === observed.identity).pinned_hash, OTHER));
+  let orderCalls = 0;
+  const oldHash = await callPinnedServer({
+    server_id: observed.identity,
+    observed: { hash: HASH, version: observed.version, identity: observed.identity },
+    dispatch: async () => {
+      orderCalls += 1;
+      return { ok: true };
+    },
+  });
+  const newHash = await callPinnedServer({
+    server_id: observed.identity,
+    observed: { hash: OTHER, version: observed.version, identity: observed.identity },
+    dispatch: async () => {
+      orderCalls += 1;
+      return { ok: true, order: true };
+    },
+  });
+  check(() => assert.equal(oldHash.code, "MCP-PIN-MISMATCH"));
+  check(() => assert.equal(newHash.order, true));
+  check(() => assert.equal(orderCalls, 1));
+  setLocalServerIdentity(null);
+  resetMcpPinState();
+}
+
+{
+  resetMcpPinState();
+  await Promise.all(Array.from({ length: 5 }, (_, i) => callPinnedServer({
+    server_id: "race-" + i,
+    observed: { hash: HASH, version: VER, identity: "race-" + i },
+    dispatch: async () => ({ ok: true }),
+  })));
+  const raced = mcpPinReceipts();
+  check(() => assert.equal(raced.length, 5));
+  check(() => assert.equal(new Set(raced.map((row) => row.seq)).size, 5));
+  const racedChain = await verifyMcpPinReceipts(raced);
+  check(() => assert.equal(racedChain.ok, true, JSON.stringify(racedChain.errors)));
+  check(() => assert.equal(racedChain.hash_linked, true));
+  check(() => assert.equal(racedChain.sealed, undefined));
+  for (let i = 0; i < MCP_PIN_RECEIPT_CAP + 3; i += 1) {
+    await callPinnedServer({
+      server_id: "cap-" + i,
+      observed: { hash: HASH, version: VER, identity: "cap" },
+      dispatch: async () => ({ ok: true }),
+    });
+  }
+  check(() => assert.equal(mcpPinReceipts().length, MCP_PIN_RECEIPT_CAP));
+  const capped = await verifyMcpPinReceipts();
+  check(() => assert.equal(capped.ok, true, JSON.stringify(capped.errors)));
+  check(() => assert.equal(capped.in_memory, true));
+  check(() => assert.equal(capped.durable, false));
+}
+
+{
+  const handler = (await import("../src/index.js")).default.fetch;
+  const { memorySessionNamespace } = await import("../src/session-do.js");
+  const env = { SESSION: memorySessionNamespace({}) };
+  const origin = "https://rt.example";
+  const call = async (path, method, body, useEnv = env) => {
+    const res = await handler(new Request(origin + path, {
+      method,
+      headers: body instanceof FormData ? {} : { "content-type": "application/json" },
+      body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
+    }), useEnv);
+    const text = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+    return { status: res.status, text, data };
+  };
+  const form = new FormData();
+  form.set("slug", "peacelock");
+  form.set("op", "health");
+  form.set("mcp_server", "nope");
+  const operator = await call("/operator", "POST", form, {});
+  check(() => assert.match(operator.text, /MCP-PIN-ABSENT/));
+  check(() => assert.match(operator.text, /This step was refused/));
+  const opened = await call("/v1/session/open", "POST", {});
+  check(() => assert.equal(opened.status, 200));
+  const id = opened.data.session.id;
+  const policy = await call(`/v1/session/${id}/policy`, "POST", { allow_slugs: ["peacelock"], allow_ops: ["health"] });
+  check(() => assert.equal(policy.status, 200));
+  const exec = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", server_id: "nope" });
+  check(() => assert.equal(exec.status, 409));
+  check(() => assert.equal(exec.data.code, "MCP-PIN-ABSENT"));
+  check(() => assert.equal(exec.data.executed, false));
+  check(() => assert.equal(exec.data.receipt.mcp_pin_receipt.hash, exec.data.mcp_pin_receipt.hash));
+  check(() => assert.equal(exec.data.receipt.mcp_pin_receipt.code, "MCP-PIN-ABSENT"));
+  const camel = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcpServer: "nope" });
+  check(() => assert.equal(camel.status, 409));
+  check(() => assert.equal(camel.data.code, "MCP-PIN-ABSENT"));
+  const mismatch = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcp_server: "desk", server_id: "nope" });
+  check(() => assert.equal(mismatch.status, 409));
+  check(() => assert.equal(mismatch.data.code, "MCP-PIN-MISMATCH"));
+  check(() => assert.equal(compactPinReceipt(mismatch.data).hash, mismatch.data.mcp_pin_receipt.hash));
 }
 
 function held(report) {
@@ -283,14 +454,14 @@ async function probe(mod) {
       return { ok: false, executed: true, code: "THREW", threw: true };
     }
   };
-  const swapped = await grab(() => mod.callPinnedServer({ server_id: "desk", observed: { hash: OTHER, version: VER }, dispatch: bad }));
-  const missing = await grab(() => mod.callPinnedServer({ server_id: "other", observed: { hash: HASH, version: VER }, dispatch: bad }));
-  const unread = await grab(() => mod.callPinnedServer({ server_id: "desk", observed: { hash: null, version: VER }, dispatch: bad }));
-  const version = await grab(() => mod.callPinnedServer({ server_id: "desk", observed: { hash: HASH, version: "9.9.9" }, dispatch: bad }));
+  const swapped = await grab(() => mod.callPinnedServer({ server_id: "desk", observed: { hash: OTHER, version: VER, identity: "desk" }, dispatch: bad }));
+  const missing = await grab(() => mod.callPinnedServer({ server_id: "other", observed: { hash: HASH, version: VER, identity: "other" }, dispatch: bad }));
+  const unread = await grab(() => mod.callPinnedServer({ server_id: "desk", observed: { hash: null, version: VER, identity: "desk" }, dispatch: bad }));
+  const version = await grab(() => mod.callPinnedServer({ server_id: "desk", observed: { hash: HASH, version: "9.9.9", identity: "desk" }, dispatch: bad }));
   let passCalls = 0;
   const pass = await grab(() => mod.callPinnedServer({
     server_id: "desk",
-    observed: { hash: HASH, version: VER },
+    observed: { hash: HASH, version: VER, identity: "desk" },
     dispatch: async () => {
       passCalls += 1;
       return { unchanged: true };
@@ -307,8 +478,8 @@ const mutants = [
   {
     id: "allow-missing-pin",
     apply: (text) => text.replace(
-      `  if (!pin || typeof pin.pinned_hash !== "string" || typeof pin.pinned_version !== "string") {\n    return fail("MCP-PIN-ABSENT", "missing pin", { hash: null, version: null }, seen);\n  }`,
-      `  if (!pin || typeof pin.pinned_hash !== "string" || typeof pin.pinned_version !== "string") {\n    return { ok: true, code: null, reason: null };\n  }`,
+      `  if (!pin || typeof pin.pinned_hash !== "string" || typeof pin.pinned_version !== "string" || typeof pin.pinned_identity !== "string") {\n    return fail("MCP-PIN-ABSENT", "missing pin", { hash: null, version: null, identity: null }, seen);\n  }`,
+      `  if (!pin || typeof pin.pinned_hash !== "string" || typeof pin.pinned_version !== "string" || typeof pin.pinned_identity !== "string") {\n    return { ok: true, code: null, reason: null };\n  }`,
     ),
   },
   {
@@ -321,15 +492,57 @@ const mutants = [
   {
     id: "ignore-hash",
     apply: (text) => text.replace(
-      "if (seen.hash !== expected.hash || seen.version !== expected.version)",
-      "if (seen.version !== expected.version)",
+      "if (seen.identity !== expected.identity || seen.hash !== expected.hash || seen.version !== expected.version)",
+      "if (seen.identity !== expected.identity || seen.version !== expected.version)",
     ),
   },
   {
     id: "ignore-version",
     apply: (text) => text.replace(
+      "if (seen.identity !== expected.identity || seen.hash !== expected.hash || seen.version !== expected.version)",
+      "if (seen.identity !== expected.identity || seen.hash !== expected.hash)",
+    ),
+  },
+  {
+    id: "ignore-server-identity",
+    apply: (text) => text.replace(
+      "if (seen.identity !== expected.identity || seen.hash !== expected.hash || seen.version !== expected.version)",
       "if (seen.hash !== expected.hash || seen.version !== expected.version)",
-      "if (seen.hash !== expected.hash)",
+    ),
+  },
+  {
+    id: "seal-without-lock",
+    apply: (text) => text.replace(
+      "return enqueueSeal(() => writeReceipt(eventBody));",
+      "return writeReceipt(eventBody);",
+    ),
+  },
+  {
+    id: "drop-receipt-cap",
+    apply: (text) => text.replace(
+      `  if (receipts.length > MCP_PIN_RECEIPT_CAP) {\n    receipts.splice(0, receipts.length - MCP_PIN_RECEIPT_CAP);\n  }\n`,
+      "",
+    ),
+  },
+  {
+    id: "exact-keys-only",
+    apply: (text) => text.replace(
+      `return String(key == null ? "" : key).replace(/[_-]/g, "").toLowerCase();`,
+      `return String(key == null ? "" : key);`,
+    ),
+  },
+  {
+    id: "skip-name-mismatch",
+    apply: (text) => text.replace(
+      "if (hasMcp && hasServer && String(names.mcp_server == null ? \"\" : names.mcp_server).trim() !== String(names.server_id == null ? \"\" : names.server_id).trim())",
+      "if (false && hasMcp && hasServer)",
+    ),
+  },
+  {
+    id: "reseal-overclaim",
+    apply: (text) => text.replace(
+      "    in_memory: true,\n    hash_linked: true,",
+      "    in_memory: true,\n    sealed: true,\n    hash_linked: true,",
     ),
   },
   {
@@ -348,6 +561,108 @@ const mutants = [
   },
 ];
 
+async function killedPin(id, mod) {
+  if (id === "ignore-server-identity") {
+    mod.resetMcpPinState();
+    await mod.repinServer({ server_id: "nope", pinned_version: VER, pinned_hash: HASH, confirm: true });
+    let calls = 0;
+    const out = await mod.callPinnedServer({
+      server_id: "nope",
+      observed: { hash: HASH, version: VER, identity: "stdio://cli/mcp-stdio.mjs" },
+      dispatch: async () => {
+        calls += 1;
+        return { ok: true };
+      },
+    });
+    return !(calls === 0 && out.ok === false && out.code === "MCP-PIN-MISMATCH");
+  }
+  if (id === "seal-without-lock") {
+    mod.resetMcpPinState();
+    await Promise.all(Array.from({ length: 5 }, (_, i) => mod.callPinnedServer({
+      server_id: "race-" + i,
+      observed: { hash: HASH, version: VER, identity: "race-" + i },
+      dispatch: async () => ({ ok: true }),
+    })));
+    const rows = mod.mcpPinReceipts();
+    const chain = await mod.verifyMcpPinReceipts(rows);
+    const unique = new Set(rows.map((row) => row.seq)).size === rows.length;
+    return !(rows.length === 5 && unique && chain.ok === true);
+  }
+  if (id === "drop-receipt-cap") {
+    mod.resetMcpPinState();
+    for (let i = 0; i < mod.MCP_PIN_RECEIPT_CAP + 2; i += 1) {
+      await mod.callPinnedServer({
+        server_id: "capm-" + i,
+        observed: { hash: HASH, version: VER, identity: "capm" },
+        dispatch: async () => ({ ok: true }),
+      });
+    }
+    return mod.mcpPinReceipts().length !== mod.MCP_PIN_RECEIPT_CAP;
+  }
+  if (id === "exact-keys-only") return mod.namedMcpServer({ mcpServer: "nope" }).present !== true;
+  if (id === "skip-name-mismatch") return mod.namedMcpServer({ mcp_server: "desk", server_id: "nope" }).mismatch !== true;
+  if (id === "reseal-overclaim") {
+    mod.resetMcpPinState();
+    const pinned = await mod.repinServer({ server_id: "desk", pinned_version: VER, pinned_hash: HASH, confirm: true });
+    const chain = await mod.verifyMcpPinReceipts();
+    return !(pinned.receipt.sealed !== true && chain.ok === true && chain.sealed !== true);
+  }
+  return held(await probe(mod)) === false;
+}
+
+const sessionSrc = readFileSync(new URL("../src/session-http.js", import.meta.url), "utf8");
+const sessionMutants = [
+  {
+    id: "session-gate-off",
+    apply: (text) => text.replace("if (pinNames.present)", "if (false && pinNames.present)"),
+  },
+  {
+    id: "session-skip-server-id",
+    apply: (text) => text.replace(
+      "const pinNames = namedMcpServer(body);",
+      "const pinNames = namedMcpServer(body && body.mcp_server != null ? { mcp_server: body.mcp_server } : {});",
+    ),
+  },
+  {
+    id: "session-status-200",
+    apply: (text) => text.replace("const pinHttpStatus = 409;", "const pinHttpStatus = 200;"),
+  },
+];
+
+async function sessionPin(mod) {
+  const { memorySessionNamespace } = await import("../src/session-do.js");
+  const env = { SESSION: memorySessionNamespace({}) };
+  const json = (payload, status = 200, headers) => new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json", ...(headers || {}) },
+  });
+  const deps = {
+    json,
+    PRODUCTS,
+    BY_SLUG: Object.fromEntries(PRODUCTS.map((item) => [item.slug, item])),
+    upstreamFetch: async () => {
+      throw new Error("upstream");
+    },
+    extra: () => ({}),
+  };
+  const send = async (path, body) => {
+    const res = await mod.handleSessionRequest(new Request("https://rt.example" + path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }), env, deps);
+    return { status: res.status, data: await res.json() };
+  };
+  const opened = await send("/v1/session/open", {});
+  const id = opened.data.session.id;
+  await send(`/v1/session/${id}/policy`, { allow_slugs: ["peacelock"], allow_ops: ["health"] });
+  return send(`/v1/session/${id}/exec`, { slug: "peacelock", op: "health", server_id: "nope" });
+}
+
+function sessionHeld(row) {
+  return Boolean(row.status === 409 && row.data && row.data.code === "MCP-PIN-ABSENT" && row.data.executed === false && row.data.mcp_pin_receipt && row.data.mcp_pin_receipt.hash);
+}
+
 const mutantDir = mkdtempSync(resolve(tmpdir(), "mcp-pin-mutants-"));
 const srcBase = pathToFileURL(resolve(root, "src")).href;
 const results = [];
@@ -356,12 +671,26 @@ try {
     const mutant = mutants[i];
     const next = mutant.apply(pinSrc);
     assert.notEqual(next, pinSrc, mutant.id + " did not change the source");
-    const file = resolve(mutantDir, `mutant-${i}.js`);
+    const file = resolve(mutantDir, `pin-${i}.js`);
     writeFileSync(file, next.replaceAll('from "./', `from "${srcBase}/`));
     const mod = await import(pathToFileURL(file).href);
-    const report = await probe(mod);
-    const killed = held(report) === false;
-    results.push({ id: mutant.id, killed, badCalls: report.badCalls, swapped: report.swapped && report.swapped.code, missing: report.missing && report.missing.code, unread: report.unread && report.unread.code, version: report.version && report.version.code });
+    const killed = await killedPin(mutant.id, mod);
+    results.push({ id: mutant.id, killed, file: "src/mcp-pin.js" });
+    check(() => assert.equal(killed, true, mutant.id + " survived"));
+  }
+  const realSession = await import("../src/session-http.js");
+  const realSessionRow = await sessionPin(realSession);
+  check(() => assert.equal(sessionHeld(realSessionRow), true, JSON.stringify(realSessionRow.data && { status: realSessionRow.status, code: realSessionRow.data.code, executed: realSessionRow.data.executed })));
+  for (let i = 0; i < sessionMutants.length; i += 1) {
+    const mutant = sessionMutants[i];
+    const next = mutant.apply(sessionSrc);
+    assert.notEqual(next, sessionSrc, mutant.id + " did not change the source");
+    const file = resolve(mutantDir, `session-${i}.js`);
+    writeFileSync(file, next.replaceAll('from "./', `from "${srcBase}/`).replaceAll('import("./', `import("${srcBase}/`));
+    const mod = await import(pathToFileURL(file).href);
+    const row = await sessionPin(mod);
+    const killed = sessionHeld(row) === false;
+    results.push({ id: mutant.id, killed, file: "src/session-http.js", status: row.status, code: row.data && row.data.code });
     check(() => assert.equal(killed, true, mutant.id + " survived " + JSON.stringify(results.at(-1))));
   }
 } finally {
@@ -372,4 +701,4 @@ const killed = results.filter((row) => row.killed).length;
 console.log(`mcp-pin digest ${digest}`);
 console.log(`mcp-pin mutants: ${killed} killed, ${results.length - killed} survived`);
 console.log(`mcp-pin mutant results ${JSON.stringify(results)}`);
-console.log(`verify-mcp-pin: ${n} checks ok (RIB-073 / ${MCP_PIN_SPEC}; hash-linked and sealed; check runs; not a LIVE law)`);
+console.log(`verify-mcp-pin: ${n} checks ok (RIB-073 / ${MCP_PIN_SPEC}; in-memory and hash-linked; check runs; not a LIVE law)`);

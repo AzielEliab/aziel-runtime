@@ -44,7 +44,7 @@ import {
   existMcpHint,
 } from "./codes.js";
 import { appendLedger, currentLedger, ledgerTipView } from "./ledger.js";
-import { namedMcpServer } from "../mcp-pin.js";
+import { MCP_PIN_SPEC, runNamedDoor, stripServerMeta } from "../mcp-pin.js";
 import {
   LIVE_OPS,
   classifyCall,
@@ -778,42 +778,36 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
   return decoratePipe(accepted, inbound, parsed, env, claim, attempt);
   };
 
-  // RIB-073: a named MCP server is refused before runAdmitted when the pin does not match.
-  const named = namedMcpServer(src);
-  if (named.present) {
-    const { MCP_PIN_SPEC, callPinnedServer, observeRunningServer } = await import("../mcp-pin.js");
-    const observed = await observeRunningServer({
-      env,
-      tool: target.entry.name,
+  // RIB-073: one choke point. A named MCP server is refused before runAdmitted.
+  const out = await runNamedDoor({
+    src,
+    env,
+    tool: target.entry.name,
+    slug: target.entry.slug,
+    registry_digest: registry ? await cachedRegistryDigest(registry) : null,
+    dispatch: runAdmitted,
+  });
+  if (out && out.spec === MCP_PIN_SPEC && out.refusal_receipt) {
+    return refuse({
+      code: out.code,
+      name: target.entry.name,
       slug: target.entry.slug,
-      registry_digest: registry ? await cachedRegistryDigest(registry) : null,
+      op: target.op,
+      message: out.message,
+      extra: {
+        executed: false,
+        spec: out.spec,
+        expected_hash: out.expected_hash,
+        observed_hash: out.observed_hash,
+        expected_version: out.expected_version,
+        observed_version: out.observed_version,
+        expected_identity: out.expected_identity,
+        observed_identity: out.observed_identity,
+        refusal_receipt: out.refusal_receipt,
+      },
     });
-    const out = await callPinnedServer({
-      server_id: named.id || "",
-      observed,
-      dispatch: runAdmitted,
-    });
-    if (out && out.spec === MCP_PIN_SPEC && out.refusal_receipt) {
-      return refuse({
-        code: out.code,
-        name: target.entry.name,
-        slug: target.entry.slug,
-        op: target.op,
-        message: out.message,
-        extra: {
-          executed: false,
-          spec: out.spec,
-          expected_hash: out.expected_hash,
-          observed_hash: out.observed_hash,
-          expected_version: out.expected_version,
-          observed_version: out.observed_version,
-          refusal_receipt: out.refusal_receipt,
-        },
-      });
-    }
-    return out;
   }
-  return runAdmitted();
+  return out;
 }
 
 async function decoratePipe(accepted, inbound, parsed, env, claim, attempt) {
@@ -880,13 +874,10 @@ function payloadWithoutMeta(src) {
     "context_hash",
     "node_ids",
     "schema_hash",
-    // RIB-073: names the MCP server being called. Not an engine payload field.
-    "mcp_server",
-    "server_id",
     ...WORKSPACE_SKIP_KEYS,
   ]);
   const out = {};
-  for (const [k, v] of Object.entries(src || {})) {
+  for (const [k, v] of Object.entries(stripServerMeta(src))) {
     if (skip.has(k)) continue;
     out[k] = v;
   }
@@ -895,10 +886,38 @@ function payloadWithoutMeta(src) {
 
 export async function namedDecisiongateCheck(args, env) {
   const payload = args && typeof args === "object" ? args : {};
+  const out = await runNamedDoor({
+    src: payload,
+    env,
+    tool: "DecisionGATE",
+    slug: "decisiongate",
+    dispatch: () => namedDecisiongateBody(payload, env),
+  });
+  if (out && out.spec === MCP_PIN_SPEC && out.refusal_receipt) {
+    return refuse({
+      code: out.code,
+      name: "DecisionGATE",
+      slug: "decisiongate",
+      op: "check",
+      message: out.message,
+      extra: {
+        executed: false,
+        spec: out.spec,
+        expected_hash: out.expected_hash,
+        observed_hash: out.observed_hash,
+        refusal_receipt: out.refusal_receipt,
+      },
+    });
+  }
+  return out;
+}
+
+async function namedDecisiongateBody(payload, env) {
+  const clean = stripServerMeta(payload);
   const local = await executeLocal({
     slug: "decisiongate",
     op: "check",
-    payload,
+    payload: clean,
     ranIn: "aziel-runtime",
     env,
   });
@@ -910,7 +929,7 @@ export async function namedDecisiongateCheck(args, env) {
   }
   const state = parsed && parsed.final_state;
   const refused = state && state !== "PASS";
-  const model = await modelFields(payload, parsed);
+  const model = await modelFields(clean, parsed);
   const { tip } = await appendLedger({
     asked: true,
     refused: Boolean(refused),
@@ -938,6 +957,33 @@ export async function namedDecisiongateCheck(args, env) {
 
 export async function libraryLookup(args, env) {
   const src = args && typeof args === "object" ? args : {};
+  const out = await runNamedDoor({
+    src,
+    env,
+    tool: "Aziel Digital Library",
+    slug: "aziel-corpus",
+    dispatch: () => libraryLookupBody(src, env),
+  });
+  if (out && out.spec === MCP_PIN_SPEC && out.refusal_receipt) {
+    return refuse({
+      code: out.code,
+      name: "Aziel Digital Library",
+      slug: "aziel-corpus",
+      op: String(src.op || "search"),
+      message: out.message,
+      extra: {
+        executed: false,
+        spec: out.spec,
+        expected_hash: out.expected_hash,
+        observed_hash: out.observed_hash,
+        refusal_receipt: out.refusal_receipt,
+      },
+    });
+  }
+  return out;
+}
+
+async function libraryLookupBody(src, env) {
   const op = String(src.op || "search").trim() || "search";
   const allowed = new Set(["search", "example", "skill", "health"]);
   if (!allowed.has(op)) {
@@ -949,7 +995,7 @@ export async function libraryLookup(args, env) {
       message: `library_lookup is read-only. Allowed ops: search, example, skill.`,
     });
   }
-  const payload = src.payload !== undefined ? src.payload : src;
+  const payload = src.payload !== undefined ? stripServerMeta(src.payload) : stripServerMeta(src);
   const local = await executeLocal({
     slug: "aziel-corpus",
     op,

@@ -46,7 +46,8 @@ A stdio CLI upgrade (a new `aziel-runtime-mcp` version) changes the module file 
 `server_hash` is the sha256 of `server_basis`. On the hosted Worker that basis is deploy identity + tool digest, so it is not a hash of the code bytes. In stdio `--local` mode the basis includes `module_sha256`, which is a byte hash of the resolved module file, plus the tool digest.
 Receipts are hash-linked and sealed, not signed.
 
-RIB-073 (`docs/MCP-PIN.md`) reuses this observation. A call that names an MCP server is
-refused before dispatch when `pinned_hash` or `pinned_version` does not match, when the
-pin is missing, or when the hash is unreadable. Verify-time `SERVER-DRIFT` is unchanged.
-The pin check runs. It is not an AZBot CLEAR and it is not a LIVE law.
+RIB-073 (`docs/MCP-PIN.md`) reuses this observation for a named call only. The pin
+check is opt-in and observes this process. On stdio the pin hash is the startup
+entry file only. On the Worker it is the deploy identity, not the bundle bytes.
+Verify-time `SERVER-DRIFT` is unchanged. The pin check runs. It is not an AZBot
+CLEAR and it is not a LIVE law. The pin registry is process-local.

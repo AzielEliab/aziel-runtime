@@ -4548,14 +4548,57 @@ async function handleRequest(request, env, ctx) {
         const form = await request.formData();
         const slug = String(form.get("slug") || "").trim().toLowerCase();
         const op = String(form.get("op") || "").trim();
-        const ran = await executeLocal({
-          slug,
-          op,
-          payload: operatorPayload(form),
-          ranIn: "aziel-runtime",
-          env,
-        });
-        result = ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+        const fields = {};
+        for (const [key, value] of form.entries()) fields[key] = value;
+        const { MCP_PIN_SPEC, namedMcpServer, repinServer, runNamedDoor, stripServerMeta } = await import("./mcp-pin.js");
+        const named = namedMcpServer(fields);
+        const wantsRepin = fields.mcp_pin_confirm === "true" || fields.mcp_pin_confirm === true;
+        if (wantsRepin) {
+          const repin = await repinServer({
+            server_id: named.id || fields.server_id || fields.mcp_server,
+            pinned_version: fields.pinned_version,
+            pinned_hash: fields.pinned_hash,
+            confirm: true,
+          });
+          result = {
+            ok: repin.ok,
+            code: repin.code,
+            line: repin.message,
+            live: false,
+            in_memory: true,
+            durable: false,
+            executed: false,
+          };
+        } else if (named.present) {
+          const out = await runNamedDoor({
+            src: fields,
+            env,
+            tool: op || slug,
+            slug,
+            dispatch: async () => {
+              const ran = await executeLocal({
+                slug,
+                op,
+                payload: stripServerMeta(operatorPayload(form)),
+                ranIn: "aziel-runtime",
+                env,
+              });
+              return ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+            },
+          });
+          result = out && out.spec === MCP_PIN_SPEC && out.refusal_receipt
+            ? { ok: false, code: out.code, executed: false, live: false }
+            : out;
+        } else {
+          const ran = await executeLocal({
+            slug,
+            op,
+            payload: operatorPayload(form),
+            ranIn: "aziel-runtime",
+            env,
+          });
+          result = ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+        }
       } else if (request.method !== "GET" && request.method !== "HEAD") {
         return json({ ok: false, code: "AZOS-METHOD" }, 405, extra(url.pathname));
       }
