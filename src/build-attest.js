@@ -16,19 +16,37 @@
  * Receipts are hash-linked and sealed, not signed.
  * Author: Aziel Eliab.
  */
-import { BUILD_BUNDLE_DIGEST, BUILD_GIT_SHA } from "./build-meta.js";
+import { BUILD_BUNDLE_DIGEST, BUILD_GIT_SHA, BUILD_SOURCE_DIGEST } from "./build-meta.js";
+import { bindDeployProvenance } from "./deploy-provenance.js";
 import { canonicalize, sha256Hex } from "./session-core.js";
 
 export const BUILD_ATTEST_SPEC = "AZRT-BUILD-ATTEST-1.0";
+/** Four-file manifest. Distinct from the executable source digest. */
+export const MANIFEST_FILES = Object.freeze([
+  "package.json",
+  "package-lock.json",
+  "src/build-attest.js",
+  "src/build-meta.js",
+]);
 export const CAP7_IS_ICANN = false;
 export const PAID_SAT = "HELD";
 const HEX64 = /^[a-f0-9]{64}$/;
 
 let witnessedAttest = null;
 
-export function runningBundleDigest() {
-  const raw = typeof BUILD_BUNDLE_DIGEST === "string" ? BUILD_BUNDLE_DIGEST.toLowerCase() : "";
+function hexDigest(value) {
+  const raw = typeof value === "string" ? value.toLowerCase() : "";
   return HEX64.test(raw) ? raw : null;
+}
+
+/** Four-file manifest digest. Distinct from the executable source digest. */
+export function runningManifestDigest() {
+  return hexDigest(BUILD_BUNDLE_DIGEST);
+}
+
+/** Executable source digest. Changing a file under src/ or cli/ changes this. */
+export function runningBundleDigest() {
+  return hexDigest(BUILD_SOURCE_DIGEST);
 }
 
 /** Digest of bundle bytes. Changing one byte changes the digest. */
@@ -302,6 +320,7 @@ export async function assertBuildAttestForExec(session, opts) {
  */
 export function buildAttestHead(meta = {}, { witnessed = null, checked = false } = {}) {
   const running = runningBundleDigest();
+  const manifest_digest = runningManifestDigest();
   const verdict = checkBuildAttest({
     runningDigest: running,
     runningGitSha: (meta && (meta.git_sha || meta.GIT_SHA)) || BUILD_GIT_SHA,
@@ -318,7 +337,18 @@ export function buildAttestHead(meta = {}, { witnessed = null, checked = false }
     source_revision: (meta && meta.git_sha) || (witnessed && witnessed.source_revision) || null,
     artifact_digest: view.status === "verified" && view.artifact_digest ? view.artifact_digest : running,
     self_claim_digest: running,
-    artifact_kind: view.status === "verified" ? "ci-bundle" : "source-manifest",
+    manifest_digest,
+    artifact_kind: view.status === "verified" ? "ci-bundle" : "executable-source",
+    manifest_kind: "source-manifest",
+    deploy_provenance: bindDeployProvenance({
+      deployed: {
+        git_sha: (meta && (meta.git_sha || meta.GIT_SHA)) || null,
+        bundle_digest: (meta && (meta.bundle_digest || meta.BUNDLE_DIGEST)) || null,
+      },
+      ci: meta && meta.ci_provenance ? meta.ci_provenance : null,
+      source_digest: running,
+      manifest_digest,
+    }),
     builder_identity: witnessed && witnessed.builder_identity ? witnessed.builder_identity : null,
     builder_identity_note: "Builder identity is taken only from a witnessed attestation (CI workflow + run id), never from a deploy var.",
     witnessed: witnessed
@@ -331,9 +361,9 @@ export function buildAttestHead(meta = {}, { witnessed = null, checked = false }
     note: view.status === "verified"
       ? "Matched a CI provenance digest that is not this runtime's self-claim. Receipts are hash-linked and sealed, not signed. Cap-7 is not ICANN. Paid satellite stays HELD."
       : view.status === "self_consistent"
-        ? "The witnessed digest equals this runtime's own published source-manifest digest. That is self-consistent, not a CI attestation. Cap-7 is not ICANN. Paid satellite stays HELD."
+        ? "The witnessed digest equals this runtime's own published executable source digest. That is self-consistent, not a CI attestation. The manifest digest is a separate field. Cap-7 is not ICANN. Paid satellite stays HELD."
         : view.status === "failed"
           ? "The witnessed digest does not match. Receipts are hash-linked and sealed, not signed. Cap-7 is not ICANN. Paid satellite stays HELD."
-          : "No witnessed artifact digest, so this is not a pass. self_claim_digest is the source-manifest digest, not the built bundle. Cap-7 is not ICANN. Paid satellite stays HELD.",
+          : "No witnessed artifact digest, so this is not a pass. self_claim_digest is the executable source digest, not the four-file manifest and not the wrangler bundle. Cap-7 is not ICANN. Paid satellite stays HELD.",
   };
 }
