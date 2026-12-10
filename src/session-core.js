@@ -369,6 +369,10 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { verifySealedAer } = await import("./aer1-receipt.js");
   const aer1 = await verifySealedAer(receipts);
   for (const e of aer1.errors) errors.push({ seq: e.seq, error: e.code });
+  // RIB-072: independent verification. No rows means unverified, not a failure. A self-check does not count.
+  const { verifyIndependent } = await import("./independent-verify.js");
+  const independent_verify = await verifyIndependent(receipts);
+  for (const e of independent_verify.errors) errors.push({ seq: e.seq, error: e.code });
   const hashPresent = (receipts || []).length > 0 && (receipts || []).every((r) => r && typeof r.hash === "string");
   return {
     ok: errors.length === 0,
@@ -399,6 +403,7 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     counterparty,
     calibration,
     aer1,
+    independent_verify,
     dual_lattice: {
       ok: dual.ok,
       lattice_rows: dual.lattice_rows,
@@ -875,7 +880,7 @@ async function recordIntentInner(session, args, nowIso) {
     session._pending_attribution = screen.attribution || null;
     session._pending_hook_tip = screen.hook_tip || null;
   }
-  const { slug, op, payload, payloadText, knownSlugs, banner, schemaHash, decision = null, goal = null, writerEpoch = null, witnessedAttest = undefined, attestFromRequest = false } = src;
+  const { slug, op, payload, payloadText, knownSlugs, banner, schemaHash, decision = null, goal = null, writerEpoch = null, writerId = null, witnessedAttest = undefined, attestFromRequest = false } = src;
   // AZRT-SCHEMA-PIN-1.0: the open receipt pinned the tools/list schema; drift stops the session.
   const pinned = (session.receipts || [])[0] && session.receipts[0].schema_hash;
   if (pinned && schemaHash && pinned !== schemaHash) {
@@ -927,6 +932,15 @@ async function recordIntentInner(session, args, nowIso) {
   }
   // RIB-043: a DecisionGATE-gated exec binds its approver into this intent (same row hash as the action).
   const { isGated, approverFor } = await import("./approver.js");
+  let writer_id = null;
+  if (writerId != null && writerId !== "") {
+    const { takePartyName } = await import("./independent-verify.js");
+    const got = takePartyName(writerId);
+    if (!got.ok) {
+      throw sessionError(400, "WRITER-ID-INVALID", "writer_id must be a name of 1 to 80 characters after NFKC. Nothing ran.", { executed: false, written: false });
+    }
+    writer_id = got.value;
+  }
   const intentId = `${session.id}:${(session.receipts || []).length + 1}`;
   const approver = isGated(session.policy, decision)
     ? await approverFor({ decision, slug: allowed.slug, op: allowed.op, payload_digest: digest.sha256, goal, nowIso, session_id: session.id, intent_id: intentId, receipts: session.receipts })
@@ -942,6 +956,7 @@ async function recordIntentInner(session, args, nowIso) {
     kv_increment_applied: false,
     kv_note: "aziel-runtime does not increment product download counters.",
     identity: "Aziel Eliab",
+    ...(writer_id ? { writer_id } : {}),
     ...(approver ? { approver, goal_hash: approver.record.goal_hash } : {}),
     ...(session._pending_attribution ? { attribution: session._pending_attribution } : {}),
     ...(banner && session.policy.lamb_banners ? { banner } : {}),
@@ -1091,6 +1106,7 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
       correlation_id,
       outcome: outcome || (error || Number(status) >= 400 ? "failed" : "completed"),
     },
+    ...(session.pending_intent && session.pending_intent.writer_id ? { writer_id: session.pending_intent.writer_id } : {}),
     ...(attestFromRequest ? { attestFromRequest: true, witnessedAttest } : {}),
   });
   session.pending_intent = null;
@@ -1241,6 +1257,51 @@ function attributionPayload(base, screen) {
     caller_identity: attribution.caller_identity ?? null,
     ...(screen.hook_tip ? { hook_tip: screen.hook_tip } : {}),
   };
+}
+
+/**
+ * RIB-072: seal an independent verification hash-linked to an earlier receipt.
+ * The writer cannot certify it. That attempt seals a refusal receipt instead.
+ * Caller result and checked_at are ignored. Not live.
+ */
+export async function applyVerify(session, nowIso, raw) {
+  if (!session) throw sessionError(404, "session_not_found", "session not found");
+  if (session.closed) throw sessionError(409, "session_closed", "session is sealed; no further stamps", { session_id: session.id });
+  refuseWhilePaused(session, "verify");
+  refuseStopped(session);
+  requireReceiptRoom(session);
+  const { planVerification } = await import("./independent-verify.js");
+  const req = await planVerification(session.receipts, raw, nowIso);
+  if (!req.ok && req.seal) {
+    const receipt = await appendReceipt(session, "refused", { refusal: req.refusal }, nowIso, { attempt_link: { outcome: "failed" } });
+    const err = sessionError(req.status || 403, req.code, req.message, {
+      written: false,
+      executed: false,
+      live: false,
+      refusal_receipt: {
+        sealed: true,
+        spec: req.refusal.spec,
+        code: req.code,
+        seq: receipt.seq,
+        hash: receipt.hash,
+        refusal_hash: req.refusal.hash,
+        target_receipt_hash: req.refusal.target_receipt_hash,
+        verifier_id: req.refusal.verifier_id,
+        writer_id: req.refusal.writer_id,
+        signature: null,
+        signed: false,
+        cryptographically_bound: false,
+        live: false,
+      },
+    });
+    err.sessionDirty = true;
+    throw err;
+  }
+  if (!req.ok) throw sessionError(req.status || 400, req.code, req.message, { written: false, executed: false, live: false });
+  const screen = await screenReceiptWrite(session, "verify", raw, nowIso);
+  return appendReceipt(session, "verify", attributionPayload({ verification: req.verification }, screen), nowIso, {
+    ...(req.writer_id ? { writer_id: req.writer_id } : {}),
+  });
 }
 
 /** RIB-021: seal a counterparty receipt after a policy-gated exec. Caller status is ignored. */

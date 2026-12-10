@@ -1453,6 +1453,27 @@ export function runtimeStaticPaths() {
         },
       },
     },
+    "/v1/session/{id}/verify": {
+      post: {
+        operationId: "runtime_session_verify",
+        security: [{ RuntimeToken: [] }],
+        summary:
+          "RIB-072: seal a verification receipt hash-linked to an earlier receipt. verifier_id equal to the sealed writer_id (after NFKC, case fold, and whitespace removal) is SELF-CERTIFY-REFUSED and seals a refusal receipt. Status is unverified or verified-by-N distinct independent verifiers. The writer's own say-so does not upgrade it. Tamper-evident and independently checked. verifier_id is a name and is not bound to an Ed25519 key. No key is minted. Not live. Not an MCP tool. Cap-7 is not ICANN. Paid satellite stays HELD.",
+        tags: ["session"],
+        parameters: [SESSION_ID_PARAM],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+        responses: {
+          "200": { description: "Verification receipt appended. Status counts distinct independent verifiers only. live is false." },
+          "400": { description: "bad_json, VERIFY-INVALID, VERIFY-TIER, VERIFY-WRITER-MISMATCH, or " + TOKEN_400 },
+          "401": { description: TOKEN_401 },
+          "403": { description: "SELF-CERTIFY-REFUSED. A refusal receipt is sealed. The verification is not." },
+          "404": { description: "session_not_found" },
+          "409": { description: "session_closed, VERIFY-NO-TARGET, VERIFY-WRITER-ABSENT, SESSION-STOPPED, or " + PAUSED_409 },
+          "429": { description: TOKEN_429 },
+          "503": { description: TOKEN_503 },
+        },
+      },
+    },
     "/v1/session/{id}/counterparty": {
       post: {
         operationId: "runtime_session_counterparty",

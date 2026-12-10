@@ -11,6 +11,7 @@ import {
   applyAuditHealth,
   applyClose,
   applyCounterparty,
+  applyVerify,
   applyProbe,
   applyStale,
   applyRevoke,
@@ -211,6 +212,9 @@ export class RuntimeSession {
       if (action === "counterparty" && request.method === "POST") {
         return await this.counterparty(await readJson(request));
       }
+      if (action === "verify" && request.method === "POST") {
+        return await this.verify(await readJson(request));
+      }
       if (action === "probe" && request.method === "POST") {
         return await this.probe(await readJson(request));
       }
@@ -356,6 +360,7 @@ export class RuntimeSession {
         decision: body.decision || null,
         goal: body.goal || null,
         writerEpoch: body.writer_epoch,
+        writerId: body.writer_id,
         ...(view ? { attestFromRequest: true, witnessedAttest: view.attest } : {}),
       },
       now,
@@ -431,6 +436,26 @@ export class RuntimeSession {
     if (!session) return json({ error: "session not found", code: "session_not_found" }, 404);
     const { readTip } = await import("./forensic-collab.js");
     return json(readTip(session));
+  }
+
+  async verify(body = {}) {
+    const session = await this.expireIfNeeded(await this.load());
+    try {
+      const receipt = await applyVerify(session, new Date().toISOString(), body || {});
+      await this.save(session);
+      const verified = await verifyChainStrict(session.receipts);
+      return json({
+        ok: true,
+        live: false,
+        session: publicSession(session),
+        receipt,
+        independent_verify: verified.independent_verify,
+        verified,
+      });
+    } catch (err) {
+      if (err && err.sessionDirty) await this.save(session);
+      throw err;
+    }
   }
 
   async counterparty(body = {}) {

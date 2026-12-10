@@ -180,6 +180,7 @@ New names only; no existing code changed or recycled. All are `ok: false`.
 | `STALE-WRITER-FENCED` | AZRT-WRITER-FENCE-1.0 | Presented writer epoch is older than the current fence (409, nothing ran). Not live. |
 | `SESSION-STOPPED` | AZRT-WRITER-FENCE-1.0 | The runtime stopped the session or chain. External effects are not undone (409). Not live. |
 | `SELF-AUDIT-REFUSED` | AZRT-HARNESS-SEAL-1.0 | A script or agent client tried to mint `issuer_kind=harness` (nothing appended). Not live. |
+| `SELF-CERTIFY-REFUSED` | AZRT-INDEPENDENT-VERIFY-1.0 | `verifier_id` matches the sealed `writer_id` after NFKC, case fold, whitespace removal, and default-ignorable stripping (a refusal receipt is sealed; the verification is not). Not live. |
 | `EXPECT-SPEC-INVALID` / `EXPECT-VERDICT-INVALID` | AZRT-EXPECT-SPEC-1.0 | Malformed `expect` on open / `verdict` on close (400) |
 
 Every refusal above and every existing refuse code on `tools/call` / `POST /v1/fraggate/call` additionally returns `refusal_receipt` (AZRT-REFUSAL-RECEIPT-1.0). The code and envelope fields are unchanged.
