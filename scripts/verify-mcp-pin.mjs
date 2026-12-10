@@ -23,6 +23,7 @@ import {
   MCP_PIN_SPEC,
   callPinnedServer,
   compactPinReceipt,
+  mcpPinKeptReceipts,
   mcpPinReceipts,
   namedMcpServer,
   runNamedDoor,
@@ -80,7 +81,7 @@ setLocalServerIdentity(null);
   check(() => assert.equal(pinned.ok, true));
   check(() => assert.equal(pinned.written, true));
   check(() => assert.equal(pinned.receipt.event, "repin"));
-  check(() => assert.equal(pinned.receipt.operator_label, "Aziel Eliab"));
+  check(() => assert.equal(pinned.receipt.operator_label, undefined));
   check(() => assert.equal(pinned.receipt.sealed, undefined));
   check(() => assert.equal(pinned.receipt.in_memory, true));
   check(() => assert.equal(pinned.receipt.hash_linked, true));
@@ -207,7 +208,7 @@ setLocalServerIdentity(null);
 
 // Re-pin is explicit, receipted, and then the new hash is allowed.
 {
-  const before = mcpPinReceipts().length;
+  const keptBefore = mcpPinKeptReceipts();
   const quiet = await repinServer({ server_id: "desk", pinned_version: VER, pinned_hash: OTHER, confirm: "true" });
   check(() => assert.equal(quiet.written, false));
   check(() => assert.equal(mcpServerRegistry()[0].pinned_hash, HASH));
@@ -215,8 +216,8 @@ setLocalServerIdentity(null);
   check(() => assert.equal(moved.written, true));
   check(() => assert.equal(moved.receipt.prev_pinned_hash, HASH));
   check(() => assert.equal(moved.receipt.pinned_hash, OTHER));
-  check(() => assert.equal(moved.receipt.prev, mcpPinReceipts()[before - 1].hash));
-  check(() => assert.equal(mcpPinReceipts().length, before + 1));
+  check(() => assert.equal(moved.receipt.prev, keptBefore[keptBefore.length - 1].hash));
+  check(() => assert.equal(mcpPinKeptReceipts().length, keptBefore.length + 1));
   let calls = 0;
   const sentinel = { ok: true, repinned: true };
   const out = await callPinnedServer({
@@ -377,7 +378,10 @@ setLocalServerIdentity(null);
   }
   check(() => assert.equal(mcpPinReceipts().length, MCP_PIN_RECEIPT_CAP));
   const capped = await verifyMcpPinReceipts();
-  check(() => assert.equal(capped.ok, true, JSON.stringify(capped.errors)));
+  check(() => assert.equal(capped.truncated, true));
+  check(() => assert.equal(capped.ok, false));
+  check(() => assert.equal(capped.errors[0].code, "MCP-PIN-TRUNCATED"));
+  check(() => assert.ok(capped.evicted >= 3));
   check(() => assert.equal(capped.in_memory, true));
   check(() => assert.equal(capped.durable, false));
 }
@@ -427,6 +431,57 @@ setLocalServerIdentity(null);
   check(() => assert.equal(mismatch.status, 409));
   check(() => assert.equal(mismatch.data.code, "MCP-PIN-MISMATCH"));
   check(() => assert.equal(compactPinReceipt(mismatch.data).hash, mismatch.data.mcp_pin_receipt.hash));
+  const keptBeforeAuth = mcpPinKeptReceipts().length;
+  const regBeforeAuth = mcpServerRegistry().length;
+  const anon = new FormData();
+  anon.set("mcp_pin_confirm", "true");
+  anon.set("mcp_server", "stdio://cli/mcp-stdio.mjs");
+  anon.set("pinned_version", VER);
+  anon.set("pinned_hash", HASH);
+  const anonRepin = await call("/operator", "POST", anon, {});
+  check(() => assert.match(anonRepin.text, /token_required/));
+  check(() => assert.equal(mcpPinKeptReceipts().length, keptBeforeAuth));
+  check(() => assert.equal(mcpServerRegistry().length, regBeforeAuth));
+  const token = "rt_" + "e".repeat(24);
+  const badEnv = { RUNTIME_TOKEN: token };
+  const bad = new FormData();
+  bad.set("mcp_pin_confirm", "true");
+  bad.set("server_id", "stdio://cli/mcp-stdio.mjs");
+  bad.set("pinned_version", VER);
+  bad.set("pinned_hash", HASH);
+  const badRes = await handler(new Request(origin + "/operator", {
+    method: "POST",
+    headers: { authorization: "Bearer rt_wrong" },
+    body: bad,
+  }), badEnv);
+  const badText = await badRes.text();
+  check(() => assert.match(badText, /token_mismatch/));
+  check(() => assert.equal(mcpPinKeptReceipts().length, keptBeforeAuth));
+  const good = new FormData();
+  good.set("mcp_pin_confirm", "true");
+  good.set("mcp_server", "stdio://cli/mcp-stdio.mjs");
+  good.set("pinned_version", VER);
+  good.set("pinned_hash", HASH);
+  const goodRes = await handler(new Request(origin + "/operator", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token },
+    body: good,
+  }), badEnv);
+  const goodText = await goodRes.text();
+  check(() => assert.match(goodText, /MCP-PIN-REPIN/));
+  check(() => assert.equal(mcpPinKeptReceipts().at(-1).operator_label, MCP_PIN_OPERATOR_LABEL));
+  check(() => assert.equal(mcpServerRegistry().some((row) => row.server_id === "stdio://cli/mcp-stdio.mjs"), true));
+  const plainUi = await call("/v1/interface", "POST", { call: "runtime_ui" });
+  check(() => assert.equal(plainUi.status, 200));
+  const namedUi = await call("/v1/interface", "POST", { call: "runtime_ui", mcp_server: "nope" });
+  check(() => assert.equal(namedUi.status, 409));
+  check(() => assert.equal(namedUi.data.code, "MCP-PIN-ABSENT"));
+  check(() => assert.equal(namedUi.data.executed, false));
+  const namedOrch = await call("/v1/interface/orchestrate", "POST", { call: "runtime_ui", "server.id": "nope" });
+  check(() => assert.equal(namedOrch.status, 409));
+  check(() => assert.equal(namedOrch.data.code, "MCP-PIN-ABSENT"));
+  check(() => assert.equal(namedMcpServer({ "mcp server": "nope" }).present, true));
+  check(() => assert.equal(namedMcpServer({ "server.id": "Desk" }).id, "Desk"));
 }
 
 function held(report) {
@@ -520,14 +575,14 @@ const mutants = [
   {
     id: "drop-receipt-cap",
     apply: (text) => text.replace(
-      `  if (receipts.length > MCP_PIN_RECEIPT_CAP) {\n    receipts.splice(0, receipts.length - MCP_PIN_RECEIPT_CAP);\n  }\n`,
+      `  if (ring === refusals && refusals.length > MCP_PIN_RECEIPT_CAP) {\n    const drop = refusals.length - MCP_PIN_RECEIPT_CAP;\n    refusals.splice(0, drop);\n    evicted += drop;\n  }\n`,
       "",
     ),
   },
   {
     id: "exact-keys-only",
     apply: (text) => text.replace(
-      `return String(key == null ? "" : key).replace(/[_-]/g, "").toLowerCase();`,
+      `return String(key == null ? "" : key).replace(/[\\s._-]/g, "").toLowerCase();`,
       `return String(key == null ? "" : key);`,
     ),
   },
@@ -543,6 +598,31 @@ const mutants = [
     apply: (text) => text.replace(
       "    in_memory: true,\n    hash_linked: true,",
       "    in_memory: true,\n    sealed: true,\n    hash_linked: true,",
+    ),
+  },
+  {
+    id: "O2-anonymous-repin",
+    apply: (text) => text.replace(
+      "export async function commitOperatorRepin(request, env, fields) {\n  const auth = operatorPinAuth(request, env);\n  if (!auth.ok) {",
+      "export async function commitOperatorRepin(request, env, fields) {\n  const auth = operatorPinAuth(request, env);\n  if (false && !auth.ok) {",
+    ),
+  },
+  {
+    id: "O3-label-without-auth",
+    apply: (text) => text.replace(
+      "...(authenticated ? { operator_label: MCP_PIN_OPERATOR_LABEL } : {}),",
+      "operator_label: MCP_PIN_OPERATOR_LABEL,",
+    ),
+  },
+  {
+    id: "P10-spaced-key",
+    apply: (text) => text.replace("/[\\s._-]/g", "/[_-]/g"),
+  },
+  {
+    id: "P12-truncated-reported-ok",
+    apply: (text) => text.replace(
+      `  if (headCut) {\n    errors.push({ seq: list[0].seq, code: "MCP-PIN-TRUNCATED", evicted });\n  }\n`,
+      "",
     ),
   },
   {
@@ -598,6 +678,34 @@ async function killedPin(id, mod) {
       });
     }
     return mod.mcpPinReceipts().length !== mod.MCP_PIN_RECEIPT_CAP;
+  }
+  if (id === "O2-anonymous-repin") {
+    mod.resetMcpPinState();
+    const before = mod.mcpPinKeptReceipts().length;
+    const out = await mod.commitOperatorRepin(new Request("https://rt.example/operator", { method: "POST" }), {}, {
+      mcp_server: "stdio://cli/mcp-stdio.mjs",
+      pinned_version: VER,
+      pinned_hash: HASH,
+    });
+    return out.written === true || mod.mcpPinKeptReceipts().length !== before;
+  }
+  if (id === "O3-label-without-auth") {
+    mod.resetMcpPinState();
+    const pinned = await mod.repinServer({ server_id: "desk", pinned_version: VER, pinned_hash: HASH, confirm: true });
+    return pinned.receipt.operator_label === "Aziel Eliab";
+  }
+  if (id === "P10-spaced-key") return mod.namedMcpServer({ "mcp server": "nope" }).present !== true;
+  if (id === "P12-truncated-reported-ok") {
+    mod.resetMcpPinState();
+    for (let i = 0; i < mod.MCP_PIN_RECEIPT_CAP + 1; i += 1) {
+      await mod.callPinnedServer({
+        server_id: "p12-" + i,
+        observed: { hash: HASH, version: VER, identity: "p12" },
+        dispatch: async () => ({ ok: true }),
+      });
+    }
+    const view = await mod.verifyMcpPinReceipts();
+    return !(view.truncated === true && view.ok === false && view.errors.some((row) => row.code === "MCP-PIN-TRUNCATED"));
   }
   if (id === "exact-keys-only") return mod.namedMcpServer({ mcpServer: "nope" }).present !== true;
   if (id === "skip-name-mismatch") return mod.namedMcpServer({ mcp_server: "desk", server_id: "nope" }).mismatch !== true;

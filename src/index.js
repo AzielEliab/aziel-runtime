@@ -4550,20 +4550,16 @@ async function handleRequest(request, env, ctx) {
         const op = String(form.get("op") || "").trim();
         const fields = {};
         for (const [key, value] of form.entries()) fields[key] = value;
-        const { MCP_PIN_SPEC, namedMcpServer, repinServer, runNamedDoor, stripServerMeta } = await import("./mcp-pin.js");
+        const { MCP_PIN_SPEC, commitOperatorRepin, namedMcpServer, runNamedDoor, stripServerMeta } = await import("./mcp-pin.js");
         const named = namedMcpServer(fields);
         const wantsRepin = fields.mcp_pin_confirm === "true" || fields.mcp_pin_confirm === true;
         if (wantsRepin) {
-          const repin = await repinServer({
-            server_id: named.id || fields.server_id || fields.mcp_server,
-            pinned_version: fields.pinned_version,
-            pinned_hash: fields.pinned_hash,
-            confirm: true,
-          });
+          const repin = await commitOperatorRepin(request, env, fields);
           result = {
-            ok: repin.ok,
+            ok: repin.ok === true,
             code: repin.code,
-            line: repin.message,
+            line: String(repin.code || "") + (repin.message ? ". " + repin.message : ""),
+            written: repin.written === true,
             live: false,
             in_memory: true,
             durable: false,
@@ -5209,13 +5205,13 @@ async function handleRequest(request, env, ctx) {
       );
     }
 
-    if (url.pathname === "/v1/interface" || url.pathname === "/v1/interface/forensic") {
+    if (url.pathname === "/v1/interface" || url.pathname === "/v1/interface/forensic" || url.pathname === "/v1/interface/orchestrate") {
       const extraHeaders = authorityLinkHeaders(origin, url.pathname);
       if (request.method === "GET" || request.method === "HEAD") {
         const body = url.pathname === "/v1/interface/forensic" ? forensicTip() : runtimeUiDocument();
         return asHead(request, json(body, 200, extraHeaders));
       }
-      if (request.method !== "POST" || url.pathname !== "/v1/interface") {
+      if (request.method !== "POST" || (url.pathname !== "/v1/interface" && url.pathname !== "/v1/interface/orchestrate")) {
         return json(
           { ok: false, code: "IF-METHOD", error: "POST /v1/interface, or GET the contract or forensic tip.", executed: false, writes_public_chain: false },
           405,

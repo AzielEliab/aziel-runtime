@@ -23,6 +23,7 @@
 import { canonicalize, sha256Hex, ZERO_HASH } from "./session-core.js";
 import { serverProvenance } from "./server-provenance.js";
 import { GITHUB_VERSION } from "./version-log.js";
+import { extractRuntimeToken, sessionMutateAuth, timingSafeEqualString, tokenPresentedInQuery, tokenSecret } from "./production.js";
 
 export const MCP_PIN_SPEC = "AZRT-MCP-PIN-1.0";
 /** The check runs. This is not an AZBot CLEAR and not a LIVE law. */
@@ -44,20 +45,24 @@ const KEY_SLOT = Object.freeze({
 });
 
 const registry = new Map();
-const receipts = [];
+const kept = [];
+const refusals = [];
 let receiptSeq = 0;
+let evicted = 0;
 let sealQueue = Promise.resolve();
 
 export function resetMcpPinState() {
   registry.clear();
-  receipts.length = 0;
+  kept.length = 0;
+  refusals.length = 0;
   receiptSeq = 0;
+  evicted = 0;
   sealQueue = Promise.resolve();
 }
 
-/** Key spelling: case and `_` / `-` do not matter. The value stays case-sensitive. */
+/** Key spelling: case, space, dot, `_`, and `-` do not matter. The value stays case-sensitive. */
 export function normalizeServerKey(key) {
-  return String(key == null ? "" : key).replace(/[_-]/g, "").toLowerCase();
+  return String(key == null ? "" : key).replace(/[\s._-]/g, "").toLowerCase();
 }
 
 export function cleanServerId(raw) {
@@ -95,6 +100,17 @@ export function namedMcpServer(src) {
   return { present: true, id: hasMcp ? mcpId : serverId, mismatch: false, mcp_server: mcpId, server_id: serverId };
 }
 
+/** Copy of the server-name keys, original spelling kept. */
+export function serverNameFields(src) {
+  const out = {};
+  if (!src || typeof src !== "object" || Array.isArray(src)) return out;
+  for (const [key, value] of Object.entries(src)) {
+    if (!KEY_SLOT[normalizeServerKey(key)]) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
 /** Drop server-name keys so they are not engine payload. Normalized spellings included. */
 export function stripServerMeta(src) {
   if (!src || typeof src !== "object" || Array.isArray(src)) return {};
@@ -118,7 +134,16 @@ export function mcpServerRegistry() {
 }
 
 export function mcpPinReceipts() {
-  return receipts.map((row) => ({ ...row }));
+  return refusals.map((row) => ({ ...row }));
+}
+
+/** Re-pin receipts. Refusals do not evict this ring. */
+export function mcpPinKeptReceipts() {
+  return kept.map((row) => ({ ...row }));
+}
+
+export function mcpPinEvicted() {
+  return evicted;
 }
 
 function cleanVersion(value) {
@@ -251,8 +276,14 @@ function enqueueSeal(fn) {
 }
 
 async function writeReceipt(eventBody) {
+  const src = eventBody && typeof eventBody === "object" ? { ...eventBody } : {};
+  const authenticated = src.authenticated === true;
+  delete src.authenticated;
+  delete src.operator_label;
+  delete src.operator;
+  const ring = src.event === "repin" ? kept : refusals;
   receiptSeq += 1;
-  const prev = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;
+  const prev = ring.length ? ring[ring.length - 1].hash : ZERO_HASH;
   const body = {
     spec: MCP_PIN_SPEC,
     seq: receiptSeq,
@@ -260,14 +291,16 @@ async function writeReceipt(eventBody) {
     in_memory: true,
     hash_linked: true,
     live: MCP_PIN_LIVE,
-    operator_label: MCP_PIN_OPERATOR_LABEL,
-    ...eventBody,
+    ...(authenticated ? { operator_label: MCP_PIN_OPERATOR_LABEL } : {}),
+    ...src,
   };
   const hash = await sha256Hex(canonicalize(body));
   const receipt = { ...body, hash };
-  receipts.push(receipt);
-  if (receipts.length > MCP_PIN_RECEIPT_CAP) {
-    receipts.splice(0, receipts.length - MCP_PIN_RECEIPT_CAP);
+  ring.push(receipt);
+  if (ring === refusals && refusals.length > MCP_PIN_RECEIPT_CAP) {
+    const drop = refusals.length - MCP_PIN_RECEIPT_CAP;
+    refusals.splice(0, drop);
+    evicted += drop;
   }
   return { ...receipt };
 }
@@ -277,9 +310,13 @@ async function sealReceipt(eventBody) {
   return enqueueSeal(() => writeReceipt(eventBody));
 }
 
-export async function verifyMcpPinReceipts(rows = receipts) {
+export async function verifyMcpPinReceipts(rows = refusals) {
   const errors = [];
   const list = Array.isArray(rows) ? rows : [];
+  const headCut = list.length > 0 && list[0].prev !== ZERO_HASH;
+  if (headCut) {
+    errors.push({ seq: list[0].seq, code: "MCP-PIN-TRUNCATED", evicted });
+  }
   let prev = list.length ? list[0].prev : ZERO_HASH;
   for (const rec of list) {
     if (!rec || typeof rec !== "object") {
@@ -312,7 +349,9 @@ export async function verifyMcpPinReceipts(rows = receipts) {
     ok: errors.length === 0,
     live: MCP_PIN_LIVE,
     in_memory: true,
-    hash_linked: errors.length === 0,
+    hash_linked: errors.every((row) => row.code === "MCP-PIN-TRUNCATED"),
+    truncated: headCut,
+    evicted,
     durable: false,
     cap: MCP_PIN_RECEIPT_CAP,
     errors,
@@ -325,7 +364,59 @@ export async function verifyMcpPinReceipts(rows = receipts) {
  * A caller-supplied operator name is ignored. The stored identity is the server id.
  * This does not survive a new isolate. Not LIVE.
  */
-export async function repinServer({ server_id, pinned_version, pinned_hash, confirm } = {}) {
+/**
+ * Header-only operator token, same compare as other operator writes.
+ * Anonymous, a bad token, a query token, or a missing secret all fail closed.
+ * This does not mint a key.
+ */
+export function operatorPinAuth(request, env) {
+  if (tokenPresentedInQuery(request)) {
+    return { ok: false, status: 400, code: "TOKEN-QUERY-REFUSED", written: false };
+  }
+  const auth = sessionMutateAuth(request, env);
+  if (!auth.ok) {
+    return {
+      ok: false,
+      status: auth.status || 401,
+      code: auth.body && auth.body.code ? auth.body.code : "token_required",
+      written: false,
+    };
+  }
+  const presented = extractRuntimeToken(request);
+  const secret = tokenSecret(env);
+  if (!presented || !secret || !timingSafeEqualString(presented, secret)) {
+    return { ok: false, status: 401, code: presented ? "token_mismatch" : "token_required", written: false };
+  }
+  return { ok: true, status: 200, code: null };
+}
+
+export async function commitOperatorRepin(request, env, fields) {
+  const auth = operatorPinAuth(request, env);
+  if (!auth.ok) {
+    return {
+      ok: false,
+      written: false,
+      durable: false,
+      in_memory: true,
+      live: MCP_PIN_LIVE,
+      code: auth.code,
+      status: auth.status,
+      receipt: null,
+      executed: false,
+      message: "Re-pin needs the operator token in a header. Nothing was written.",
+    };
+  }
+  const named = namedMcpServer(fields || {});
+  return repinServer({
+    server_id: named.id || (fields && (fields.server_id || fields.mcp_server)),
+    pinned_version: fields && fields.pinned_version,
+    pinned_hash: fields && fields.pinned_hash,
+    confirm: true,
+    authenticated: true,
+  });
+}
+
+export async function repinServer({ server_id, pinned_version, pinned_hash, confirm, authenticated = false } = {}) {
   if (confirm !== true) {
     return {
       ok: false,
@@ -364,6 +455,7 @@ export async function repinServer({ server_id, pinned_version, pinned_hash, conf
     prev_pinned_version: prev ? prev.pinned_version : null,
     prev_pinned_hash: prev ? prev.pinned_hash : null,
     executed: false,
+    authenticated: authenticated === true,
   });
   registry.set(id, { pinned_version: version, pinned_hash: hash, pinned_identity: id });
   return {
