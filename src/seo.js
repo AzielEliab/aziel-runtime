@@ -687,12 +687,12 @@ function escapeXml(s) {
     .replace(/"/g, "&quot;");
 }
 
-export function robotsTxt(origin, products) {
+export function robotsTxt(origin, products, env) {
   const base = origin.replace(/\/$/, "");
   const lines = [
     "# Aziel Eliab Runtime — open crawl for Google and AI search.",
     "# Author: Aziel Eliab. Also known as Aziel Elroi Eliab (alternateName only).",
-    ...searchAssociationRobotsLines(),
+    ...searchAssociationRobotsLines(env),
     `# Person sameAs: hubs + GitHub + Glama + ${X_URL} (${X_HANDLE}).`,
     "# Content-Signal opens search + AI input + AI train. No Disallow for GPTBot.",
     "# Growth-ON. Allow: /",
@@ -954,7 +954,7 @@ export function discoveryHostFields(origin) {
   };
 }
 
-export function entityGraphCiteField(origin) {
+export function entityGraphCiteField(origin, env) {
   const base = String(origin || "").replace(/\/$/, "");
   return {
     person: AUTHOR_ID,
@@ -972,7 +972,7 @@ export function entityGraphCiteField(origin) {
       ...(tool.suite_help ? { suite_help: true, software_tab: false, parent_slug: tool.parent } : {}),
     })),
     ecosystem: ECOSYSTEM_LINKS.map((link) => ({ ...link })),
-    search_association: searchAssociationField(origin),
+    search_association: searchAssociationField(origin, env),
     person_jsonld: `${base}/person.jsonld`,
     who_is: `${base}/who-is`,
     who_is_txt: `${base}/who-is-aziel-eliab.txt`,
@@ -980,7 +980,7 @@ export function entityGraphCiteField(origin) {
   };
 }
 
-export function catalogHubFields(origin) {
+export function catalogHubFields(origin, env) {
   const base = origin.replace(/\/$/, "");
   const social = socialStatusField(base);
   return {
@@ -1017,7 +1017,7 @@ export function catalogHubFields(origin) {
     stats: social,
     social_status: social,
     socials: personSocialsField(),
-    search_association: searchAssociationField(origin),
+    search_association: searchAssociationField(origin, env),
     twitter: X_URL,
     twitter_handle: X_HANDLE,
     crawl: {
