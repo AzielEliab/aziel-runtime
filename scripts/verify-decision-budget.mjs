@@ -107,6 +107,8 @@ ok(normalizeBudget({ max_refusal_rate: 0.1 }).max_refusal_rate_ppm === 100000, "
 ok(normalizeBudget({ max_refusal_rate: { num: 1, den: 10 } }).max_refusal_rate_ppm === 100000, "1/10 matches 0.1");
 ok(normalizeBudget({ max_checkpoint_miss_rate: 0.01 }).max_checkpoint_miss_rate_ppm === 10000, "checkpoint-miss cap converts");
 ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_rate: 2 }) === null, "a tally is not a budget");
+ok(normalizeBudget({ max_refusal_rate: 0 }).max_refusal_rate_ppm === 0, "a zero cap is a real cap");
+ok(normalizeBudget({ max_refusal_rate: 0.1, not_a_cap: 1 }) === null, "an unknown budget key is refused");
 
 // Clean run: one refusal in twenty stays inside a 10% refusal cap.
 {
@@ -1044,6 +1046,93 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   const hourRows = await readBudget(other, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
   const hourGate = await canaryGate(hourRows, "agent-strict", anchor({ ledger: other, budget: { max_refusal_rate: 1 } }, T0 + 1));
   ok(hourGate.promote === true && hourGate.canary_hold === false, "a report for another window is not this window's cap");
+}
+
+// A decision_id used by another version still seals, and the refusal counts.
+{
+  const ledger = createLedger();
+  const other = await recordDecision(ledger, { agent_version: "v2", class: "action", now: T0, decision_id: "shared" });
+  ok(other.ok === true, "v2 seals the shared id");
+  for (const [id, at] of [["v1-a", 1], ["v1-b", 2]]) {
+    const recorded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + at, decision_id: id });
+    ok(recorded.ok === true, "v1 action seals");
+  }
+  const refusal = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 3, decision_id: "shared" });
+  ok(refusal.ok === true && refusal.written === true, "a cross-version id is a different decision");
+  const budget = { max_refusal_rate: 0.2 };
+  const report = await readBudget(ledger, { window_ms: HOUR, budget });
+  const row = report.rows.find((item) => item.agent_version === "v1");
+  ok(row && row.refusals === 1 && row.total_actions === 3 && row.over_budget === true, "v1's refusal rate is one third");
+  const gate = await canaryGate(report, "v1", anchor({ ledger, budget }, T0 + 1));
+  ok(gate.promote === false && gate.canary_hold === true, "a cross-version id collision does not hide the refusal");
+  const again = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 4, decision_id: "shared" });
+  ok(again.code === "BUDGET-DUP-ID" && again.written === false, "the same version and class still dedupes");
+}
+
+// NEW37: a sealed lax report does not erase a stricter caller cap.
+{
+  const ledger = createLedger();
+  for (const row of [...many("agent-caller", "action", 2, T0), ...many("agent-caller", "refusal", 1, T0 + 2)]) {
+    const recorded = await recordDecision(ledger, row);
+    ok(recorded.ok === true, "caller-cap prefix seals");
+  }
+  const sealed = await sealBudgetReport(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 }, now: T0 + 10 });
+  ok(sealed.ok === true && sealed.over_budget === false, "the sealed report is under the lax cap");
+  const loose = await readBudget(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
+  const gate = await canaryGate(loose, "agent-caller", anchor({ ledger, budget: { max_refusal_rate: 0.2 } }, T0 + 1));
+  ok(loose.promote === true && gate.promote === false && gate.canary_hold === true, "a stricter caller cap still applies after a report is sealed");
+}
+
+// NEW12: cap 0 is over budget as soon as a numerator is sealed.
+{
+  const ledger = createLedger();
+  await recordDecision(ledger, { agent_version: "agent-zero", class: "action", now: T0, decision_id: "z-a" });
+  await recordDecision(ledger, { agent_version: "agent-zero", class: "refusal", now: T0 + 1, decision_id: "z-r" });
+  const budget = { max_refusal_rate: 0 };
+  const report = await readBudget(ledger, { window_ms: HOUR, budget });
+  const gate = await canaryGate(report, "agent-zero", anchor({ ledger, budget }, T0 + 1));
+  ok(report.rows[0].over_budget === true && gate.promote === false && gate.over_budget === true && gate.code !== "BUDGET-BAD-BUDGET", "a zero cap holds");
+  const sealed = await sealBudgetReport(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 }, now: T0 + 5 });
+  ok(sealed.ok === true && sealed.over_budget === false, "a lax report does not see the zero cap");
+  const loose = await readBudget(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
+  const still = await canaryGate(loose, "agent-zero", anchor({ ledger, budget: { max_refusal_rate: 0 } }, T0 + 1));
+  ok(still.promote === false && still.canary_hold === true, "a later cap does not erase a zero cap");
+}
+
+// NEW30: a refusal dropped by the total cap still seals a marker.
+{
+  const classes = ["action", "refusal", "rollback", "checkpoint_miss", "reversed"];
+  const ledger = createLedger();
+  for (let i = 0; i < DECISION_SEAL_CAP.total; i++) {
+    const recorded = await recordDecision(ledger, {
+      agent_version: `agent-total-${i}`,
+      class: classes[i % classes.length],
+      now: T0 + i,
+      decision_id: `tot-${i}`,
+    });
+    if (!recorded.ok) throw new Error("total fill " + recorded.code);
+  }
+  const dropped = await recordDecision(ledger, { agent_version: "agent-total-0", class: "refusal", now: T0 + 200, decision_id: "tot-drop" });
+  ok(dropped.code === "BUDGET-SEAL-CAP" && dropped.cap === "total" && dropped.drop_sealed === true && dropped.written === false, "a total-cap drop seals a marker");
+  const later = await recordDecision(ledger, { agent_version: "agent-total-0", class: "action", now: T0 + 60000, decision_id: "tot-later" });
+  ok(later.ok === true, "the next minute can still seal an action");
+  const budget = { max_refusal_rate: 1 };
+  const report = await readBudget(ledger, { window_ms: 60000, budget });
+  const gate = await canaryGate(report, "agent-total-0", {
+    now: T0 + 60000,
+    ledger,
+    window_ms: 60000,
+    budget,
+    expected_tip: ledger.tip,
+    expected_length: ledger.sealed_length,
+  });
+  ok(gate.promote === false && gate.code === "BUDGET-CAP-DROP", "a total-cap marker holds the next minute");
+}
+
+// NEW39: an unknown key next to a real cap is refused.
+{
+  const bad = await readBudget(createLedger(), { window_ms: HOUR, budget: { max_refusal_rate: 0.1, not_a_cap: 1 } });
+  ok(bad.code === "BUDGET-BAD-BUDGET" && bad.promote === false, "an unknown budget key does not reach the gate");
 }
 
 // Session seals from before this kind still verify.

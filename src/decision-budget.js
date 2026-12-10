@@ -533,8 +533,9 @@ export async function verifyDecisionChain(ledger) {
       const shape = decisionShapeError(rec);
       if (shape) errors.push({ seq, error: shape });
       if (rec.decision_id) {
-        if (seenIds.has(rec.decision_id)) errors.push({ seq, error: "DECISION-DUP-ID" });
-        seenIds.add(rec.decision_id);
+        const dupKey = `${rec.agent_version}\0${rec.decision_class}\0${rec.decision_id}`;
+        if (seenIds.has(dupKey)) errors.push({ seq, error: "DECISION-DUP-ID" });
+        seenIds.add(dupKey);
       }
       decisions.push(rec);
     }
@@ -644,8 +645,13 @@ async function recordDecisionLocked(ledger, input) {
   if (gap) return fail(gap, "the stored tip does not match the verified chain", { chain_ok: true });
   for (const rec of ledger.receipts) {
     if (!rec || rec.event !== "decision") continue;
-    if (decision_id && rec.decision_id === decision_id) {
-      return fail("BUDGET-DUP-ID", "decision_id is already sealed", { chain_ok: true });
+    if (
+      decision_id &&
+      rec.decision_id === decision_id &&
+      rec.agent_version === agent_version &&
+      rec.decision_class === decision_class
+    ) {
+      return fail("BUDGET-DUP-ID", "decision_id is already sealed for this version and class", { chain_ok: true });
     }
   }
   const cap = capRefuse(ledger.receipts, minuteOf(stamp.clock), [agent_version], decision_class);
