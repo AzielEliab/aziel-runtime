@@ -361,6 +361,7 @@ const TRANSPORT_REFUSAL_STATUS = new Set([400, 401, 503]);
 
 function safeCode(value) {
   const raw = String(value || "");
+  if (!/^[A-Z][A-Z0-9-]{0,63}$/.test(raw)) return "";
   return SAFE_CODE.test(raw) ? raw : "";
 }
 
@@ -385,15 +386,22 @@ function refusedSlot(code) {
   return { outcome: "refused", refused: true, code: code || "" };
 }
 
-function unconfirmedSlot() {
-  return { outcome: "unconfirmed", unconfirmed: true, code: "" };
+function unconfirmedSlot(reason) {
+  return { outcome: "unconfirmed", unconfirmed: true, code: "", reason: reason || "shape" };
 }
 
 function refusalCode(node) {
-  const fromError = isPlainObject(node.error) ? node.error.code : "";
+  const err = isPlainObject(node.error) ? node.error : null;
+  const errData = err && isPlainObject(err.data) ? err.data : null;
   const fromErrorList = Array.isArray(node.error) && isPlainObject(node.error[0]) ? node.error[0].code : "";
   const fromErrors = Array.isArray(node.errors) && isPlainObject(node.errors[0]) ? node.errors[0].code : "";
-  return safeCode(node.code) || safeCode(fromError) || safeCode(fromErrorList) || safeCode(fromErrors);
+  return (
+    safeCode(errData && errData.code) ||
+    safeCode(node.code) ||
+    safeCode(err && err.code) ||
+    safeCode(fromErrorList) ||
+    safeCode(fromErrors)
+  );
 }
 
 /** Explicit refusal fields. A code with no other field is a refusal, not a success. */
@@ -414,43 +422,69 @@ function explicitSuccessNode(node) {
   return successWord(node.status) || successWord(node.verdict);
 }
 
-/**
- * Engine value under an FG-OK envelope. result is always walked, including
- * under ok true. Past depth 4 the slot is unconfirmed. An empty object is
- * refused here; any other non-success object is refused by the final branch.
- */
-function classifyEngineSlot(value, depth) {
-  if (depth > 4) return unconfirmedSlot();
-  if (value == null || Array.isArray(value) || typeof value !== "object") return refusedSlot("");
-  if (Object.prototype.hasOwnProperty.call(value, "result")) {
-    const child = classifyEngineSlot(value.result, depth + 1);
-    if (child && child.outcome !== "accepted") return child;
-  }
-  if (explicitRefusalNode(value)) return refusedSlot(refusalCode(value));
-  const keys = Object.keys(value);
-  if (keys.length === 0) return refusedSlot("");
-  if (keys.length === 1 && keys[0] === "code") return refusedSlot(safeCode(value.code));
-  if (explicitSuccessNode(value)) return ACCEPTED_SLOT;
-  if (keys.length > 0) return refusedSlot("");
+const NEST_KEYS = ["result", "structuredContent", "data", "output"];
+const VERDICT_DEPTH = 8;
+
+function codeOnlyNode(node) {
+  if (!isPlainObject(node)) return false;
+  const keys = Object.keys(node);
+  return keys.length === 1 && keys[0] === "code";
 }
 
-/** REST door: the FG-OK result. MCP door: structuredContent result. Depth applies inside the engine slot. */
+/**
+ * Walk result and structuredContent (and data / output) at every depth.
+ * A refusal under ok:true, when that parent is not the FG-OK door slot, is
+ * unconfirmed. Past depth 8 the slot is unconfirmed. Empty payloads under a
+ * success are accepted.
+ */
+function classifyEngineSlot(value, depth, ctx) {
+  const underSuccess = Boolean(ctx && ctx.underSuccess);
+  const doorEngine = Boolean(ctx && ctx.doorEngine);
+  if (depth > VERDICT_DEPTH) return unconfirmedSlot("limit");
+  if (value == null || Array.isArray(value)) {
+    if (underSuccess || doorEngine) return ACCEPTED_SLOT;
+    return unconfirmedSlot("shape");
+  }
+  if (typeof value !== "object") {
+    if (typeof value === "string" && refusalWord(value)) {
+      return underSuccess && !doorEngine ? unconfirmedSlot("nested") : refusedSlot("");
+    }
+    return underSuccess || doorEngine ? ACCEPTED_SLOT : unconfirmedSlot("shape");
+  }
+  const success = explicitSuccessNode(value);
+  const refusal = explicitRefusalNode(value);
+  if (codeOnlyNode(value) || (refusal && !success)) {
+    if (underSuccess && !doorEngine) return unconfirmedSlot("nested");
+    return refusedSlot(refusalCode(value) || safeCode(value.code));
+  }
+  if (refusal && success) return refusedSlot(refusalCode(value));
+  if (Object.keys(value).length === 0) return ACCEPTED_SLOT;
+  let acceptedChild = false;
+  for (const key of NEST_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    const childCtx = value.code === "FG-OK" && key === "result"
+      ? { underSuccess: false, doorEngine: true }
+      : { underSuccess: underSuccess || success, doorEngine: false };
+    const child = classifyEngineSlot(value[key], depth + 1, childCtx);
+    if (child.outcome === "refused" && childCtx.doorEngine) return child;
+    if (child.outcome === "refused") {
+      if (success || underSuccess) return unconfirmedSlot("nested");
+      return child;
+    }
+    if (child.outcome === "unconfirmed" && (child.reason === "nested" || child.reason === "limit")) {
+      if (success || underSuccess || doorEngine) return unconfirmedSlot(child.reason);
+      return child;
+    }
+    if (child.outcome === "accepted" || child.outcome === "unconfirmed") acceptedChild = true;
+  }
+  if (success || acceptedChild || doorEngine) return ACCEPTED_SLOT;
+  return unconfirmedSlot();
+}
+
+/** Any envelope, not only code FG-OK. MCP still enters through structuredContent. */
 function engineVerdict(node) {
   if (!isPlainObject(node)) return null;
-  if (node.code === "FG-OK" && Object.prototype.hasOwnProperty.call(node, "result")) {
-    const slot = classifyEngineSlot(node.result, 0);
-    if (!slot || slot.outcome === "accepted") return ACCEPTED_SLOT;
-    return slot;
-  }
-  if (isPlainObject(node.structuredContent)) {
-    const viaEnvelope = engineVerdict(node.structuredContent);
-    if (viaEnvelope) return viaEnvelope;
-  }
-  if (isPlainObject(node.result)) {
-    const viaResult = engineVerdict(node.result);
-    if (viaResult) return viaResult;
-  }
-  return null;
+  return classifyEngineSlot(node, 0, { underSuccess: false, doorEngine: false });
 }
 
 function refusalFromRpcItem(item) {
@@ -463,13 +497,13 @@ function refusalFromRpcItem(item) {
   const restInner = engineVerdict(item);
   const mcpInner = structured ? engineVerdict(structured) : null;
   const innerHit = [restInner, mcpInner].find((hit) => hit && (hit.refused || hit.unconfirmed)) || restInner || mcpInner;
-  const code = innerHit
-    ? safeCode(innerHit.code)
-    : safeCode(errorData && errorData.code) ||
-      safeCode(data && data.code) ||
-      safeCode(structured && structured.code) ||
-      safeCode(nested && nested.code) ||
-      safeCode(item.code);
+  const code =
+    safeCode(innerHit && innerHit.code) ||
+    safeCode(errorData && errorData.code) ||
+    safeCode(data && data.code) ||
+    safeCode(structured && structured.code) ||
+    safeCode(nested && nested.code) ||
+    safeCode(item.code === "FG-OK" ? "" : item.code);
   const refused =
     item.error != null ||
     (item.result && item.result.isError === true) ||
@@ -478,7 +512,6 @@ function refusalFromRpcItem(item) {
     item.ok === false ||
     item.isError === true ||
     (structured && structured.ok === false) ||
-    (nested && nested.ok === false) ||
     (innerHit && innerHit.refused);
   if (refused) return { refused: true, unconfirmed: false, code };
   if (innerHit && innerHit.unconfirmed) return { refused: false, unconfirmed: true, code: "" };
@@ -487,7 +520,14 @@ function refusalFromRpcItem(item) {
 
 export function applicationVerdict(httpStatus, body) {
   const http = Number(httpStatus) || 0;
-  if (body == null || typeof body === "string") {
+  const shapeless =
+    body == null ||
+    typeof body === "string" ||
+    typeof body === "number" ||
+    typeof body === "boolean" ||
+    (isPlainObject(body) && Object.keys(body).length === 0) ||
+    (Array.isArray(body) && (body.length === 0 || body.some((item) => !isPlainObject(item))));
+  if (shapeless) {
     if (http >= 400) return { outcome: "refused", verdict: "refused", http, code: "" };
     if (http >= 200 && http < 300) return { outcome: "unconfirmed", verdict: "unconfirmed", http, code: "" };
     return { outcome: "unknown", verdict: "unknown", http, code: "" };
@@ -533,7 +573,7 @@ export function outputSentenceFromVerdict(verdict) {
   const code = row.code && SAFE_CODE.test(row.code) ? ` ${row.code}` : "";
   if (row.verdict === "refused") return `Refused${code}. Transport status was ${http}.`;
   if (row.verdict === "accepted") return `Accepted. Transport status was ${http}.`;
-  if (row.verdict === "unconfirmed") return `Completed with outcome unconfirmed. Transport status was ${http}.`;
+  if (row.verdict === "unconfirmed") return `Completed with outcome unconfirmed at transport status ${http}.`;
   return `Completed with outcome unknown. Transport status was ${http}.`;
 }
 

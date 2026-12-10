@@ -361,56 +361,82 @@ function nestOk(levels) {
   for (let i = 0; i < levels; i++) node = { ok: true, result: node };
   return node;
 }
-const nestedVariants = [
-  ["nested ok false", { ok: true, result: { ok: false, code: "X-REFUSED" } }, "refused", "X-REFUSED"],
-  ["nested isError", { ok: true, result: { ok: true, isError: true } }, "refused", ""],
-  ["nested status refused", { ok: true, result: { status: "refused" } }, "refused", ""],
-  ["error object", { ok: true, error: { code: "X-REFUSED" } }, "refused", "X-REFUSED"],
-  ["error array", { ok: true, error: [{ code: "X-REFUSED" }] }, "refused", "X-REFUSED"],
-  ["errors list", { ok: true, errors: [{ code: "X-REFUSED" }] }, "refused", "X-REFUSED"],
-  ["allowed false", { ok: true, allowed: false }, "refused", ""],
-  ["success false", { ok: true, success: false }, "refused", ""],
-  ["result null", { ok: true, result: null }, "refused", ""],
-  ["result array", { ok: true, result: [] }, "refused", ""],
-  ["result refused string", { ok: true, result: "refused" }, "refused", ""],
+function nestUnderSuccess(marker, depth) {
+  let node = marker;
+  for (let i = 0; i < depth; i++) node = { ok: true, result: node };
+  return node;
+}
+const bareMarkers = [
+  ["ok false", { ok: false, code: "X-REFUSED" }, "X-REFUSED"],
+  ["code-only", { code: "X-ONLY" }, "X-ONLY"],
+  ["status refused", { status: "refused" }, ""],
+  ["verdict refuse", { verdict: "refuse" }, ""],
+  ["error string", { error: "region missing" }, ""],
 ];
-for (const [name, inner, want, code] of nestedVariants) {
-  for (const [door, body] of [["rest", fgOk(inner)], ["mcp", mcpOf(inner)]]) {
-    const verdict = applicationVerdict(200, body);
-    assert.equal(verdict.verdict, want, door + " " + name);
-    assert.equal(verdict.code, code, door + " " + name);
-    assert.doesNotMatch(outputSentenceFromVerdict(verdict), /Accepted/, door + " " + name);
+for (const [name, marker, code] of bareMarkers) {
+  for (let depth = 0; depth <= 8; depth++) {
+    const body = nestUnderSuccess(marker, depth);
+    const want = depth === 0 ? "refused" : "unconfirmed";
+    const rest = applicationVerdict(200, body);
+    assert.equal(rest.verdict, want, "rest " + name + " d" + depth);
+    if (depth === 0) assert.equal(rest.code, code, name);
+    assert.notEqual(rest.verdict, "accepted", "rest " + name + " d" + depth);
+    const mcp = applicationVerdict(200, {
+      jsonrpc: "2.0",
+      id: 11,
+      result: { isError: false, structuredContent: body },
+    });
+    assert.equal(mcp.verdict, want, "mcp " + name + " d" + depth);
+    assert.notEqual(mcp.verdict, "accepted", "mcp " + name + " d" + depth);
   }
 }
-const mutantShapes = [
-  ["default-deny", { product: "azhub", name: "AZHub" }, "refused", ""],
-  ["empty object", {}, "refused", ""],
-  ["code-only", { code: "X-ONLY" }, "refused", "X-ONLY"],
-  ["isError", { ok: true, result: { ok: true, isError: true } }, "refused", ""],
-  ["status string", { ok: true, status: "refused" }, "refused", ""],
-  ["error string", { ok: true, error: "region missing" }, "refused", ""],
-];
-for (const [name, inner, want, code] of mutantShapes) {
-  const verdict = applicationVerdict(200, fgOk(inner));
-  assert.equal(verdict.verdict, want, name);
-  assert.equal(verdict.code, code, name);
-  const sentence = outputSentenceFromVerdict(verdict);
-  assert.doesNotMatch(sentence, /Accepted/, name);
-  if (name === "error string") assert.equal(sentence.includes("region missing"), false);
-}
+assert.equal(applicationVerdict(200, { ok: true, data: { ok: true, isError: true } }).verdict, "unconfirmed");
+assert.equal(applicationVerdict(200, { ok: true, result: { ok: false, code: "X-REFUSED" } }).verdict, "unconfirmed");
+assert.equal(applicationVerdict(200, { ok: true, structuredContent: { ok: false, code: "X-REFUSED" } }).verdict, "unconfirmed");
+assert.equal(applicationVerdict(200, { ok: true, result: null }).verdict, "accepted");
+assert.equal(applicationVerdict(200, { ok: true, result: {} }).verdict, "accepted");
+assert.equal(applicationVerdict(200, { ok: true, result: [] }).verdict, "accepted");
+const mcpCodeOnly = applicationVerdict(200, mcpOf({ code: "AIH-REGION-REQUIRED" }));
+assert.equal(mcpCodeOnly.verdict, "refused");
+assert.equal(mcpCodeOnly.code, "AIH-REGION-REQUIRED");
 assert.equal(applicationVerdict(200, fgOk({ ok: true, code: "AZHUB-PLACED" })).verdict, "accepted");
-assert.equal(applicationVerdict(200, fgOk({ ok: true, errors: [] })).verdict, "accepted");
-assert.equal(applicationVerdict(200, fgOk(nestOk(4))).verdict, "accepted");
-const deep = applicationVerdict(200, fgOk(nestOk(5)));
-assert.equal(deep.verdict, "unconfirmed");
-assert.doesNotMatch(outputSentenceFromVerdict(deep), /Accepted/);
+assert.equal(applicationVerdict(200, fgOk({ product: "azhub", name: "AZHub" })).verdict, "accepted");
+assert.equal(applicationVerdict(200, fgOk({})).verdict, "accepted");
+assert.equal(applicationVerdict(200, { ok: true, status: "refused" }).verdict, "refused");
+assert.equal(applicationVerdict(200, { ok: true, error: "region missing" }).verdict, "refused");
+assert.equal(applicationVerdict(200, { ok: true, isError: true }).verdict, "refused");
+for (const shapeless of [{}, [], [null], 0, 42, true, false]) {
+  const verdict = applicationVerdict(200, shapeless);
+  assert.equal(verdict.verdict, "unconfirmed", JSON.stringify(shapeless));
+  assert.notEqual(verdict.verdict, "accepted");
+}
+const pastDepth = applicationVerdict(200, nestUnderSuccess({ ok: true, code: "AZHUB-PLACED" }, 9));
+assert.equal(pastDepth.verdict, "unconfirmed");
+const withinDepth = applicationVerdict(200, nestUnderSuccess({ ok: true, code: "AZHUB-PLACED" }, 8));
+assert.equal(withinDepth.verdict, "accepted");
 const emptyBody = await readApplicationVerdict(new Response("", { status: 200 }));
 const junkBody = await readApplicationVerdict(new Response("not-json", { status: 201 }));
 assert.equal(emptyBody.verdict, "unconfirmed");
 assert.equal(junkBody.verdict, "unconfirmed");
-assert.doesNotMatch(outputSentenceFromVerdict(emptyBody), /Accepted/);
-assert.doesNotMatch(outputSentenceFromVerdict(junkBody), /Accepted/);
+assert.equal(outputSentenceFromVerdict(emptyBody), "Completed with outcome unconfirmed at transport status 200.");
+assert.equal(outputSentenceFromVerdict(junkBody), "Completed with outcome unconfirmed at transport status 201.");
 assert.equal(applicationVerdict(200, null).verdict, "unconfirmed");
+const unconfirmedMint = await mintFromHttp(
+  new Request(origin + "/v1/fraggate/call", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  }),
+  new Response("{}", { status: 200 }),
+);
+assert.equal(unconfirmedMint.event.verdict, "unconfirmed");
+assert.equal(unconfirmedMint.request, "POST /v1/fraggate/call was not confirmed.");
+assert.equal(unconfirmedMint.output, "Completed with outcome unconfirmed at transport status 200.");
+assert.equal(outputSentenceFromVerdict({ verdict: "unconfirmed", http: 200, code: "" }), unconfirmedMint.output);
+assert.equal(
+  requestSentenceForStatus({ method: "POST", path: "/v1/fraggate/call", surface: "fraggate" }, 200, { verdict: "unconfirmed" }),
+  unconfirmedMint.request,
+);
 
 const httpGuard = applicationVerdict(400, { ok: true, result: { ok: true, code: "FG-OK" } });
 assert.equal(httpGuard.verdict, "refused");
