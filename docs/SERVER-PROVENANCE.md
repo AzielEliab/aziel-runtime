@@ -45,3 +45,9 @@ Path privacy (`privatePath`): a path is kept only if it is exactly `<root>/<file
 A stdio CLI upgrade (a new `aziel-runtime-mcp` version) changes the module file hash, so it is expected to show as `SERVER-DRIFT`; check `server_basis.module_sha256` against the release you installed.
 `server_hash` is the sha256 of `server_basis`. On the hosted Worker that basis is deploy identity + tool digest, so it is not a hash of the code bytes. In stdio `--local` mode the basis includes `module_sha256`, which is a byte hash of the resolved module file, plus the tool digest.
 Receipts are hash-linked and sealed, not signed.
+
+RIB-073 (`docs/MCP-PIN.md`) reuses this observation for a named call only. The pin
+check is opt-in and observes this process. On stdio the pin hash is the startup
+entry file only. On the Worker it is the deploy identity, not the bundle bytes.
+Verify-time `SERVER-DRIFT` is unchanged. The pin check runs. It is not an AZBot
+CLEAR and it is not a LIVE law. The pin registry is process-local.

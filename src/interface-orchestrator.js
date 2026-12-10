@@ -38,6 +38,7 @@ import {
 } from "./ai-desks.js";
 import { LIVE_LIBRARY_INDEX } from "./engines/aziel-corpus/tip-pack.js";
 import { LIVE_OPS } from "./fraggate/registry.js";
+import { MCP_PIN_SPEC, runNamedDoor, serverNameFields } from "./mcp-pin.js";
 import {
   appendActReceipt,
   fetchCorpusTip,
@@ -893,6 +894,7 @@ async function handleMeshRoute(call, input, link, opts) {
       slug: decision.slug,
       op: decision.op,
       payload: decision.payload,
+      ...serverNameFields(input),
       confirm: true,
       request_id: link.request_id,
       attempt_n: link.attempt_n,
@@ -943,6 +945,22 @@ async function handleMeshRoute(call, input, link, opts) {
 export async function orchestrate(input, opts = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return fail(400, "IF-BAD-INPUT", "Body must be a JSON object.");
+  }
+  const namedPin = await runNamedDoor({
+    src: input,
+    env: opts.env || null,
+    tool: typeof input.op === "string" ? input.op : "interface",
+    slug: typeof input.slug === "string" ? input.slug : "interface",
+    dispatch: async () => ({ pin_ok: true }),
+  });
+  if (namedPin && namedPin.spec === MCP_PIN_SPEC && namedPin.refusal_receipt) {
+    return fail(409, namedPin.code, namedPin.message, {
+      executed: false,
+      written: false,
+      expected_hash: namedPin.expected_hash ?? null,
+      observed_hash: namedPin.observed_hash ?? null,
+      refusal_receipt: namedPin.refusal_receipt,
+    });
   }
   const secret = walkSecrets(input);
   if (secret) {
@@ -1232,6 +1250,7 @@ export async function orchestrate(input, opts = {}) {
       slug: dispatchPlan.slug,
       op: dispatchPlan.op,
       payload,
+      ...serverNameFields(input),
       request_id: link.request_id,
       attempt_n: link.attempt_n,
       parent_receipt_id: link.parent_receipt_id,
