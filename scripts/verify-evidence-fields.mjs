@@ -122,13 +122,13 @@ const codes = (v) => v.errors.map((e) => e.error);
 // HTTP door seals evidence unchecked and binds the policy.
 {
   const handler = (await import("../src/index.js")).default.fetch;
-  const env = { SESSION: memorySessionNamespace({}) };
-  const call = (p, body) => handler(new Request("https://rt.example" + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), env);
+  const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
+  const call = (p, body) => handler(new Request("https://rt.example" + p, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, body: JSON.stringify(body) }), env);
   const open = await (await call("/v1/session/open", {})).json();
   const res = await call(`/v1/session/${open.session.id}/exec`, { slug: "foldlock", op: "health", payload: {}, evidence: { effect: { observer: "ci", observation_hash: "a".repeat(64), status: "verified" } } });
   const j = await res.json();
   const rec = j.receipt || (j.session_receipt) || j;
-  const recs = (await (await handler(new Request(`https://rt.example/v1/session/${open.session.id}/receipts`), env)).json()).receipts;
+  const recs = (await (await handler(new Request(`https://rt.example/v1/session/${open.session.id}/receipts`, { headers: { authorization: "Bearer local-operator-token" } }), env)).json()).receipts;
   const ex = recs.find((x) => x.event === "exec");
   assert.ok(ex, JSON.stringify(rec).slice(0, 300));
   assert.match(ex.policy_hash, /^[a-f0-9]{64}$/); assert.equal(ex.policy_receipt_ref, recs[0].hash);

@@ -238,8 +238,8 @@ async function reseal(receipts) {
   assert.equal(isSessionMutatePath("/v1/session/" + "sess_" + "a".repeat(32) + "/aer", "GET"), false);
   const handler = (await import("../src/index.js")).default.fetch;
   const { memorySessionNamespace } = await import("../src/session-do.js");
-  const env = { SESSION: memorySessionNamespace({}) };
-  const call = (method, path, body) => handler(new Request("https://rt.example" + path, { method, headers: { "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify(body || {}) } : {}) }), env);
+  const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
+  const call = (method, path, body) => handler(new Request("https://rt.example" + path, { method, headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, ...(method === "POST" ? { body: JSON.stringify(body || {}) } : {}) }), env);
   const open = await (await call("POST", "/v1/session/open", {})).json();
   const sid = open.session.id;
   const ran = await (await call("POST", `/v1/session/${sid}/exec`, { slug: "foldlock", op: "health", payload: {} })).json();
@@ -274,7 +274,7 @@ async function reseal(receipts) {
   const gated = { SESSION: memorySessionNamespace({}), REQUIRE_TOKEN: "1", RUNTIME_TOKEN: "rt_" + "d".repeat(40) };
   const noTok = await handler(new Request(`https://rt.example/v1/session/${sid}/aer`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), gated);
   assert.equal(noTok.status, 401);
-  const read = await handler(new Request(`https://rt.example/v1/session/${sid}/aer`, { method: "GET" }), gated);
+  const read = await handler(new Request(`https://rt.example/v1/session/${sid}/aer`, { method: "GET", headers: { authorization: "Bearer " + gated.RUNTIME_TOKEN } }), gated);
   assert.equal(read.status, 404, "a different session namespace has no such session; it does not invent one");
   n++;
 }

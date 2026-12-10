@@ -125,28 +125,31 @@ assert.ok(RATE_ANON_MUTATE_PER_MIN >= 1);
 assert.equal(clientIp(new Request(origin + "/", { headers: { "CF-Connecting-IP": "1.2.3.4" } })), "1.2.3.4");
 
 const devGate = tokenGateState({});
-assert.equal(devGate.mutate_requires_token, false);
+assert.equal(devGate.mutate_requires_token, true);
+assert.equal(devGate.mutate_blocked, true);
+assert.equal(devGate.privileged_fail_closed, true);
 assert.equal(devGate.ready_blocked, false);
 assert.equal(tokenGateState({ REQUIRE_TOKEN: "1" }).ready_blocked, true);
 assert.equal(tokenGateState({ REQUIRE_TOKEN: "1", RUNTIME_TOKEN: "x" }).ready_blocked, false);
-assert.equal(tokenGateState({ RUNTIME_TOKEN: "x" }).mutate_requires_token, false);
+assert.equal(tokenGateState({ RUNTIME_TOKEN: "x" }).mutate_requires_token, true);
+assert.equal(tokenGateState({ REQUIRE_TOKEN: "0", RUNTIME_TOKEN: "x" }).mutate_blocked, false);
 assert.equal(tokenGateState({ REQUIRE_TOKEN: "1", RUNTIME_TOKEN: "x" }).mutate_requires_token, true);
 
-assert.equal(authorityTokenLabel({}), "optional-on-session-mutate");
-assert.equal(authoritySnapshot().token, "optional-on-session-mutate");
-assert.equal(authorityTokenLabel({ RUNTIME_TOKEN: "x" }), "optional-on-session-mutate");
-assert.equal(authorityTokenLabel({ REQUIRE_TOKEN: "0" }), "optional-on-session-mutate");
-assert.equal(authorityTokenLabel({ REQUIRE_TOKEN: "false" }), "optional-on-session-mutate");
-assert.equal(authorityTokenLabel({ REQUIRE_TOKEN: "no" }), "optional-on-session-mutate");
+assert.equal(authorityTokenLabel({}), "required-on-privileged");
+assert.equal(authoritySnapshot().token, "required-on-privileged");
+assert.equal(authorityTokenLabel({ RUNTIME_TOKEN: "x" }), "required-on-privileged");
+assert.equal(authorityTokenLabel({ REQUIRE_TOKEN: "0" }), "required-on-privileged");
+assert.equal(authorityTokenLabel({ REQUIRE_TOKEN: "false" }), "required-on-privileged");
+assert.equal(authorityTokenLabel({ REQUIRE_TOKEN: "no" }), "required-on-privileged");
 for (const flag of ["1", "true", "yes", 1, true]) {
-  assert.equal(authorityTokenLabel({ REQUIRE_TOKEN: flag }), "required-on-session-mutate", String(flag));
+  assert.equal(authorityTokenLabel({ REQUIRE_TOKEN: flag }), "required-on-privileged", String(flag));
   assert.equal(
     authoritySnapshot([], { REQUIRE_TOKEN: flag, RUNTIME_TOKEN: "x" }).token,
-    "required-on-session-mutate",
+    "required-on-privileged",
     String(flag),
   );
 }
-assert.equal(authoritySnapshot([], { REQUIRE_TOKEN: "1" }).token, "required-on-session-mutate");
+assert.equal(authoritySnapshot([], { REQUIRE_TOKEN: "1" }).token, "required-on-privileged");
 
 const noBind = evaluateReady({});
 assert.equal(noBind.status, 503);
@@ -208,10 +211,10 @@ assert.equal(readyTok.status, 503);
 assert.equal(readyTok.data.code, "token_not_configured");
 assert.equal(readyTok.data.require_token, true);
 assert.equal(readyTok.data.token_configured, false);
-assert.equal(readyTok.data.authoritySnapshot.token, "required-on-session-mutate");
+assert.equal(readyTok.data.authoritySnapshot.token, "required-on-privileged");
 const healthRequire = await jsonReq(envRequire, "/v1/health", "GET");
 assert.equal(healthRequire.status, 200);
-assert.equal(healthRequire.data.authoritySnapshot.token, "required-on-session-mutate");
+assert.equal(healthRequire.data.authoritySnapshot.token, "required-on-privileged");
 
 const envRequireSet = baseEnv({ REQUIRE_TOKEN: "1", RUNTIME_TOKEN: "prod-token" });
 const readyTokOk = await jsonReq(envRequireSet, "/v1/ready", "GET");
@@ -219,19 +222,19 @@ assert.equal(readyTokOk.status, 200);
 assert.equal(readyTokOk.data.token_configured, true);
 assert.equal(readyTokOk.data.fraggate_call_public, true);
 assert.equal(readyTokOk.data.mutate_requires_token, true);
-assert.equal(readyTokOk.data.authoritySnapshot.token, "required-on-session-mutate");
+assert.equal(readyTokOk.data.authoritySnapshot.token, "required-on-privileged");
 assert.match(readyTokOk.data.token_note, /Public FragGate call stays open/);
 
 const healthGated = await jsonReq(envRequireSet, "/v1/health", "GET");
 assert.equal(healthGated.status, 200);
-assert.equal(healthGated.data.authoritySnapshot.token, "required-on-session-mutate");
+assert.equal(healthGated.data.authoritySnapshot.token, "required-on-privileged");
 assert.equal(healthGated.data.version, "2.0.0-rc1");
 const runtimeGated = await jsonReq(envRequireSet, "/v1/runtime.json", "GET");
 assert.equal(runtimeGated.status, 200);
-assert.equal(runtimeGated.data.token, "required-on-session-mutate");
-assert.equal(runtimeGated.data.authoritySnapshot.token, "required-on-session-mutate");
+assert.equal(runtimeGated.data.token, "required-on-privileged");
+assert.equal(runtimeGated.data.authoritySnapshot.token, "required-on-privileged");
 const catalogGated = await jsonReq(envRequireSet, "/v1/catalog.json", "GET");
-assert.equal(catalogGated.data.authoritySnapshot.token, "required-on-session-mutate");
+assert.equal(catalogGated.data.authoritySnapshot.token, "required-on-privileged");
 const mcpManifest = await jsonReq(envRequireSet, "/mcp", "POST", {
   jsonrpc: "2.0",
   id: 7,
@@ -240,8 +243,8 @@ const mcpManifest = await jsonReq(envRequireSet, "/mcp", "POST", {
 });
 assert.equal(mcpManifest.status, 200);
 const mcpBody = mcpManifest.data.result.structuredContent.result;
-assert.equal(mcpBody.token, "required-on-session-mutate");
-assert.equal(mcpBody.authoritySnapshot.token, "required-on-session-mutate");
+assert.equal(mcpBody.token, "required-on-privileged");
+assert.equal(mcpBody.authoritySnapshot.token, "required-on-privileged");
 
 // public surfaces stay open (secret alone does NOT lock session mutate)
 const publicEnv = baseEnv({ RUNTIME_TOKEN: "prod-token" });
@@ -250,12 +253,15 @@ for (const path of ["/v1/health", "/v1/runtime.json", "/v1/catalog.json", "/v1/s
   assert.equal(res.status, 200, path);
 }
 const openWhileFlagOff = await jsonReq(publicEnv, "/v1/session/open", "POST", {});
-assert.equal(openWhileFlagOff.status, 200, "REQUIRE_TOKEN=0 keeps session open even with secret set");
+assert.equal(openWhileFlagOff.status, 401, "REQUIRE_TOKEN=0 still refuses session open without the operator token");
+assert.equal(openWhileFlagOff.data.code, "token_required");
+const openFlagOffAuthed = await jsonReq(publicEnv, "/v1/session/open", "POST", {}, { Authorization: "Bearer prod-token" });
+assert.equal(openFlagOffAuthed.status, 200);
 const healthFlagOff = await jsonReq(publicEnv, "/v1/health", "GET");
-assert.equal(healthFlagOff.data.authoritySnapshot.token, "optional-on-session-mutate");
+assert.equal(healthFlagOff.data.authoritySnapshot.token, "required-on-privileged");
 const runtimeFlagOff = await jsonReq(publicEnv, "/v1/runtime.json", "GET");
-assert.equal(runtimeFlagOff.data.token, "optional-on-session-mutate");
-assert.equal(runtimeFlagOff.data.authoritySnapshot.token, "optional-on-session-mutate");
+assert.equal(runtimeFlagOff.data.token, "required-on-privileged");
+assert.equal(runtimeFlagOff.data.authoritySnapshot.token, "required-on-privileged");
 
 // --- token on mutate only when REQUIRE_TOKEN=1 ---
 const gatedEnv = baseEnv({ REQUIRE_TOKEN: "1", RUNTIME_TOKEN: "prod-token" });
@@ -319,13 +325,14 @@ assert.equal(requireBare.status, 503);
 assert.equal(requireBare.data.code, "token_not_configured");
 
 // --- rate limits ---
-const rateEnv = baseEnv();
+const rateEnv = baseEnv({ RUNTIME_TOKEN: "prod-token" });
+const rateAuth = { Authorization: "Bearer prod-token" };
 let lastOpen = null;
 for (let i = 0; i < RATE_OPEN_PER_MIN; i++) {
-  lastOpen = await jsonReq(rateEnv, "/v1/session/open", "POST", {}, { "CF-Connecting-IP": "9.9.9.9" });
+  lastOpen = await jsonReq(rateEnv, "/v1/session/open", "POST", {}, { "CF-Connecting-IP": "9.9.9.9", ...rateAuth });
   assert.equal(lastOpen.status, 200, `open ${i + 1}`);
 }
-const limitedOpen = await jsonReq(rateEnv, "/v1/session/open", "POST", {}, { "CF-Connecting-IP": "9.9.9.9" });
+const limitedOpen = await jsonReq(rateEnv, "/v1/session/open", "POST", {}, { "CF-Connecting-IP": "9.9.9.9", ...rateAuth });
 assert.equal(limitedOpen.status, 429);
 assert.equal(limitedOpen.data.code, "RATE_LIMIT");
 assert.equal(limitedOpen.data.scope, "session_open");
@@ -333,18 +340,18 @@ assert.equal(limitedOpen.data.limit, RATE_OPEN_PER_MIN);
 assert.ok(limitedOpen.data.retry_after >= 1);
 assert.ok(limitedOpen.headers.get("Retry-After"));
 
-const otherIp = await jsonReq(rateEnv, "/v1/session/open", "POST", {}, { "CF-Connecting-IP": "8.8.8.8" });
+const otherIp = await jsonReq(rateEnv, "/v1/session/open", "POST", {}, { "CF-Connecting-IP": "8.8.8.8", ...rateAuth });
 assert.equal(otherIp.status, 200);
 
-const execEnv = baseEnv();
-const execSid = (await jsonReq(execEnv, "/v1/session/open", "POST", {}, { "CF-Connecting-IP": "7.7.7.7" })).data.session.id;
+const execEnv = baseEnv({ RUNTIME_TOKEN: "prod-token" });
+const execSid = (await jsonReq(execEnv, "/v1/session/open", "POST", {}, { "CF-Connecting-IP": "7.7.7.7", Authorization: "Bearer prod-token" })).data.session.id;
 for (let i = 0; i < RATE_EXEC_PER_MIN; i++) {
   const ex = await jsonReq(
     execEnv,
     `/v1/session/${execSid}/exec`,
     "POST",
     { slug: "azclce", op: "health", payload: {} },
-    { "CF-Connecting-IP": "7.7.7.7" },
+    { "CF-Connecting-IP": "7.7.7.7", Authorization: "Bearer prod-token" },
   );
   assert.equal(ex.status, 200, `exec ${i + 1}`);
 }
@@ -353,7 +360,7 @@ const limitedExec = await jsonReq(
   `/v1/session/${execSid}/exec`,
   "POST",
   { slug: "azclce", op: "health", payload: {} },
-  { "CF-Connecting-IP": "7.7.7.7" },
+  { "CF-Connecting-IP": "7.7.7.7", Authorization: "Bearer prod-token" },
 );
 assert.equal(limitedExec.status, 429);
 assert.equal(limitedExec.data.code, "RATE_LIMIT");

@@ -25,13 +25,13 @@ import {
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
-const env = { SESSION: memorySessionNamespace({}) };
+const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
 
 async function jsonReq(path, method, body) {
   const res = await handler(
     new Request(origin + path, {
       method,
-      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
     env,

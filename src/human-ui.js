@@ -1792,10 +1792,7 @@ export function humanDoorScript() {
     let origin = (document.getElementById("fg-console") && document.getElementById("fg-console").getAttribute("data-origin")) || "";
     if (!gateLine || !origin) return;
     fetch(origin + "/v1/ready", { headers: { accept: "application/json" } }).then(function (res) { return res.json(); }).then(function (body) {
-      let need = body && (body.mutate_requires_token || (body.token && body.token.mutate_requires_token));
-      let msg = need
-        ? "Session mutate requires a header-only operator token. Public FragGate call stays open."
-        : "Session mutate is open on this Worker (no REQUIRE_TOKEN gate). Public FragGate call stays open either way.";
+      let msg = "Privileged session routes require a header-only operator token and fail closed without one. Public FragGate call stays open.";
       if (body && body.error) msg = String(body.error) + " — " + (body.hint || "");
       gateLine.textContent = msg;
       gateLine.setAttribute("data-state", "ready");

@@ -30,7 +30,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
 
+const OPERATOR = "session-test-operator-token";
 const env = {
+  RUNTIME_TOKEN: OPERATOR,
   AZCLCE: {
     fetch: async () =>
       new Response(JSON.stringify({ ok: true, triple: 0.66, note: "mock" }), {
@@ -48,7 +50,7 @@ async function req(path, init) {
 async function jsonReq(path, method, body) {
   const res = await req(path, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", Authorization: "Bearer " + OPERATOR },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json();

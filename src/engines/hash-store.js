@@ -7,6 +7,7 @@
  */
 
 import { sha256Hex } from "../session-core.js";
+import { storeKeyOf } from "../workspace.js";
 
 export const HASH_STORE_CAP_BYTES = 64 * 1024;
 export const HASH_STORE_CAP_OBJECTS = 64;
@@ -14,13 +15,14 @@ export const HASH_STORE_KIND = "isolate-hash";
 
 const buckets = new Map();
 
-function bucket(ns) {
+function bucket(ns, env) {
   const key = String(ns || "default")
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, "")
     .slice(0, 32) || "default";
-  if (!buckets.has(key)) buckets.set(key, new Map());
-  return { key, map: buckets.get(key) };
+  const id = storeKeyOf(env) + ":" + key;
+  if (!buckets.has(id)) buckets.set(id, new Map());
+  return { key, map: buckets.get(id) };
 }
 
 function toBytes(payload) {
@@ -49,7 +51,7 @@ export function hashStoreEnvelope() {
   };
 }
 
-export async function hashPut(namespace, payload) {
+export async function hashPut(namespace, payload, env) {
   const bytes = toBytes(payload);
   if (bytes.byteLength === 0) {
     return { ok: false, status: 400, error: "empty-object", cdn: false };
@@ -63,7 +65,7 @@ export async function hashPut(namespace, payload) {
       cdn: false,
     };
   }
-  const { key, map } = bucket(namespace);
+  const { key, map } = bucket(namespace, env);
   if (map.size >= HASH_STORE_CAP_OBJECTS) {
     return {
       ok: false,
@@ -91,10 +93,10 @@ export async function hashPut(namespace, payload) {
   };
 }
 
-export function hashGet(namespace, payload) {
+export function hashGet(namespace, payload, env) {
   const src = payload && typeof payload === "object" ? payload : {};
   const hash = String(src.hash || src.digest || "").toLowerCase().replace(/[^a-f0-9]/g, "");
-  const { key, map } = bucket(namespace);
+  const { key, map } = bucket(namespace, env);
   const row = map.get(hash);
   if (!row) {
     return { ok: false, status: 404, error: "not-found", hash, namespace: key, cdn: false };
@@ -115,10 +117,10 @@ export function hashGet(namespace, payload) {
   };
 }
 
-export function hashStat(namespace, payload) {
+export function hashStat(namespace, payload, env) {
   const src = payload && typeof payload === "object" ? payload : {};
   const hash = String(src.hash || src.digest || "").toLowerCase().replace(/[^a-f0-9]/g, "");
-  const { key, map } = bucket(namespace);
+  const { key, map } = bucket(namespace, env);
   const row = map.get(hash);
   if (!row) {
     return { ok: false, status: 404, error: "not-found", hash, namespace: key, present: false, cdn: false };

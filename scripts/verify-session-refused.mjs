@@ -72,8 +72,8 @@ for (const [name, policy, args, code] of [
 // HTTP door: denied slug -> exactly one refused receipt, persisted, no exec receipt; chain verifies.
 {
   const handler = (await import("../src/index.js")).default.fetch;
-  const env = { SESSION: memorySessionNamespace({}) };
-  const req = (m, p, body) => handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
+  const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
+  const req = (m, p, body) => handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
   const open = await (await req("POST", "/v1/session/open", {})).json();
   const id = open.session.id;
   await req("POST", `/v1/session/${id}/policy`, { allow_slugs: ["azclce"] });

@@ -9,7 +9,7 @@
  */
 
 import { lensFirst, scoreCandidate } from "./guide-reason.js";
-import { isTruthyFlag } from "./mcp-safeguard.js";
+import { isExplicitConfirm, isTruthyFlag } from "./mcp-safeguard.js";
 import { UI_DOMAINS } from "./ui-domains.js";
 
 export const ADAPT_SPEC = "JEEVES-ADAPT-1.0";
@@ -209,7 +209,7 @@ export async function sharedSnapshot(env) {
 export async function applyAdaptive(reasoned, input, env, desk) {
   const src = input && typeof input === "object" ? input : {};
   const dry = isTruthyFlag(src.dry_run);
-  const confirm = !dry && isTruthyFlag(src.confirm);
+  const confirm = !dry && isExplicitConfirm(src.confirm);
   const question = String(src.q || src.question || src.query || "");
   const loaded = await load(env);
   const doc = loaded.doc;

@@ -111,9 +111,9 @@ const codes = (v) => v.errors.map((e) => e.error);
 // HTTP door: POST /v1/session/{id}/stale appends; close with verdict then refuses 409.
 {
   const handler = (await import("../src/index.js")).default.fetch;
-  const env = { SESSION: memorySessionNamespace({}) };
+  const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
   let key = null;
-  const call = (p, body) => handler(new Request("https://rt.example" + p, { method: "POST", headers: { "content-type": "application/json", ...(key ? { "x-azrt-issuer-key": key } : {}) }, body: JSON.stringify(body) }), env);
+  const call = (p, body) => handler(new Request("https://rt.example" + p, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer local-operator-token", ...(key ? { "x-azrt-issuer-key": key } : {}) }, body: JSON.stringify(body) }), env);
   const openRes = await call("/v1/session/open", { expect: { spec: "s", verdict_criteria: "c", world_version: "w-1" } });
   const open = await openRes.json();
   const id = open.session.id;

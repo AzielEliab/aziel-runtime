@@ -13,14 +13,14 @@ import { resetLedger } from "../src/fraggate/ledger.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
-const env = { SESSION: memorySessionNamespace({}) };
+const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
 resetLedger();
 
 async function post(path, body) {
   return handler(
     new Request(origin + path, {
       method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
+      headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0", authorization: "Bearer local-operator-token" },
       body: JSON.stringify(body),
     }),
     env,

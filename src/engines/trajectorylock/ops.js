@@ -61,7 +61,7 @@ export function trajectorylockDoctor() {
   });
 }
 
-export async function runTrajectorylock(op, payload, scratch) {
+export async function runTrajectorylock(op, payload, scratch, env) {
   if (op === "health") return trajectorylockHealth();
   if (op === "skill") return trajectorylockSkill();
   if (op === "doctor") return trajectorylockDoctor();
@@ -90,9 +90,9 @@ export async function runTrajectorylock(op, payload, scratch) {
       return { error: String(err && err.message ? err.message : err), status: 400, limitation: LIMITATION };
     }
   }
-  if (op === "hash_put") return { ...hashStoreEnvelope(), ...(await hashPut("trajectorylock", payload)), limitation: LIMITATION };
-  if (op === "hash_get") return { ...hashStoreEnvelope(), ...hashGet("trajectorylock", payload), limitation: LIMITATION };
-  if (op === "hash_stat") return { ...hashStoreEnvelope(), ...hashStat("trajectorylock", payload), limitation: LIMITATION };
+  if (op === "hash_put") return { ...hashStoreEnvelope(), ...(await hashPut("trajectorylock", payload, env)), limitation: LIMITATION };
+  if (op === "hash_get") return { ...hashStoreEnvelope(), ...hashGet("trajectorylock", payload, env), limitation: LIMITATION };
+  if (op === "hash_stat") return { ...hashStoreEnvelope(), ...hashStat("trajectorylock", payload, env), limitation: LIMITATION };
   return { unsupported: true };
 }
 

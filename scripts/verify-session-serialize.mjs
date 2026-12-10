@@ -6,8 +6,8 @@ const { memorySessionNamespace } = await import("../src/session-do.js");
 let n = 0;
 const ok = (c, m) => { assert.ok(c, m); n++; };
 const sha = (t) => createHash("sha256").update(t).digest("hex");
-const env = { SESSION: memorySessionNamespace({}) };
-const req = async (m, p, body) => { const r = await handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env); return { status: r.status, body: await r.json() }; };
+const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
+const req = async (m, p, body) => { const r = await handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env); return { status: r.status, body: await r.json() }; };
 for (let round = 0; round < 12; round++) {
   const o = await req("POST", "/v1/session/open", { frozen_artifacts: [{ id: "a", sha256: sha("A") }] });
   const id = o.body.session.id;

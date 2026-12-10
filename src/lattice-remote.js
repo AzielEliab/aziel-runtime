@@ -766,6 +766,8 @@ export async function handleLatticeRemote(request, env) {
 
   if (path === LATTICE_WRAP_PATH) {
     if (request.method !== "POST") return fail(405, "LATTICE-WRAP-POST", { enabled: true });
+    const peeked = await readBody(request.clone(), true);
+    if (peeked.status === 400 && peeked.body && peeked.body.code === "TOKEN-BODY-REFUSED") return peeked;
     const auth = sessionMutateAuth(request, env);
     if (!auth.ok) {
       return {

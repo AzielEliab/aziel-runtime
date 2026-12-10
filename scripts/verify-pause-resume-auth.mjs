@@ -24,21 +24,21 @@ const handler = (await import("../src/index.js")).default.fetch;
 const TOKEN = "rt_" + "b".repeat(40);
 const OTHER = await newIssuerKey();
 
-async function harness(env) {
-  const req = (m, p, body, { token, issuer } = {}) =>
+async function harness(env, token) {
+  const req = (m, p, body, { token: presented, issuer } = {}) =>
     handler(new Request("https://rt.example" + p, {
       method: m,
-      headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}), ...(issuer ? { "x-azrt-issuer-key": issuer } : {}) },
+      headers: { "content-type": "application/json", ...(presented ? { authorization: "Bearer " + presented } : {}), ...(issuer ? { "x-azrt-issuer-key": issuer } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     }), env);
-  const receipts = async (id) => (await (await req("GET", `/v1/session/${id}/receipts`)).json()).receipts;
+  const receipts = async (id) => (await (await req("GET", `/v1/session/${id}/receipts`, undefined, { token })).json()).receipts;
   return { req, receipts };
 }
 
 // 2) REQUIRE_TOKEN=1 (production): no token 401, wrong issuer 403, honest path 200.
 {
   const env = { SESSION: memorySessionNamespace({}), REQUIRE_TOKEN: "1", RUNTIME_TOKEN: TOKEN };
-  const { req, receipts } = await harness(env);
+  const { req, receipts } = await harness(env, TOKEN);
   const open = await (await req("POST", "/v1/session/open", {}, { token: TOKEN })).json();
   const id = open.session.id; const ik = open.issuer_key;
   assert.match(ik, /^isk_[a-f0-9]{64}$/);
@@ -79,18 +79,21 @@ async function harness(env) {
   assert.equal((await verifyChainStrict(await receipts(id))).ok, true); n++;
 }
 
-// 3) Public mode (no REQUIRE_TOKEN): the issuer check still applies on its own.
+// 3) REQUIRE_TOKEN off: privileged routes still need the operator token. The issuer check is separate.
 {
-  const env = { SESSION: memorySessionNamespace({}) };
-  const { req, receipts } = await harness(env);
-  const open = await (await req("POST", "/v1/session/open", {})).json();
+  const env = { SESSION: memorySessionNamespace({}), RUNTIME_TOKEN: TOKEN };
+  const { req, receipts } = await harness(env, TOKEN);
+  const bare = await req("POST", "/v1/session/open", {});
+  assert.equal(bare.status, 401);
+  assert.equal((await bare.json()).code, "token_required");
+  const open = await (await req("POST", "/v1/session/open", {}, { token: TOKEN })).json();
   const id = open.session.id;
   for (const action of ["pause", "resume"]) {
-    const r = await req("POST", `/v1/session/${id}/${action}`, {});
+    const r = await req("POST", `/v1/session/${id}/${action}`, {}, { token: TOKEN });
     assert.equal(r.status, 403); assert.equal((await r.json()).code, "CL-NOT-ISSUER");
   }
   assert.equal((await receipts(id)).length, 1);
-  assert.equal((await req("POST", `/v1/session/${id}/pause`, {}, { issuer: open.issuer_key })).status, 200); n++;
+  assert.equal((await req("POST", `/v1/session/${id}/pause`, {}, { token: TOKEN, issuer: open.issuer_key })).status, 200); n++;
 }
 
 // 4) Legacy session with no issuer at genesis: no one may pause or resume (fail closed), even with a key.

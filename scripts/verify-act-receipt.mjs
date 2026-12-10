@@ -121,7 +121,8 @@ const fakeFetch = async (url, init) => {
     return new Response(JSON.stringify({ ok: true, hash: prev }), { status: 200 });
   }
   if (String(url).includes("/v1/receipts/append")) {
-    return new Response(JSON.stringify({ ok: true, receipt: { hash: "cc".repeat(32) } }), { status: 201 });
+    const posted = JSON.parse(init.body);
+    return new Response(JSON.stringify({ ok: true, isolated: false, receipt: { hash: posted.hash } }), { status: 201 });
   }
   return new Response("no", { status: 404 });
 };

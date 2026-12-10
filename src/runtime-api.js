@@ -463,7 +463,7 @@ Digital Library package discovery (aziel-corpus, separate product): https://www.
 
 ## Operator token (session mutate)
 
-When \`REQUIRE_TOKEN=1\` and \`RUNTIME_TOKEN\` is set, **session mutate** (open/policy/exec/close) and MCP session tools require \`Authorization: Bearer $RUNTIME_TOKEN\` (Wrangler secret — one operator token, not per-user). **Public FragGate call stays open** (\`POST /v1/fraggate/call\`, MCP \`fraggate_call\`) on the shared **public-demo** workspace (ephemeral, labeled, not isolated). Private AZHub and AZInterface state is session-scoped or operator-token-scoped. \`confirm:true\` is not authentication. A client-supplied owner / workspace_id is not authorization. Catalog, skill, OpenAPI, health, pull, FragGate list/describe/verify, MCP \`tools/list\`, and proxy \`/p/{slug}/{op}\` stay public. Proxy is not exec. \`runtime_run\` opens a session internally, so it inherits session-mutate auth.
+Privileged routes (session private state, tether push, lattice wrap) require \`Authorization: Bearer $RUNTIME_TOKEN\` in every configuration (Wrangler secret — one operator token, shared custody, not per-user). \`REQUIRE_TOKEN\` does not reopen them. **Public FragGate call stays open** (\`POST /v1/fraggate/call\`, MCP \`fraggate_call\`) on the shared **public-demo** workspace (ephemeral, labeled, not isolated). Private AZHub and AZInterface state is session-scoped or operator-token-scoped. \`confirm:true\` is not authentication. A client-supplied owner / workspace_id is not authorization. Catalog, skill, OpenAPI, health, pull, FragGate list/describe/verify, MCP \`tools/list\`, and proxy \`/p/{slug}/{op}\` stay public. Proxy is not exec. \`runtime_run\` opens a session internally, so it inherits session-mutate auth.
 
 ## Example (Mozilla/5.0)
 
@@ -1074,10 +1074,10 @@ export function attemptOpenApiSchemas() {
 const SESSION_ID_PARAM = { name: "id", in: "path", required: true, schema: { type: "string", pattern: "^sess_[a-f0-9]{32}$" } };
 const ISSUER_KEY_PARAM = { name: "X-Azrt-Issuer-Key", in: "header", required: true, description: "Issuer key returned once by POST /v1/session/open (only its hash is sealed). Header only; a key in the body is ignored.", schema: { type: "string" } };
 const ISSUER_403 = "CL-NOT-ISSUER: X-Azrt-Issuer-Key missing (reason missing_key), wrong (wrong_key), or the session recorded no issuer at genesis (no_issuer). written:false; the chain is unchanged.";
-const TOKEN_401 = "token_required or token_mismatch (REQUIRE_TOKEN=1). Send Authorization: Bearer <RUNTIME_TOKEN> or X-Aziel-Runtime-Token.";
+const TOKEN_401 = "token_required or token_mismatch. Privileged routes require the operator token in every configuration. Send Authorization: Bearer <RUNTIME_TOKEN> or X-Aziel-Runtime-Token.";
 const TOKEN_400 = "TOKEN-QUERY-REFUSED (token in the query string; the token is header-only)";
 const TOKEN_429 = "rate limit exceeded (anon_mutate scope): repeated token_required attempts. Retry-After and X-RateLimit-* headers set.";
-const TOKEN_503 = "token_not_configured (REQUIRE_TOKEN=1 without RUNTIME_TOKEN) or session_binding_missing (no SESSION Durable Object binding)";
+const TOKEN_503 = "token_not_configured (privileged route without RUNTIME_TOKEN, including when REQUIRE_TOKEN is off) or session_binding_missing (no SESSION Durable Object binding)";
 const SESSION_500 = "session_error: unexpected failure inside the session object (no receipt is claimed)";
 const SESSION_503 = "session_binding_missing (no SESSION Durable Object binding)";
 const PAUSED_409 = "SESSION-PAUSED (session is paused; POST /resume first). Refused before any row is appended, so a later resume still matches the frozen head (written:false).";
@@ -1197,6 +1197,7 @@ export function runtimeStaticPaths() {
     "/v1/session/{id}/receipt": {
       get: {
         operationId: "runtime_session_receipt",
+        security: [{ RuntimeToken: [] }],
         summary:
           "Last runtime-owned receipt. Hash covers request_id, attempt_n, parent_receipt_id, correlation_id, and outcome. parent_receipt_id is the prior attempt hash. FragGate ledger prev is call-order only.",
         tags: ["session"],
@@ -1217,12 +1218,14 @@ export function runtimeStaticPaths() {
               },
             },
           },
+          "401": { description: TOKEN_401 },
         },
       },
     },
     "/v1/session/{id}/receipts": {
       get: {
         operationId: "runtime_session_receipts",
+        security: [{ RuntimeToken: [] }],
         summary:
           "Full hash-chained receipt list for a session. Each new receipt carries request_id, attempt_n, parent_receipt_id, correlation_id, and outcome inside its hash. Shared request_id groups retries. FragGate ledger prev is not the retry parent.",
         tags: ["session"],
@@ -1246,6 +1249,7 @@ export function runtimeStaticPaths() {
               },
             },
           },
+          "401": { description: TOKEN_401 },
         },
       },
     },
@@ -1262,19 +1266,21 @@ export function runtimeStaticPaths() {
     "/v1/session/{id}": {
       get: {
         operationId: "runtime_session_status",
-        summary: "Session status (public, read-only). Same as GET /v1/session/{id}/status.",
+        security: [{ RuntimeToken: [] }],
+        summary: "Session status. Operator token required. Same as GET /v1/session/{id}/status.",
         tags: ["session"],
         parameters: [SESSION_ID_PARAM],
-        responses: { "200": { description: "Public session view" }, "404": { description: "session_not_found" } },
+        responses: { "200": { description: "Session view" }, "401": { description: TOKEN_401 }, "404": { description: "session_not_found" } },
       },
     },
     "/v1/session/{id}/status": {
       get: {
         operationId: "runtime_session_status_alias",
-        summary: "Alias of GET /v1/session/{id} (public, read-only session status).",
+        security: [{ RuntimeToken: [] }],
+        summary: "Alias of GET /v1/session/{id}. Operator token required.",
         tags: ["session"],
         parameters: [SESSION_ID_PARAM],
-        responses: { "200": { description: "Public session view" }, "404": { description: "session_not_found" } },
+        responses: { "200": { description: "Session view" }, "401": { description: TOKEN_401 }, "404": { description: "session_not_found" } },
       },
     },
     "/v1/session/{id}/stale": {
@@ -1418,21 +1424,24 @@ export function runtimeStaticPaths() {
     "/v1/session/{id}/tip": {
       get: {
         operationId: "runtime_session_tip",
+        security: [{ RuntimeToken: [] }],
         summary:
           "AZBOT-NODE-COLLAB-FORENSIC-1.0: read the session receipt tip only. Other parties can read this tip. They cannot rewrite it. GET /v1/mesh never enables.",
         tags: ["session"],
         parameters: [SESSION_ID_PARAM],
         responses: {
           "200": { description: "Tip hash, lattice tips, party ids. No receipt bodies." },
+          "401": { description: TOKEN_401 },
           "404": { description: "session_not_found" },
         },
       },
       post: {
         operationId: "runtime_session_tip_rewrite_refused",
-        summary: "Refuses FORENSIC-NO-REWRITE. A tip post does not rewrite the lattice. It writes nothing, so it is not a session mutate.",
+        security: [{ RuntimeToken: [] }],
+        summary: "Refuses FORENSIC-NO-REWRITE. A tip post does not rewrite the lattice. It writes nothing. The operator token is still required.",
         tags: ["session"],
         parameters: [SESSION_ID_PARAM],
-        responses: { "409": { description: "FORENSIC-NO-REWRITE" } },
+        responses: { "401": { description: TOKEN_401 }, "409": { description: "FORENSIC-NO-REWRITE" } },
       },
     },
     "/v1/session/{id}/party": {
@@ -1496,6 +1505,7 @@ export function runtimeStaticPaths() {
     "/v1/session/{id}/aer": {
       get: {
         operationId: "runtime_session_aer_read",
+        security: [{ RuntimeToken: [] }],
         summary:
           "RIB-025: read a portable execution receipt without an account. Unknown ids are AER-NOT-FOUND and are not fabricated. verification is recomputed. aer1_conformance names draft-zambo-aer1-08 and the v1.4.0 43/43 corpus; chain corpora that are not in that tag are not claimed.",
         tags: ["session"],
@@ -1506,6 +1516,7 @@ export function runtimeStaticPaths() {
         ],
         responses: {
           "200": { description: "Portable receipt or the session's AER-1 export. account_required is false." },
+          "401": { description: TOKEN_401 },
           "404": { description: "session_not_found or AER-NOT-FOUND (fabricated false)" },
         },
       },
@@ -1531,10 +1542,11 @@ export function runtimeStaticPaths() {
     "/v1/session/{id}/spec": {
       get: {
         operationId: "runtime_session_spec",
-        summary: "RIB-015: read-only spec state ({revoked, stale, exec_allowed, issuer_recorded, ...}) and spec_stale. Public; no write path.",
+        security: [{ RuntimeToken: [] }],
+        summary: "RIB-015: read-only spec state ({revoked, stale, exec_allowed, issuer_recorded, ...}) and spec_stale. Operator token required. No write path.",
         tags: ["session"],
         parameters: [SESSION_ID_PARAM],
-        responses: { "200": { description: "state + spec_stale" }, "404": { description: "session_not_found" } },
+        responses: { "200": { description: "state + spec_stale" }, "401": { description: TOKEN_401 }, "404": { description: "session_not_found" } },
       },
     },
     "/v1/session/{id}/pause": {

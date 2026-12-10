@@ -87,13 +87,13 @@ assert.equal(tallied.truth_score, false);
 
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
-const env = { SESSION: memorySessionNamespace({}) };
+const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
 
 async function post(path, body) {
   return handler(
     new Request(origin + path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" },
       body: JSON.stringify(body),
     }),
     env,
