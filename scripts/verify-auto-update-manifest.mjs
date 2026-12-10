@@ -25,6 +25,22 @@ const servedOffFloorHash = await manifestHash(servedOffFloor);
 const stepFromFloor = { ...m, version_seq: 4, prev_manifest_hash: servedOnFloorHash };
 const stepFromPlant = { ...m, version_seq: 4, prev_manifest_hash: servedOffFloorHash };
 const trustedOther = "cd".repeat(32);
+const m1 = { ...m, version_seq: 1, prev_manifest_hash: null };
+const m2 = { ...m, version_seq: 2, prev_manifest_hash: null };
+const m3 = { ...m, version_seq: 3, prev_manifest_hash: null };
+const h1 = await manifestHash(m1);
+const h2 = await manifestHash(m2);
+const h3 = await manifestHash(m3);
+const m4eq = { ...m, version_seq: 4, prev_manifest_hash: h3 };
+const m4ne = { ...m, version_seq: 4, prev_manifest_hash: "c".repeat(64) };
+const m5 = { ...m, version_seq: 5, prev_manifest_hash: h3 };
+const m3from1 = { ...m, version_seq: 3, prev_manifest_hash: h1 };
+const m4from2 = { ...m, version_seq: 4, prev_manifest_hash: h2 };
+const badShape = { ...m3, extra: 1 };
+const stepBad = { ...m, version_seq: 4, prev_manifest_hash: await manifestHash(badShape) };
+const genesisPrev = { ...m, version_seq: 1, prev_manifest_hash: "d".repeat(64) };
+const floor3 = { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, manifest_hash: h3 };
+const floor1 = { product: "aziel-runtime", installed_seq: 1, floor_seq: 1, manifest_hash: h1 };
 const stepOnTrusted = { ...m, version_seq: 7, prev_manifest_hash: trustedOther };
 
 const PINNED = "_3mc9CfQWexUWcyqDadNoQLjb6fFFPRv_XfWirwuH9s";
@@ -70,6 +86,15 @@ const cases = [
   ["py-served-missing-sig", stepFromFloor, await sign(stepFromFloor), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOnFloor } }, pub, C.servedUnsigned],
   ["py-downgrade", { ...m, version_seq: 5, prev_manifest_hash: null }, await sign({ ...m, version_seq: 5, prev_manifest_hash: null }), { product: "aziel-runtime", installed_seq: 6, floor_seq: 6 }, pub, C.downgrade],
   ["py-equal-version", { ...m, version_seq: 6, prev_manifest_hash: null }, await sign({ ...m, version_seq: 6, prev_manifest_hash: null }), { product: "aziel-runtime", installed_seq: 6, floor_seq: 6 }, pub, C.downgrade],
+  ["py-prev-eq", m4eq, await sign(m4eq), floor3, pub, C.ok],
+  ["py-prev-ne", m4ne, await sign(m4ne), floor3, pub, C.predecessor],
+  ["py-recover-state", m4ne, await sign(m4ne), { ...floor3, recover_predecessor: true }, pub, C.predecessor],
+  ["py-floor-plus-m5", m5, await sign(m5), floor3, pub, C.predecessor],
+  ["py-floor1-m3", m3from1, await sign(m3from1), floor1, pub, C.predecessor],
+  ["py-served-bad-shape", stepBad, await sign(stepBad), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: badShape, signature: await sign(badShape) } }, pub, C.state],
+  ["py-genesis-prev", genesisPrev, await sign(genesisPrev), { product: "aziel-runtime", installed_seq: 0, floor_seq: 0 }, pub, C.predecessor],
+  ["py-j6-served-m2", m4from2, await sign(m4from2), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: m2, signature: await sign(m2) } }, pub, C.predecessor],
+  ["py-j9-equal", m3, await sign(m3), floor3, pub, C.downgrade],
   ["py-served-off-floor", stepFromPlant, await sign(stepFromPlant), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOffFloor, signature: await sign(servedOffFloor) } }, pub, C.predecessor],
   ["py-served-matches-floor", stepFromFloor, await sign(stepFromFloor), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOnFloor, signature: await sign(servedOnFloor) } }, pub, C.ok],
 ];
@@ -86,6 +111,15 @@ for (const [name, man, s, state, key, want] of cases) {
   }
 }
 ok((await verifyManifest(m, sig, st)).code === C.sig, "default = pinned key; test-key sig refused");
+ok((await verifyManifest(m4ne, await sign(m4ne), floor3, { publicKey: pub, recoverPredecessor: true })).code === C.ok, "recover argument");
+if (py) {
+  const recoverFile = `${dir}/recover-arg.json`;
+  writeFileSync(recoverFile, JSON.stringify({ manifest: m4ne, signature: await sign(m4ne), state: floor3, public_key: pub, recover_predecessor: true }));
+  const recovered = JSON.parse(execFileSync("python3", ["tools/auto_update_verify.py", recoverFile]).toString());
+  ok(recovered.code === C.ok, "python recover argument");
+  const mutantOut = execFileSync("python3", ["tools/auto_update_verify.py", "--mutants"], { encoding: "utf8" });
+  ok(mutantOut.includes("12 killed"), mutantOut.trim());
+}
 // raw JSON parity: 5.0-style numbers refused in JS (strict parse) and Python (float fails shape)
 const { parseManifestJson } = await import("../src/auto-update/manifest.js");
 const rawOk = JSON.stringify(m), rawF = rawOk.replace('"version_seq":7', '"version_seq":7.0'), rawE = rawOk.replace('"version_seq":7', '"version_seq":7e0');

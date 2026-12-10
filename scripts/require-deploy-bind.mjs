@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Refuse unless the provenance file matched GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT,
- * GITHUB_WORKFLOW_REF, and GITHUB_SHA. Does not deploy. Does not verify a signature.
+ * Refuse an unverified provenance file. Does not deploy. Does not verify a signature.
+ * SEC-011 stays unbound: this repo does not produce DEPLOY-PROVENANCE-CI-MATCH.
  * Author: Aziel Eliab.
  */
 import { readFileSync } from "node:fs";
@@ -14,7 +14,7 @@ if (!path) {
 const doc = JSON.parse(readFileSync(path, "utf8"));
 const witness = doc && doc.deploy_witness;
 if (!witness || witness.ok !== true || witness.code !== "DEPLOY-PROVENANCE-CI-MATCH" || witness.ci_source !== "actions-env" || witness.signed !== false || witness.live !== false) {
-  console.error("deploy provenance has no matching Actions run");
+  console.error("deploy provenance is unverified");
   process.exit(1);
 }
 const expect = String(process.env.GITHUB_SHA || "").trim().toLowerCase();

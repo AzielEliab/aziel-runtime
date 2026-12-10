@@ -85,7 +85,7 @@ const body = {
   signed: false,
   cap7_is_icann: false,
   paid_sat: "HELD",
-  note: "sha256 of a directory. This file is a local measurement from scripts/bundle-provenance.mjs. Passing it as --ci is refused. A CI attestation needs GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW_REF, and GITHUB_SHA, and those values must match the artifact. Not a deploy. Not a signature.",
+  note: "sha256 of a directory written by scripts/bundle-provenance.mjs. This file is a local measurement. Copying GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW_REF, or GITHUB_SHA onto another JSON file does not verify it. Not a deploy. Not a signature. SEC-011 stays unbound.",
 };
 mkdirSync(dest.includes("/") ? dest.slice(0, dest.lastIndexOf("/")) : ".", { recursive: true });
 writeFileSync(dest, JSON.stringify(body, null, 2) + "\n");

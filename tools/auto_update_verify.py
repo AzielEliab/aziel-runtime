@@ -122,7 +122,84 @@ def verify_manifest(m, sig, state, public_key=RELEASE_PUBLIC_KEY, recover=False)
     return {"ok": True, "code": "UPDATE-OK", "manifest_hash": manifest_hash(m)}
 
 
+def _key_and_sign():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    priv = Ed25519PrivateKey.generate()
+    raw = priv.public_key().public_bytes(encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
+    pub = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    def sign(m):
+        return base64.urlsafe_b64encode(priv.sign(canon(m).encode())).decode().rstrip("=")
+
+    return pub, sign
+
+
+def _man(seq, prev):
+    return {
+        "artifact": {"name": "aziel-runtime.tgz", "sha256": "b" * 64, "size": 4},
+        "channel": "stable", "git_sha": "a" * 40, "issued_at": "2026-10-22T12:00:00Z",
+        "prev_manifest_hash": prev, "product": "aziel-runtime", "spec": SPEC,
+        "version": "2.0.0-rc2", "version_seq": seq,
+    }
+
+
+def mutant_checks():
+    """Each assertion fails if the named guard is removed or inverted."""
+    pub, sign = _key_and_sign()
+    m1, m2, m3 = _man(1, None), _man(2, None), _man(3, None)
+    h1, h2, h3 = manifest_hash(m1), manifest_hash(m2), manifest_hash(m3)
+    m4 = _man(4, h3)
+    m4_other = _man(4, "c" * 64)
+    m4_from2 = _man(4, h2)
+    m5 = _man(5, h3)
+    m3_from1 = _man(3, h1)
+    genesis = _man(1, None)
+    genesis_prev = _man(1, "d" * 64)
+    bad_shape = dict(m3)
+    bad_shape["extra"] = 1
+    step_bad = _man(4, manifest_hash(bad_shape))
+    floor3 = {"product": "aziel-runtime", "installed_seq": 3, "floor_seq": 3, "manifest_hash": h3}
+    fails = []
+
+    def expect(name, got, want):
+        if got != want:
+            fails.append("%s: %s != %s" % (name, got, want))
+
+    # prev == trusted. Inverting the compare swaps these two.
+    expect("prev-eq", verify_manifest(m4, sign(m4), floor3, pub)["code"], "UPDATE-OK")
+    expect("prev-ne", verify_manifest(m4_other, sign(m4_other), floor3, pub)["code"], "UPDATE-PREDECESSOR")
+    # recover is the argument. Deleting it refuses; reading it off state accepts.
+    expect("recover-arg", predecessor(m4_other, floor3, recover=True, public_key=pub).get("recovery"), "explicit")
+    planted = dict(floor3)
+    planted["recover_predecessor"] = True
+    expect("recover-state", predecessor(m4_other, planted, recover=False, public_key=pub)["code"], "UPDATE-PREDECESSOR")
+    # floor + 1. Deleting it accepts M5 at floor 3 and M3 at floor 1 when prev matches.
+    expect("floor-plus-m5", verify_manifest(m5, sign(m5), floor3, pub)["code"], "UPDATE-PREDECESSOR")
+    floor1 = {"product": "aziel-runtime", "installed_seq": 1, "floor_seq": 1, "manifest_hash": h1}
+    expect("floor-plus-m3", verify_manifest(m3_from1, sign(m3_from1), floor1, pub)["code"], "UPDATE-PREDECESSOR")
+    # served shape. Deleting it accepts a served object with an extra field.
+    served_state = {"product": "aziel-runtime", "installed_seq": 3, "floor_seq": 3, "served_manifest": {"manifest": bad_shape, "signature": sign(bad_shape)}}
+    expect("served-shape", verify_manifest(step_bad, sign(step_bad), served_state, pub)["code"], "UPDATE-STATE")
+    # genesis only when prev is None. Inverting the compare swaps these two.
+    expect("genesis-none", verify_manifest(genesis, sign(genesis), {"product": "aziel-runtime", "installed_seq": 0, "floor_seq": 0}, pub)["code"], "UPDATE-OK")
+    expect("genesis-prev", verify_manifest(genesis_prev, sign(genesis_prev), {"product": "aziel-runtime", "installed_seq": 0, "floor_seq": 0}, pub)["code"], "UPDATE-PREDECESSOR")
+    # J3b / J4 / J6 / J9. Served M2 is below floor 3, then M4. Deleting the served floor check accepts it.
+    served_low = {"product": "aziel-runtime", "installed_seq": 3, "floor_seq": 3, "served_manifest": {"manifest": m2, "signature": sign(m2)}}
+    expect("j3b-m5", verify_manifest(m5, sign(m5), floor3, pub)["code"], "UPDATE-PREDECESSOR")
+    expect("j4-floor1-m3", verify_manifest(m3_from1, sign(m3_from1), floor1, pub)["code"], "UPDATE-PREDECESSOR")
+    expect("j6-served-m2-m4", verify_manifest(m4_from2, sign(m4_from2), served_low, pub)["code"], "UPDATE-PREDECESSOR")
+    expect("j9-equal", verify_manifest(m3, sign(m3), floor3, pub)["code"], "UPDATE-DOWNGRADE")
+    if fails:
+        sys.stderr.write("\n".join(fails) + "\n")
+        return 1
+    print("auto-update mutants: %d killed" % 12)
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--mutants":
+        sys.exit(mutant_checks())
     c = json.load(open(sys.argv[1]))
     if "raw" in c:  # raw manifest JSON text: parsed by Python's json (5.0 -> float -> refused by shape)
         c["manifest"] = json.loads(c["raw"])

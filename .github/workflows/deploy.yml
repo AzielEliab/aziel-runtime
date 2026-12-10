@@ -55,13 +55,13 @@ jobs:
           name: deploy-provenance
           path: provenance/bundle.json
 
-      - name: Require an independent CI provenance artifact
+      - name: Refuse an unverified provenance file
         if: ${{ env.HAS_CF_TOKEN != '' }}
         env:
           GITHUB_SHA: ${{ github.sha }}
           CI_PROVENANCE_PATH: ${{ vars.CI_PROVENANCE_PATH }}
-        # CI_PROVENANCE_PATH is unset. This step refuses, and the deploy step does not run.
-        # SEC-011 stays unbound. A local measurement is not a CI attestation.
+        # CI_PROVENANCE_PATH is unset. This step exits non-zero, and the deploy step does not run.
+        # A JSON file that repeats GITHUB_* is not a verification. SEC-011 stays unbound.
         run: |
           if [ -n "${CI_PROVENANCE_PATH:-}" ] && [ -f "$CI_PROVENANCE_PATH" ]; then
             node scripts/bundle-provenance.mjs dist/worker-bundle provenance/bundle.json --ci "$CI_PROVENANCE_PATH" --require-bind

@@ -123,19 +123,40 @@ delete attestEnv.GITHUB_RUN_ID;
   });
   assert.equal(copied.ok, null);
   assert.equal(copied.code, "DEPLOY-PROVENANCE-UNBOUND");
-  const matched = bindDeployProvenance({
+  const held = bindDeployProvenance({
     deployed: { git_sha: sha, bundle_digest: bundle },
     ci: ciRecord(),
     actions,
     source_digest: BUILD_SOURCE_DIGEST,
     manifest_digest: BUILD_BUNDLE_DIGEST,
   });
-  assert.equal(matched.ok, true);
-  assert.equal(matched.code, "DEPLOY-PROVENANCE-CI-MATCH");
-  assert.equal(matched.status, "matched");
-  assert.equal(matched.signed, false);
-  assert.equal(matched.live, false);
-  assert.notEqual(matched.source_digest, matched.manifest_digest);
+  assert.equal(held.ok, false);
+  assert.equal(held.code, "DEPLOY-PROVENANCE-UNVERIFIED");
+  assert.equal(held.status, "held");
+  assert.equal(held.signed, false);
+  assert.equal(held.live, false);
+  assert.notEqual(held.source_digest, held.manifest_digest);
+  const runIdOnly = bindDeployProvenance({
+    deployed: { git_sha: sha, bundle_digest: bundle },
+    ci: ciRecord({ run_id: "18" }),
+    actions,
+  });
+  assert.equal(runIdOnly.code, "DEPLOY-PROVENANCE-CI-MISMATCH");
+  assert.equal(runIdOnly.diffs[0].field, "GITHUB_RUN_ID");
+  const workflowOnly = bindDeployProvenance({
+    deployed: { git_sha: sha, bundle_digest: bundle },
+    ci: ciRecord({ workflow_ref: workflowRef + "-other" }),
+    actions,
+  });
+  assert.equal(workflowOnly.code, "DEPLOY-PROVENANCE-CI-MISMATCH");
+  assert.equal(workflowOnly.diffs[0].field, "GITHUB_WORKFLOW_REF");
+  const shaEnvOnly = bindDeployProvenance({
+    deployed: { git_sha: sha, bundle_digest: bundle },
+    ci: ciRecord(),
+    actions: { ...actions, git_sha: other },
+  });
+  assert.equal(shaEnvOnly.code, "DEPLOY-PROVENANCE-CI-MISMATCH");
+  assert.equal(shaEnvOnly.diffs.some((row) => row.field === "GITHUB_SHA"), true);
   const stale = bindDeployProvenance({
     deployed: { git_sha: other, bundle_digest: bundle },
     ci: ciRecord(),
@@ -228,21 +249,82 @@ delete attestEnv.GITHUB_RUN_ID;
   })();
   assert.match(mismatchErr, /DEPLOY-PROVENANCE-CI-MISMATCH/);
   n++;
-  const matchPath = join(scratch, "ci-match.json");
-  writeFileSync(matchPath, JSON.stringify({
+  const five = {
     git_sha: measuredDoc.git_sha,
     bundle_sha256: measuredDoc.bundle_sha256,
     github_run_id: "99",
     github_run_attempt: "1",
     github_workflow_ref: workflowRef,
-  }));
-  const matchOut = join(scratch, "match.json");
-  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, matchOut, "--ci", matchPath], { cwd: root, env: ciEnv });
-  const matchDoc = JSON.parse(readFileSync(matchOut, "utf8"));
-  assert.equal(matchDoc.deploy_witness.ok, true);
-  assert.equal(matchDoc.deploy_witness.code, "DEPLOY-PROVENANCE-CI-MATCH");
-  assert.equal(matchDoc.deploy_witness.status, "matched");
-  execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", matchOut], { cwd: root, env: ciEnv });
+  };
+  const runCi = (name, doc, env = ciEnv) => {
+    const path = join(scratch, name);
+    writeFileSync(path, JSON.stringify(doc));
+    try {
+      const stdout = execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, join(scratch, name + ".out"), "--ci", path], { cwd: root, env, encoding: "utf8" });
+      return { status: 0, stderr: "", stdout };
+    } catch (err) {
+      return { status: err.status, stderr: String(err.stderr || ""), stdout: String(err.stdout || "") };
+    }
+  };
+  for (const [name, doc, code] of [
+    ["producer-deleted.json", five, "DEPLOY-PROVENANCE-UNVERIFIED"],
+    ["producer-renamed.json", { ...five, producer: "other-tool" }, "DEPLOY-PROVENANCE-UNVERIFIED"],
+    ["producer-empty.json", { ...five, producer: "" }, "DEPLOY-PROVENANCE-UNVERIFIED"],
+    ["producer-whitespace.json", { ...five, producer: "   " }, "DEPLOY-PROVENANCE-UNVERIFIED"],
+    ["producer-trailing-space.json", { ...five, producer: "scripts/bundle-provenance.mjs " }, "DEPLOY-PROVENANCE-CI-SELF"],
+    ["hand-written.json", five, "DEPLOY-PROVENANCE-UNVERIFIED"],
+    ["d3-run-id.json", { ...five, github_run_id: "100" }, "DEPLOY-PROVENANCE-CI-MISMATCH"],
+    ["d5-workflow.json", { ...five, github_workflow_ref: workflowRef + "-other" }, "DEPLOY-PROVENANCE-CI-MISMATCH"],
+    ["d6-sha-env.json", five, "DEPLOY-PROVENANCE-CI-MISMATCH"],
+    ["d6-sha-deployed.json", { ...five, git_sha: "b".repeat(40) }, "DEPLOY-PROVENANCE-CI-MISMATCH"],
+    ["d6-sha-measured.json", { ...five, git_sha: "b".repeat(40) }, "DEPLOY-PROVENANCE-CI-MISMATCH"],
+  ]) {
+    const env = name === "d6-sha-env.json" || name === "d6-sha-measured.json" ? { ...ciEnv, GITHUB_SHA: "b".repeat(40) } : ciEnv;
+    const result = runCi(name, doc, env);
+    assert.notEqual(result.status, 0, name);
+    assert.match(result.stderr, new RegExp(code), name);
+    assert.equal(result.stderr.includes("DEPLOY-PROVENANCE-CI-MATCH"), false, name);
+    assert.equal(result.stdout.includes("\"ok\":true"), false, name);
+  }
+  n++;
+  const bind = (name, witness, env = ciEnv) => {
+    const path = join(scratch, name);
+    writeFileSync(path, JSON.stringify({ deploy_witness: witness }));
+    try {
+      const stdout = execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", path], { cwd: root, env, encoding: "utf8" });
+      return { status: 0, stderr: "", stdout };
+    } catch (err) {
+      return { status: err.status, stderr: String(err.stderr || ""), stdout: String(err.stdout || "") };
+    }
+  };
+  const passing = {
+    ok: true,
+    code: "DEPLOY-PROVENANCE-CI-MATCH",
+    ci_source: "actions-env",
+    signed: false,
+    live: false,
+    ci_git_sha: measuredDoc.git_sha,
+    deployed_git_sha: measuredDoc.git_sha,
+    ci_bundle_digest: measuredDoc.bundle_sha256,
+    deployed_bundle_digest: measuredDoc.bundle_sha256,
+  };
+  const x1 = bind("x1.json", { ...passing, ok: false });
+  assert.equal(x1.status, 1);
+  assert.match(x1.stderr, /unverified/);
+  const x2 = bind("x2.json", { ...passing, code: "DEPLOY-PROVENANCE-UNVERIFIED" });
+  assert.equal(x2.status, 1);
+  assert.match(x2.stderr, /unverified/);
+  const x3 = bind("x3.json", { ...passing, ci_git_sha: "b".repeat(40), deployed_git_sha: "b".repeat(40) });
+  assert.equal(x3.status, 1);
+  assert.match(x3.stderr, /GITHUB_SHA/);
+  const x4 = bind("x4.json", { ...passing, ci_bundle_digest: "d".repeat(64) });
+  assert.equal(x4.status, 1);
+  assert.match(x4.stderr, /does not match the CI record/);
+  const x4Sha = bind("x4-sha.json", { ...passing, deployed_git_sha: "b".repeat(40) });
+  assert.equal(x4Sha.status, 1);
+  assert.match(x4Sha.stderr, /does not match the CI record/);
+  const heldFile = bind("held.json", { ...passing, ok: false, code: "DEPLOY-PROVENANCE-UNVERIFIED", ci_source: null, status: "held" });
+  assert.equal(heldFile.status, 1);
   n++;
   rmSync(scratch, { recursive: true, force: true });
   n++;

@@ -21,12 +21,11 @@ function digest(value) {
 }
 
 /**
- * Compare a directory measurement to a CI artifact.
- * A match requires GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW_REF, and GITHUB_SHA
- * in the Actions environment and the same four values on the artifact.
- * A file produced by scripts/bundle-provenance.mjs is a local measurement, not that artifact.
- * With no artifact, the result stays unbound. This does not verify a signature and does not deploy.
- * Production has no Actions artifact wired, so a live compare stays unbound.
+ * Compare a directory measurement to a JSON file.
+ * GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW_REF, and GITHUB_SHA are recorded on the
+ * measurement by this same script. Repeating them in another JSON file is not a verification.
+ * A file this script wrote is refused. Any other file is held unverified and is not a pass.
+ * This does not verify a signature and does not deploy. Production stays unbound.
  */
 export const BUNDLE_PROVENANCE_PRODUCER = "scripts/bundle-provenance.mjs";
 export const CI_ENV_FIELDS = Object.freeze([
@@ -80,7 +79,7 @@ export function bindDeployProvenance({ deployed = {}, ci = null, actions = null,
       reason: "No CI artifact was supplied. A local measurement is not a CI attestation.",
     };
   }
-  if (ci.producer === BUNDLE_PROVENANCE_PRODUCER) {
+  if (text(ci.producer) === BUNDLE_PROVENANCE_PRODUCER) {
     return {
       ...record,
       ok: false,
@@ -124,10 +123,10 @@ export function bindDeployProvenance({ deployed = {}, ci = null, actions = null,
   }
   return {
     ...filled,
-    ci_source: "actions-env",
-    ok: true,
-    status: "matched",
-    code: "DEPLOY-PROVENANCE-CI-MATCH",
-    note: "GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW_REF, and GITHUB_SHA match the artifact, and the directory digest matches. This is not a signature. Production does not supply this environment, so a live compare stays unbound.",
+    ci_source: null,
+    ok: false,
+    status: "held",
+    code: "DEPLOY-PROVENANCE-UNVERIFIED",
+    reason: "A JSON file that repeats GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW_REF, and GITHUB_SHA is not a verification. SEC-011 stays unbound.",
   };
 }
