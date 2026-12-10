@@ -56,6 +56,8 @@ assert.equal(fetched, 0);
 assert.equal(r.witnesses[1].status, "not_configured");
 assert.equal(r.witnesses[1].code, WITNESS2_CODES.notConfigured);
 assert.equal(r.ok, true);
+assert.equal(r.witnesses[0].code, "HEAD-MATCH");
+assert.notEqual(r.witnesses[0].code, "ANCHOR-OK");
 assert.equal(r.quorum.level, "single");
 assert.equal(r.quorum.have, 1);
 r = await q(clEnv, spy, { requireQuorum: 2 });

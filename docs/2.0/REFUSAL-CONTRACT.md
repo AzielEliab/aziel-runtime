@@ -170,6 +170,7 @@ New names only; no existing code changed or recycled. All are `ok: false`.
 | `ANCHOR-KEY-MISMATCH` | AZRT-ANCHOR-1.0 | Statement names a key other than the pinned one |
 | `ANCHOR-ORDER-BREAK` | AZRT-ANCHOR-1.0 | Statement `n` gap or `prev_statement_hash` break |
 | `ANCHOR-MISMATCH` | AZRT-ANCHOR-1.0 | Statement hash wrong, or an anchored head is no longer the runtime's row at that seq |
+| `ANCHOR-AUDIT-FAIL` | AZRT-AUDIT-GATE-1.0 | Newest verified auditor verdict is `AUDIT-FAIL`. On `GET /v1/anchor` this is 409 only when it is the first failing gate. During a build-witness pending window the status stays 503 `BUILD-WITNESS-PENDING` and `blocking` still lists `ANCHOR-AUDIT-FAIL`. Nested head matches use `HEAD-MATCH`, not `ANCHOR-OK` |
 | `ANCHOR-STORE-UNBOUND` / `ANCHOR-NO-ROW` / `ANCHOR-WALK-TOO-LONG` / `ANCHOR-BAD-QUERY` | AZRT-ANCHOR-1.0 | `/v1/anchor/row` cannot check |
 | `ANCHOR-PENDING` | AZRT-ANCHOR-COVERAGE-1.0 | A refusal head is not in the outside anchor log yet. The refusal still stands. Verify flags the row. Not a witness signature. |
 | `SCHEMA-DRIFT` | AZRT-SCHEMA-PIN-1.0 | Caller or session pinned a `tools/list` schema hash that no longer matches (409, nothing ran) |

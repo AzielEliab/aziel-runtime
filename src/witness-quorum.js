@@ -14,7 +14,7 @@
  * Read-only. The runtime has no write path to either log. Receipts are sealed, not signed.
  * Author: Aziel Eliab.
  */
-import { checkStatementAgainstRuntime, parseJsonlLines, verifySignedLog, WITNESS_LOG_URL, WITNESS_PUBLIC_KEY, WITNESS_RETIRED_KEYS, WITNESS_REPO, ANCHOR_FETCH_TIMEOUT_MS, ANCHOR_CACHE_MS } from "./anchor.js";
+import { checkStatementAgainstRuntime, parseJsonlLines, verifySignedLog, WITNESS_LOG_URL, WITNESS_PUBLIC_KEY, WITNESS_RETIRED_KEYS, WITNESS_REPO, ANCHOR_FETCH_TIMEOUT_MS, ANCHOR_CACHE_MS, HEAD_MATCH } from "./anchor.js";
 
 export const QUORUM_SPEC = "AZRT-WITNESS-QUORUM-1.0";
 export const WITNESS2_CODES = Object.freeze({
@@ -242,7 +242,7 @@ export function requiredQuorum(env, requested) {
 export async function witnessQuorum(env, { primary, primaryCheck, fetchImpl, deps = {}, requireQuorum = null, force = false } = {}) {
   const policy = requiredQuorum(env, requireQuorum);
   const w1ok = Boolean(primary && primary.ok && primaryCheck && primaryCheck.ok);
-  const w1 = { slot: 1, name: "aziel-anchors", required: true, status: w1ok ? "verified" : (primary && primary.ok ? "mismatch" : "unverified"), code: w1ok ? "ANCHOR-OK" : (primary && primary.ok ? "ANCHOR-MISMATCH" : (primary && primary.code) || "ANCHOR-MISSING"), n: (primary && primary.n) || 0 };
+  const w1 = { slot: 1, name: "aziel-anchors", required: true, status: w1ok ? "verified" : (primary && primary.ok ? "mismatch" : "unverified"), code: w1ok ? HEAD_MATCH : (primary && primary.ok ? "ANCHOR-MISMATCH" : (primary && primary.code) || "ANCHOR-MISSING"), n: (primary && primary.n) || 0 };
   const s2 = await loadWitness2(env, fetchImpl, { force });
   let w2;
   if (!s2.configured) w2 = { slot: 2, required: policy.required >= 2, status: "not_configured", code: s2.code, reason: s2.reason };

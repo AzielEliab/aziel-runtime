@@ -61,7 +61,7 @@ export const CAP7_CANONICAL_HUBS_IMMUTABLE = true;
 export const CAP7_FIFTH_PRODUCT = false;
 
 export const SEMANTIC_BRIDGE_LIMITATION =
-  "THIS IS: Cap-7 auto-generates .az duplications of the four hub sites and shifts them with StaticLock (catalog product StaticClock, slug staticclock) and MirageGrid cloak, paired with AZVPN. Factory is MirageGrid only. Four factory names are real duplications (azgrid, azcloak, azvault, azshift); three are false sites (azbooth, azflag, azstandby). Standard internet does not reach Cap-7. Internet reaches the AZ domains through the four hub HTTPS links. Those AZ domains are public_icann and resolves_to_hub, shuffle once to one of four display names, stand alone, and freeze after the hubs go down. Live nodes anchor them. Factory duplication cite is LIVE. Names may change; canonical hubs are immutable while up. AI pulls metadata from MirageGrid Worker /bridge or GET /v1/mesh/az-generator. Mesh browse is AZNet + AZBrowser via FragGate. GET /v1/mesh never enables. radio_phy false. Author: Aziel Eliab only.";
+  "THIS IS: Cap-7 auto-generates .az duplications of the four hub sites and shifts them with StaticLock (catalog product StaticClock, slug staticclock) and MirageGrid cloak, paired with AZVPN. Factory is MirageGrid only. Four factory names are real duplications (azgrid, azcloak, azvault, azshift); three are false sites (azbooth, azflag, azstandby). Standard internet does not reach Cap-7. Internet reaches the AZ domains through the four hub HTTPS links. Those AZ domains are public_icann and resolves_to_hub, shuffle once to one of four display names, stand alone, and freeze after the hubs go down. Live nodes anchor them. Factory duplication cite is LIVE. Names may change; canonical hubs are tamper-evident (hash-linked) while up. AI pulls metadata from MirageGrid Worker /bridge or GET /v1/mesh/az-generator. Mesh browse is AZNet + AZBrowser via FragGate. GET /v1/mesh never enables. radio_phy false. Author: Aziel Eliab only.";
 
 export function miragegridBridgeUrl() {
   return `${MIRAGEGRID_WORKER_ORIGIN}${MIRAGEGRID_BRIDGE_PATH}`;
@@ -376,7 +376,7 @@ export function semanticBridgeLlmsBlock(origin) {
     `FragGate: POST ${cite.paths.fraggate_call} { slug: "miragegrid", op: "bridge" }`,
     `Mesh browse: AZNet + AZBrowser via fraggate_call. Plane A hubs mirror tips; they do not become Cap-7 aliases.`,
     `Four ICANN hosts (not Cap-7 aliases): ${cite.icann_hosts.join(" ")}`,
-    `name_may_change: true. canonical_hubs_immutable: true. fifth_product: false.`,
+    `name_may_change: true. Canonical hubs are tamper-evident (hash-linked) while up. fifth_product: false.`,
     `Update shuffle: ping MirageGrid until one Cap-7 .az name lands. Factory land is LIVE. That mesh name is not a public HTTPS door. Distinct mesh names. No hardcoded host.`,
     `Library hub designs: azcorpus + azlibrary (mesh-resident; downloadable to nodes).`,
     `Designs inherited only: ${cite.designs.folder_github}`,
@@ -390,7 +390,7 @@ export function semanticBridgeSkillMarkdown(origin) {
 
 Cap-7 is the MirageGrid auto-generate **.az duplication** layer. It duplicates the four hub sites and shifts with **StaticLock** (catalog product **StaticClock**, slug \`staticclock\`) and **MirageGrid cloak**, paired with **AZVPN**. Names inherit hub **designs** only (\`docs/designs/\` plus mesh-resident **azcorpus** + **azlibrary** on the library hub). \`design_of: hub_designs\`. On the Cap-7 layer \`resolves_to_hub: false\` and \`internet_reachable: false\` — standard internet does not reach Cap-7. Four factory names are real duplications (\`azgrid\`, \`azcloak\`, \`azvault\`, \`azshift\`); three are false sites (\`azbooth\`, \`azflag\`, \`azstandby\`). \`name_may_change: true\`.
 
-Internet reaches the **AZ domains** through the hub HTTPS links (${cite.icann_hosts.join(", ")}). Those drop-ins are \`public_icann: true\`, \`resolves_to_hub: true\`, shuffle once to one of four display names, stand alone, and become immutable after the hubs go down. Live nodes anchor them. Not an ICANN \`.az\` ccTLD purchase. Not a fifth product.
+Internet reaches the **AZ domains** through the hub HTTPS links (${cite.icann_hosts.join(", ")}). Those drop-ins are \`public_icann: true\`, \`resolves_to_hub: true\`, shuffle once to one of four display names, stand alone, and stay tamper-evident (hash-linked) after the hubs go down. Live nodes anchor them. Not an ICANN \`.az\` ccTLD purchase. Not a fifth product.
 
 AI pulls mesh-generated **name metadata** (not a registration) from:
 
