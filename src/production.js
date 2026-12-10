@@ -8,6 +8,7 @@
 
 import { CODE_RATE_LIMIT } from "./request-limits.js";
 import { edgeIpKey } from "./agent-ip.js";
+import { routePath } from "./route-path.js";
 
 export const RECEIPT_CAP = 64;
 export const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
@@ -568,7 +569,7 @@ export function rateLimitFailHeaders(decision) {
 }
 
 export function isSessionMutatePath(pathname, method) {
-  const path = String(pathname || "");
+  const path = routePath(pathname);
   const m = String(method || "").toUpperCase();
   if (path === "/v1/session/open" && m === "POST") return true;
   const hit = path.match(/^\/v1\/session\/sess_[a-f0-9]{32}\/(policy|exec|close|pause|resume|stale|revoke|stop|change|audit|party|counterparty|probe|aer)$/i);

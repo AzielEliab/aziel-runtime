@@ -33,6 +33,7 @@ import {
   sessionMutateAuth,
 } from "./production.js";
 import { attachWorkspace, sessionWorkspaceView } from "./workspace.js";
+import { routePath } from "./route-path.js";
 
 function sessionStub(env, id) {
   if (!env || !env.SESSION) return null;
@@ -100,7 +101,7 @@ function bodyHasOperatorToken(body) {
 }
 
 function scopedSessionTool(pathname) {
-  const path = String(pathname || "");
+  const path = routePath(pathname);
   if (path === "/v1/session/open") return "runtime_session_open";
   const hit = path.match(/^\/v1\/session\/sess_[a-f0-9]{32}\/(policy|exec|close)$/i);
   if (!hit) return null;
@@ -129,10 +130,11 @@ async function scopeBlock(request, env, name, args, json) {
 
 function gateSessionMutate(request, env, json) {
   const url = new URL(request.url);
-  if (!isSessionMutatePath(url.pathname, request.method)) return null;
+  const path = routePath(url.pathname);
+  if (!isSessionMutatePath(path, request.method)) return null;
   const auth = sessionMutateAuth(request, env);
   const presented = extractRuntimeToken(request);
-  const scopedDoor = scopedSessionTool(url.pathname);
+  const scopedDoor = scopedSessionTool(path);
   const scopeInstead =
     !auth.ok &&
     auth.body &&
@@ -150,7 +152,7 @@ function gateSessionMutate(request, env, json) {
     const authBody = auth.body && typeof auth.body === "object" ? { ...auth.body, ...confirmConsentHonesty() } : auth.body;
     return json(authBody, auth.status);
   }
-  const kind = url.pathname === "/v1/session/open" ? "open" : url.pathname.endsWith("/exec") ? "exec" : null;
+  const kind = path === "/v1/session/open" ? "open" : path.endsWith("/exec") ? "exec" : null;
   if (kind) {
     const decision = rateLimitDecision(env, request, kind);
     if (!decision.ok) {
@@ -174,7 +176,7 @@ function contextFields(ctx) {
 export async function handleSessionRequest(request, env, deps) {
   const { json, PRODUCTS, BY_SLUG, upstreamFetch, extra } = deps;
   const url = new URL(request.url);
-  const path = url.pathname;
+  const path = routePath(url.pathname);
 
   const gated = gateSessionMutate(request, env, json);
   if (gated) return gated;

@@ -843,7 +843,7 @@ async function handleMeshRoute(call, input, link, opts) {
   const decision = routeMesh({
     question: meshQuestionOf(input),
     catalog,
-    confirm: isTruthyFlag(input.confirm),
+    confirm: input.confirm === true,
     dry_run: isTruthyFlag(input.dry_run),
     payload: input.payload && typeof input.payload === "object" && !Array.isArray(input.payload) ? input.payload : null,
   });
@@ -899,7 +899,7 @@ async function handleMeshRoute(call, input, link, opts) {
       slug: decision.slug,
       op: decision.op,
       payload: decision.payload,
-      confirm: true,
+      confirm: input.confirm === true,
       request_id: link.request_id,
       attempt_n: link.attempt_n,
       parent_receipt_id: link.parent_receipt_id,
@@ -1059,6 +1059,19 @@ export async function orchestrate(input, opts = {}) {
   }
 
   if (SOT_CALLS.includes(call)) {
+    if (call === "mesh_sot_sync") {
+      const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
+      const decision = assessCall({
+        name: "fraggate_call",
+        args: { slug: "mesh", op: "sot-sync", confirm: input.confirm === true, dry_run: input.dry_run === true },
+        request: opts.request,
+        env: opts.env,
+      });
+      if (decision.ok === false) {
+        const refused = scopeRefuseEnvelope(decision);
+        return fail(400, decision.code, refused.message, { call, ...refused });
+      }
+    }
     const env = { ...(opts.env || {}) };
     if (typeof opts.fetchImpl === "function") env.sotFetch = opts.fetchImpl;
     const mesh = await runMeshOp(call, { ...input, origin: input.origin }, env);

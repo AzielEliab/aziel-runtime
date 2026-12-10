@@ -18,7 +18,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 import { PUBLIC_MCP_TOOLS, isListedMcpTool, resolvePublicToolName } from "./fraggate/codes.js";
-import { LIVE_OPS, STUB_OPS, parseTarget, resolveOpAlias } from "./fraggate/registry.js";
+import { LIVE_OPS, STUB_OPS, parseTarget, resolveOpAlias, resolveRegistryName } from "./fraggate/registry.js";
 import { fraggateOpAccess, isMutatingMcpTool, isTruthyFlag } from "./mcp-safeguard.js";
 import { extractRuntimeToken, scopeMutantSkips, timingSafeEqualString, tokenSecret } from "./production.js";
 import { PAID_SATELLITE_HELD } from "./qnm-honesty.js";
@@ -144,13 +144,20 @@ function scopeRegistry() {
   return scopeRegistryCache;
 }
 
-/** name, slug, product, and tool must name one target. op and verb must name one op. */
+function canonicalTarget(value) {
+  const key = String(value || "").trim().toLowerCase();
+  if (!key) return "";
+  const entry = resolveRegistryName(key, scopeRegistry(), null);
+  return entry && entry.slug ? entry.slug : key;
+}
+
+/** name, slug, product, and tool must resolve to one target. op and verb must name one op. */
 export function conflictingTargetKeys(args) {
   const src = args && typeof args === "object" ? args : {};
   const names = ["name", "slug", "product", "tool"]
     .map((key) => src[key])
     .filter((value) => value != null && String(value).trim() !== "")
-    .map((value) => String(value).trim().toLowerCase());
+    .map((value) => canonicalTarget(value));
   const ops = ["op", "verb"]
     .map((key) => src[key])
     .filter((value) => value != null && String(value).trim() !== "")
@@ -182,6 +189,9 @@ export function fraggateCallTier(args) {
   if (catalogPairKnown(slug, op)) {
     const access = fraggateOpAccess(op);
     if (!access.mutating && !background) return { tier: RISK_READ, tool: null, unknown: false, conflict: false, slug, op };
+    return { tier: RISK_LOW, tool: null, unknown: false, conflict: false, slug, op };
+  }
+  if (slug === "mesh" && (op === "sot-sync" || op === "sot_sync")) {
     return { tier: RISK_LOW, tool: null, unknown: false, conflict: false, slug, op };
   }
   return { tier: RISK_HIGH, tool: null, unknown: true, conflict: false, slug, op };
@@ -379,7 +389,19 @@ export function assessCall({ name, args, request, env }) {
   if (!declared) return { ok: true, unknown: true, requested_tool: requested };
   const who = effectiveScope(request, env);
   const callArgs = args && typeof args === "object" ? args : {};
-  const opTier = resolvePublicToolName(requested) === "fraggate_call" ? fraggateCallTier(callArgs) : null;
+  const doorName = resolvePublicToolName(requested);
+  if ((doorName === "fraggate_call" || doorName === "runtime_session_exec") && conflictingTargetKeys(callArgs)) {
+    return {
+      ok: false,
+      code: TARGET_CONFLICT,
+      requested_tool: requested,
+      risk_tier: declared,
+      cost_incurring: false,
+      slug: "",
+      op: "",
+    };
+  }
+  const opTier = doorName === "fraggate_call" ? fraggateCallTier(callArgs) : null;
   if (opTier && opTier.conflict) {
     return {
       ok: false,

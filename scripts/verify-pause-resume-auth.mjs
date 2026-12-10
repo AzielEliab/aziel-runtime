@@ -18,7 +18,7 @@ for (const a of ["policy", "exec", "close", "pause", "resume"]) assert.equal(isS
 assert.equal(isSessionMutatePath(`/v1/session/${SID}/pause`, "GET"), false);
 assert.equal(isSessionMutatePath(`/v1/session/${SID}/receipts`, "GET"), false);
 assert.equal(isSessionMutatePath(`/v1/session/${SID}/pausex`, "POST"), false);
-assert.equal(isSessionMutatePath(`/v1/session/${SID}/pause/`, "POST"), false); n++;
+assert.equal(isSessionMutatePath(`/v1/session/${SID}/pause/`, "POST"), true); n++;
 
 const handler = (await import("../src/index.js")).default.fetch;
 const TOKEN = "rt_" + "b".repeat(40);

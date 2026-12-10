@@ -238,6 +238,7 @@ import {
   tokenPresentedInQuery,
   stripLegClientIpOnPublicIngress,
 } from "./production.js";
+import { routePath } from "./route-path.js";
 import { applySecurityHeaders, securityHeaders } from "./security-headers.js";
 import { durabilityLabels, productionBindCite } from "./durability-labels.js";
 import { RateQuota, doorRateLimitDecision } from "./rate-quota.js";
@@ -3977,6 +3978,10 @@ async function workspaceBlock(request, env, args) {
 
 /** Same scope verdict as MCP tools/call and POST /v1/fraggate/call. */
 async function scopedFragGateDispatch(env, request, args) {
+  const { scopeMutantSkips } = await import("./production.js");
+  if (scopeMutantSkips("interface-dispatch")) {
+    return fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request);
+  }
   const guard = await import("./receipt-guard.js");
   const out = await guard.guardToolCall({
     store: env && env.CHAINLOCK ? storeFor(env) : null,
@@ -4209,6 +4214,7 @@ async function handleMcp(request, env, origin, ctx) {
     const out = await orchestrate(params, {
       env,
       products: PRODUCTS,
+      request,
       dispatch: (args) => scopedFragGateDispatch(env, request, args),
     });
     return rpcResult(id, out.body, wire);
@@ -4968,7 +4974,7 @@ async function handleRequest(request, env, ctx) {
       if (held) return asHead(request, json(held.body, held.status || 200, extra(url.pathname)));
     }
 
-    if (url.pathname === "/v1/session/open" || url.pathname.startsWith("/v1/session/")) {
+    if (routePath(url.pathname) === "/v1/session/open" || routePath(url.pathname).startsWith("/v1/session/")) {
       await toolsSchemaHash();
       return handleSessionRequest(request, env, { json, extra, PRODUCTS, BY_SLUG, upstreamFetch });
     }
@@ -5096,7 +5102,7 @@ async function handleRequest(request, env, ctx) {
       return attachWebSocket(request);
     }
 
-    if (url.pathname === "/v1/mesh" || url.pathname.startsWith("/v1/mesh/")) {
+    if (routePath(url.pathname) === "/v1/mesh" || routePath(url.pathname).startsWith("/v1/mesh/")) {
       let payload = {};
       if (request.method === "POST") {
         try {
@@ -5106,14 +5112,19 @@ async function handleRequest(request, env, ctx) {
         }
       }
       let meshRole = "";
+      const meshPath = routePath(url.pathname);
       const meshScoped = {
         "/v1/mesh/join": "mesh_join",
         "/v1/mesh/leave": "mesh_leave",
         "/v1/mesh/heartbeat": "mesh_heartbeat",
         "/v1/mesh/broadcast": "mesh_broadcast",
-      }[url.pathname];
-      if (request.method === "POST" && meshScoped) {
-        const meshTool = meshScoped;
+      }[meshPath];
+      const sotSync = meshPath === "/v1/mesh/sot-sync";
+      if (request.method === "POST" && (meshScoped || sotSync)) {
+        const meshTool = sotSync ? "fraggate_call" : meshScoped;
+        const scopeArgs = sotSync
+          ? { slug: "mesh", op: "sot-sync", confirm: payload.confirm === true, dry_run: payload.dry_run === true }
+          : payload;
         const { extractRuntimeToken, scopeMutantSkips } = await import("./production.js");
         const presented = extractRuntimeToken(request);
         const authHeader = request.headers.get("authorization") || request.headers.get("x-aziel-runtime-token") || "";
@@ -5123,7 +5134,7 @@ async function handleRequest(request, env, ctx) {
             store: env && env.CHAINLOCK ? storeFor(env) : null,
             request,
             name: meshTool,
-            args: payload,
+            args: scopeArgs,
             schemaHash: await toolsSchemaHash(),
             env,
           });
@@ -5201,7 +5212,7 @@ async function handleRequest(request, env, ctx) {
       );
     }
 
-    if (url.pathname === "/v1/memory" || url.pathname.startsWith("/v1/memory/")) {
+    if (routePath(url.pathname) === "/v1/memory" || routePath(url.pathname).startsWith("/v1/memory/")) {
       let payload = {};
       if (request.method === "POST") {
         try {
@@ -5210,7 +5221,7 @@ async function handleRequest(request, env, ctx) {
           payload = {};
         }
       }
-      const memPath = url.pathname.replace(/\/+$/, "") || "/";
+      const memPath = routePath(url.pathname);
       const memPost = {
         "/v1/memory/observe": "observe",
         "/v1/memory/resolve": "resolve",
@@ -5341,6 +5352,7 @@ async function handleRequest(request, env, ctx) {
       const out = await orchestrate(payload, {
         env,
         products: PRODUCTS,
+        request,
         dispatch: (args) => scopedFragGateDispatch(env, request, args),
       });
       return json(out.body, out.status, extraHeaders);
@@ -5601,7 +5613,7 @@ async function handleRequest(request, env, ctx) {
       return asHead(request, json({ ...out, door: "runtime", fraggate_ops: "slug 4dmap: news_status news_feed news_item news_weather news_sky news_pins news_pin news_open news_pin_open news_receipts news_verify news_sources news_globe", page: "/aznews" }, out && out.ok === false && out.code === "AZNEWS-STORE-UNBOUND" ? 503 : 200, cors));
     }
 
-    if (url.pathname === "/v1/lattice/wrap" || url.pathname === "/v1/lattice/pull") {
+    if (routePath(url.pathname) === "/v1/lattice/wrap" || routePath(url.pathname) === "/v1/lattice/pull") {
       const { handleLatticeRemote } = await import("./lattice-remote.js");
       const out = await handleLatticeRemote(request, env);
       return asHead(request, json(out.body, out.status, authorityLinkHeaders(origin, url.pathname)));
@@ -5612,7 +5624,7 @@ async function handleRequest(request, env, ctx) {
       return asHead(request, json(await tetherStatus(env), 200, authorityLinkHeaders(origin, url.pathname)));
     }
 
-    if (url.pathname === "/v1/tether/push" && request.method === "POST") {
+    if (routePath(url.pathname) === "/v1/tether/push" && request.method === "POST") {
       const auth = sessionMutateAuth(request, env);
       if (!auth.ok) return json(auth.body, auth.status || 401, authorityLinkHeaders(origin, url.pathname));
       const { pushAllLegs } = await import("./azos-tether.js");

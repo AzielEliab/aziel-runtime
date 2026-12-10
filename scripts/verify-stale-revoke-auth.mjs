@@ -19,12 +19,12 @@ const TOKEN = "rt_" + "c".repeat(40);
 const OTHER = await newIssuerKey();
 const handler = (await import("../src/index.js")).default.fetch;
 
-// 1) The token gate covers stale and revoke (POST only); reads and look-alikes stay outside.
+// 1) The token gate covers stale and revoke (POST only). A trailing slash is the same door. Reads and look-alikes stay outside.
 for (const a of ["stale", "revoke"]) {
   assert.equal(isSessionMutatePath(`/v1/session/${SID}/${a}`, "POST"), true, a);
   assert.equal(isSessionMutatePath(`/v1/session/${SID}/${a}`, "GET"), false, a);
   assert.equal(isSessionMutatePath(`/v1/session/${SID}/${a}x`, "POST"), false, a);
-  assert.equal(isSessionMutatePath(`/v1/session/${SID}/${a}/`, "POST"), false, a);
+  assert.equal(isSessionMutatePath(`/v1/session/${SID}/${a}/`, "POST"), true, a);
 }
 assert.equal(isSessionMutatePath(`/v1/session/${SID}/spec`, "GET"), false); n++;
 

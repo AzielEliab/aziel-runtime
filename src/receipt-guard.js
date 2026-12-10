@@ -730,8 +730,15 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   }
   const argElevation = selfSuppliedElevation(src);
   const argAllowed = argElevation ? await elevationAllowed(argElevation, request, runtimeEnv) : false;
+  const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
+  const { scopeMutantSkips } = await import("./production.js");
+  if (!drift && !(argElevation && (argElevation.unreadable || !argAllowed))) {
+    scopeDecision = scopeMutantSkips("mcp-call") || scopeMutantSkips("session:" + name)
+      ? { ok: true }
+      : assessCall({ name, args: src, request, env: runtimeEnv });
+  }
   let policyScreen = { ok: true, engaged: false };
-  if (!drift && !(inputCheck && inputCheck.ok === false) && !(argElevation && !argAllowed)) {
+  if (!drift && !(inputCheck && inputCheck.ok === false) && !(argElevation && !argAllowed) && !(scopeDecision && scopeDecision.ok === false)) {
     const { preExecScreen, policyScreened } = await import("./x-reply-policy.js");
     if (!policyScreened()) {
       policyScreen = await preExecScreen({
@@ -751,22 +758,16 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   } else if (argElevation && !argAllowed) {
     const body = elevationStop(false);
     out = { status: 422, text: JSON.stringify(body), envelope: body };
+  } else if (scopeDecision && scopeDecision.ok === false) {
+    const body = scopeRefuseEnvelope(scopeDecision);
+    out = { status: 400, text: JSON.stringify(body, null, 2), envelope: body };
   } else if (policyScreen && policyScreen.ok === false) {
     out = {
       status: policyScreen.status || 403,
       text: JSON.stringify(policyScreen.envelope, null, 2),
       envelope: policyScreen.envelope,
     };
-  } else {
-    const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
-    const { scopeMutantSkips } = await import("./production.js");
-    scopeDecision = scopeMutantSkips("mcp-call") || scopeMutantSkips("session:" + name)
-      ? { ok: true }
-      : assessCall({ name, args: src, request, env: runtimeEnv });
-    if (scopeDecision.ok === false) {
-      const body = scopeRefuseEnvelope(scopeDecision);
-      out = { status: 400, text: JSON.stringify(body, null, 2), envelope: body };
-    } else if (inputCheck && inputCheck.ok === false) {
+  } else if (inputCheck && inputCheck.ok === false) {
       out = { status: inputCheck.status || 400, text: JSON.stringify(inputCheck), envelope: inputCheck };
     } else {
       const invoke = () => runWithCallMeta(meta, () => call());
@@ -824,7 +825,6 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
         }
       }
     }
-  }
   const scopeStamp = (await import("./tool-scope.js")).scopeReceiptFields(name);
   await installPlainEnvelope(out, obs, name);
   const env = envelopeOf(out);

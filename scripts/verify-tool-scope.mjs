@@ -464,6 +464,86 @@ const parsedLeave = { name: "mesh_leave", confirm: true, payload: { node_id: "pa
 assert.equal(fraggateCallTier(parsedLeave).tool, "mesh_leave");
 assert.equal((await http(gated, "POST", "/v1/fraggate/call", parsedLeave, readHeaders)).data.code, TOOL_OUT_OF_SCOPE);
 
+const sameTarget = { slug: "mesh", name: "qnm", op: "status" };
+assert.equal(fraggateCallTier(sameTarget).conflict, false);
+assert.notEqual((await http(anonEnv, "POST", "/v1/fraggate/call", sameTarget)).data.code, TARGET_CONFLICT);
+const differentTarget = { slug: "godlock", name: "mesh", op: "leave", confirm: true };
+assert.equal((await http(anonEnv, "POST", "/v1/fraggate/call", differentTarget)).data.code, TARGET_CONFLICT);
+const execClash = await http(gated, "POST", `/v1/session/${ownedId}/exec`, { slug: "godlock", name: "mesh", op: "leave", confirm: true }, opHeaders);
+assert.equal(execClash.data.code, TARGET_CONFLICT);
+
+const meshVariants = ["leave", "join", "heartbeat", "broadcast"];
+const encodedMesh = {
+  leave: "/v1/mesh/%6Ceave",
+  join: "/v1/mesh/%6Aoin",
+  heartbeat: "/v1/mesh/%68eartbeat",
+  broadcast: "/v1/mesh/%62roadcast",
+};
+const variantOf = (action) => [
+  `/v1/mesh/${action}/`,
+  `/v1/mesh/${action.toUpperCase()}`,
+  `/v1/mesh/${action[0].toUpperCase()}${action.slice(1)}/`,
+  `/v1/mesh//${action}`,
+  encodedMesh[action],
+];
+for (const action of meshVariants) {
+  for (const path of variantOf(action)) {
+    for (const [who, headers] of [["read", readHeaders], ["write", writeHeaders]]) {
+      const body = action === "broadcast"
+        ? { node_id: `var-${action}`, hash: "ab".repeat(32) }
+        : { product: "foldlock", node_id: `var-${action}` };
+      if (action === "leave") body.confirm = true;
+      const res = await http(gated, "POST", path, body, headers);
+      if (action === "leave" || who === "read") {
+        assert.equal(res.data.code, TOOL_OUT_OF_SCOPE, `${who} ${path} ${res.data.code}`);
+      } else {
+        assert.equal(res.data.code, CONFIRM_REQUIRED, `${who} ${path} ${res.data.code}`);
+      }
+    }
+  }
+}
+const memoryVariants = [
+  "/v1/memory/calibrate/",
+  "/v1/memory/CALIBRATE",
+  "/v1/memory/Calibrate/",
+  "/v1/memory//calibrate",
+  "/v1/memory/%63alibrate",
+];
+for (const path of memoryVariants) {
+  assert.equal((await http(gated, "POST", path, { subject: "v", fact: "v" }, readHeaders)).data.code, TOOL_OUT_OF_SCOPE, path);
+  assert.notEqual((await http(gated, "POST", path, { subject: "v", fact: "v" }, writeHeaders)).data.code, TOOL_OUT_OF_SCOPE, path);
+}
+const sessionVariants = [
+  `/v1/session/${ownedId}/party/`,
+  `/v1/session/${ownedId}/PARTY`,
+  `/v1/session/${ownedId}/Party/`,
+  `/v1/session/${ownedId}//party`,
+  `/v1/session/${ownedId}/%70arty`,
+];
+for (const path of sessionVariants) {
+  for (const headers of [readHeaders, writeHeaders]) {
+    const res = await http(gated, "POST", path, { party_id: "variant" }, headers);
+    assert.equal(res.status, 401, path);
+    assert.equal(res.data.code, "token_mismatch", path);
+  }
+}
+
+for (const [door, run] of [
+  ["http", () => http(gated, "POST", "/v1/mesh/sot-sync", { confirm: true }, readHeaders)],
+  ["fraggate", () => http(gated, "POST", "/v1/fraggate/call", { slug: "mesh", op: "sot-sync", confirm: true }, readHeaders)],
+  ["interface", () => http(gated, "POST", "/v1/interface", { call: "mesh_sot_sync", confirm: true }, readHeaders)],
+  ["mcp-interface", () => mcp(gated, "interface/orchestrate", { call: "mesh_sot_sync", confirm: true }, readHeaders).then((row) => ({ data: row.result || {} }))],
+]) {
+  const res = await run();
+  assert.equal(res.data.code, TOOL_OUT_OF_SCOPE, door);
+  assert.notEqual(res.data.written, true, door);
+}
+
+const stringConfirm = await http(gated, "POST", "/v1/interface", { call: "route", q: "fold this note", confirm: "true" }, readHeaders);
+assert.notEqual(stringConfirm.data.dispatched, true);
+assert.notEqual(stringConfirm.data.executed, true);
+assert.notEqual(stringConfirm.data.door && stringConfirm.data.door.code, "FG-OK");
+
 gated.INTERFACE_LEDGER_CAP = 1000000;
 const interfaceOps = dispatchableSlugOps().filter((pair) => pair.live && uiDomainForSlug(pair.slug) && (LIVE_OPS[pair.slug] || []).includes(pair.op));
 for (let i = 0; i < interfaceOps.length; i += 8) {
@@ -568,6 +648,17 @@ const mutants = [
   ["mcp-call", async () => {
     const res = sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: { slug: "mesh", op: "leave", confirm: true, payload: { node_id: "mcp-mut" } } }, readHeaders));
     assert.equal(res.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["interface-dispatch", async () => {
+    const pair = interfaceOps.find((row) => fraggateCallTier({ slug: row.slug, op: row.op, confirm: true }).tier === RISK_LOW);
+    assert.ok(pair);
+    const res = await http(gated, "POST", "/v1/interface", { call: "seal", confirm: true, slug: pair.slug, op: pair.op, payload: {} }, readHeaders);
+    const code = (res.data.door && res.data.door.code) || res.data.code;
+    assert.equal(code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["route-path", async () => {
+    const res = await http(gated, "POST", "/v1/mesh/leave/", { node_id: "route-mut", confirm: true }, readHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
   }],
   ["fraggate-op-tier", async () => {
     const res = await http(gated, "POST", "/v1/fraggate/call", { slug: "mesh", op: "leave", confirm: true, payload: { node_id: "tier-mut" } }, writeHeaders);
