@@ -186,7 +186,7 @@ export async function handleSessionRequest(request, env, deps) {
     return json(
       {
         error: "not a session route",
-        hint: "POST /v1/session/open  POST /v1/session/{id}/policy  POST /v1/session/{id}/exec  GET /v1/session/{id}/receipt  GET /v1/session/{id}/receipts  GET /v1/session/{id}/tip  POST /v1/session/{id}/tip  POST /v1/session/{id}/party  POST /v1/session/{id}/counterparty  POST /v1/session/{id}/probe  POST /v1/session/{id}/aer  GET /v1/session/{id}/aer  POST /v1/session/{id}/change  POST /v1/session/{id}/audit  POST /v1/session/{id}/stale  POST /v1/session/{id}/revoke  POST /v1/session/{id}/stop  GET /v1/session/{id}/spec  POST /v1/session/{id}/pause  POST /v1/session/{id}/resume  POST /v1/session/{id}/close",
+        hint: "POST /v1/session/open  POST /v1/session/{id}/policy  POST /v1/session/{id}/exec  GET /v1/session/{id}/receipt  GET /v1/session/{id}/receipts  GET /v1/session/{id}/tip  POST /v1/session/{id}/tip  POST /v1/session/{id}/party  POST /v1/session/{id}/counterparty  POST /v1/session/{id}/verify  POST /v1/session/{id}/probe  POST /v1/session/{id}/aer  GET /v1/session/{id}/aer  POST /v1/session/{id}/change  POST /v1/session/{id}/audit  POST /v1/session/{id}/stale  POST /v1/session/{id}/revoke  POST /v1/session/{id}/stop  GET /v1/session/{id}/spec  POST /v1/session/{id}/pause  POST /v1/session/{id}/resume  POST /v1/session/{id}/close",
       },
       404,
       extra ? extra(path) : {},
@@ -245,6 +245,17 @@ export async function handleSessionRequest(request, env, deps) {
       }),
       json,
     );
+  }
+  if (action === "verify" && request.method === "POST") {
+    let body = {};
+    try {
+      const text = await request.text();
+      body = text && text.trim() ? JSON.parse(text) : {};
+    } catch {
+      return json({ error: "invalid JSON", code: "bad_json" }, 400);
+    }
+    if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json);
+    return copyJson(await stubFetch(env, id, "verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), json);
   }
   if (action === "counterparty" && request.method === "POST") {
     let body = {};
@@ -543,6 +554,7 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
       ...(body.decision && typeof body.decision === "object" ? { decision: body.decision } : {}),
       ...(body.goal != null || body.goal_id != null ? { goal: String(body.goal ?? body.goal_id) } : {}),
       ...(body.writer_epoch != null ? { writer_epoch: body.writer_epoch } : {}),
+      ...(body.writer_id != null ? { writer_id: body.writer_id } : {}),
     }),
   });
   if (!intentRes.ok) {

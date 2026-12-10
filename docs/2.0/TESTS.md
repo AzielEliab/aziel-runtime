@@ -36,6 +36,7 @@ Clean-room wrapper (clone → test → MCP → receipt): `bash scripts/clean-roo
 | [`scripts/verify-remote-transport.mjs`](../../scripts/verify-remote-transport.mjs) | Mocked DNS/network refuse (`remote:false`); SpectralLock describe/call in-process; no fake FragGate receipt |
 | [`scripts/verify-mcp-transport.mjs`](../../scripts/verify-mcp-transport.mjs) | HTTP JSON-RPC transport |
 | [`scripts/verify-session.mjs`](../../scripts/verify-session.mjs) | `open → policy → exec → receipt → close`; chain verify; tamper `hash_mismatch`; HTTP 409 after close |
+| [`scripts/verify-rib-072.mjs`](../../scripts/verify-rib-072.mjs) | Name-string verification (not live): self-verify and caller_identity refused, seven sealed id fields, N counts names, source-edit mutants |
 | [`scripts/verify-receipt-fixture.mjs`](../../scripts/verify-receipt-fixture.mjs) | Offline SHA-256 recompute of a committed fixture (session chain + ACT-RECEIPT) |
 | [`scripts/verify-ack-clocks.mjs`](../../scripts/verify-ack-clocks.mjs) | Ack and resolution clocks (not live): delivery vs named ack, miss and escalation, handoff resume, reopen age and intake window; old seals unchanged |
 | [`scripts/verify-act-receipt.mjs`](../../scripts/verify-act-receipt.mjs) | Four-field mint, hash round-trip, fail-open skip, no token leak |

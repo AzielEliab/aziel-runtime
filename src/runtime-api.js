@@ -1453,6 +1453,27 @@ export function runtimeStaticPaths() {
         },
       },
     },
+    "/v1/session/{id}/verify": {
+      post: {
+        operationId: "runtime_session_verify",
+        security: [{ RuntimeToken: [] }],
+        summary:
+          "RIB-072: seal a verification receipt hash-linked to an earlier receipt. verifier_id is compared with seven sealed id fields (receipt.writer_id, receipt.agent_id, payload.writer_id, payload.agent_id, intent.writer_id, attribution.agent_id, intent.attribution.agent_id) and with caller_identity on the receipt, the payload, and attribution, including the name after the first colon. A caller writer_id cannot hide those. A match is SELF-CERTIFY-REFUSED and seals a refusal receipt. Status is unverified or verified-by-N-names. N counts name strings, not authenticated parties. The runtime recomputes pass or fail. verifier_identity is unauthenticated-name. verifier_ids_authenticated is false. Not a confusable skeleton. No key is minted. Not live. Not an MCP tool. tools/list stays 37. Cap-7 is not ICANN. Paid satellite stays HELD.",
+        tags: ["session"],
+        parameters: [SESSION_ID_PARAM],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+        responses: {
+          "200": { description: "Verification receipt appended. Status counts distinct name strings, not authenticated parties. live is false. verifier_ids_authenticated is false." },
+          "400": { description: "bad_json, VERIFY-INVALID, VERIFY-TIER, VERIFY-WRITER-MISMATCH, or " + TOKEN_400 },
+          "401": { description: TOKEN_401 },
+          "403": { description: "SELF-CERTIFY-REFUSED. A refusal receipt is sealed. The verification is not." },
+          "404": { description: "session_not_found" },
+          "409": { description: "session_closed, VERIFY-NO-TARGET, VERIFY-WRITER-ABSENT, SESSION-STOPPED, or " + PAUSED_409 },
+          "429": { description: TOKEN_429 },
+          "503": { description: TOKEN_503 },
+        },
+      },
+    },
     "/v1/session/{id}/counterparty": {
       post: {
         operationId: "runtime_session_counterparty",
