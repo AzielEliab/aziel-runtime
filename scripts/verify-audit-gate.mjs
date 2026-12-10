@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { ANCHOR_CODES, auditGate, anchorGateVerdict } from "../src/anchor.js";
+import { ANCHOR_CODES, HEAD_MATCH, auditGate, anchorGateVerdict, checkStatementAgainstRuntime } from "../src/anchor.js";
 
 const aud = (verdict) => ({ ok: true, n: 9, latest: { statement: { n: 9, verdict, audited_at: "2026-12-09T21:36:34.967Z" } } });
 let n = 0;
@@ -96,6 +96,37 @@ t(() => {
   });
   assert.deepEqual(pass, { ok: true, code: "ANCHOR-OK", blocking: [] });
 });
+t(() => {
+  const start = anchorSrc.indexOf("export async function checkStatementAgainstRuntime");
+  const end = anchorSrc.indexOf("export function anchoredThrough");
+  const fn = anchorSrc.slice(start, end);
+  const store = fn.slice(fn.indexOf('[["aznews", aznewsCall], ["4dmap", mapCall]]'));
+  assert.ok(store.includes("aznews") && store.includes("4dmap"));
+  assert.match(store, /code: ok \? HEAD_MATCH : ANCHOR_CODES\.mismatch/);
+  assert.doesNotMatch(store, /ANCHOR-OK/);
+});
+
+{
+  const hashA = "aa".repeat(32);
+  const hashB = "bb".repeat(32);
+  const statement = { heads: { stores: { aznews: { n: 2, cp_hash: hashA }, "4dmap": { n: 3, cp_hash: hashB } } } };
+  const aznewsCall = async () => ({ checkpoints: [{ n: 2, cp_hash: hashA }] });
+  const mapCall = async () => ({ checkpoints: [{ n: 3, cp_hash: hashB }] });
+  const matched = await checkStatementAgainstRuntime({}, statement, { aznewsCall, mapCall });
+  assert.equal(matched.ok, true);
+  assert.deepEqual(matched.results.map((row) => row.c), ["aznews", "4dmap"]);
+  assert.deepEqual(matched.results.map((row) => row.code), [HEAD_MATCH, HEAD_MATCH]);
+  assert.equal(JSON.stringify(matched).includes("ANCHOR-OK"), false);
+  const split = await checkStatementAgainstRuntime({}, statement, {
+    aznewsCall: async () => ({ checkpoints: [{ n: 2, cp_hash: "cc".repeat(32) }] }),
+    mapCall,
+  });
+  assert.equal(split.ok, false);
+  assert.equal(split.results.find((row) => row.c === "aznews").code, ANCHOR_CODES.mismatch);
+  assert.equal(split.results.find((row) => row.c === "4dmap").code, HEAD_MATCH);
+  assert.equal(JSON.stringify(split).includes("ANCHOR-OK"), false);
+  n++;
+}
 
 // A dropped gate must fail the same check the live body has to pass.
 function assertBlocking(body, status, blocking) {

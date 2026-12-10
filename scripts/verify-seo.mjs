@@ -699,6 +699,42 @@ assert.match(llms, /tamper-evident \(hash-linked\) while up/);
   const partial = searchAssociationTipHold({ GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed" });
   assert.equal(partial.shape_checked, false);
   assert.equal(partial.git_sha, null);
+  const shortSha = searchAssociationTipHold({
+    GIT_SHA: "abc123",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(shortSha.shape_checked, false);
+  assert.equal(shortSha.git_sha_source, null);
+  const longSha = searchAssociationTipHold({
+    GIT_SHA: "a".repeat(41),
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(longSha.shape_checked, false);
+  const badHex = searchAssociationTipHold({
+    GIT_SHA: "zzzzzzz",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(badHex.shape_checked, false);
+  const seven = searchAssociationTipHold({
+    GIT_SHA: "AbC1234",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(seven.shape_checked, true);
+  assert.equal(seven.git_sha, "abc1234");
+  const badVid = searchAssociationTipHold({
+    GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-55555555555" },
+  });
+  assert.equal(badVid.shape_checked, false);
+  assert.equal(badVid.version_id, null);
+  assert.equal(badVid.version_id_source, null);
+  const upperVid = searchAssociationTipHold({
+    GIT_SHA: "  DC2EA9AF4CF7B0DD9BB17A064F63228C5464AAED  ",
+    CF_VERSION_METADATA: { id: "  11111111-2222-4333-8444-555555555555  " },
+  });
+  assert.equal(upperVid.shape_checked, true);
+  assert.equal(upperVid.git_sha, "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed");
+  assert.equal(upperVid.version_id, "11111111-2222-4333-8444-555555555555");
   const stamped = searchAssociationTipHold({
     GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
     CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
@@ -719,6 +755,26 @@ assert.match(llms, /tamper-evident \(hash-linked\) while up/);
   assert.equal(served.search_association.tip_hold.shape_checked, true);
   assert.equal(served.search_association.tip_hold.match, "shape_checked");
   assert.equal(served.search_association.tip_hold.live, undefined);
+  const stampEnv = {
+    GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  };
+  const holdLine = /Tip hold shape_checked dc2ea9af \/ vid 11111111\. Shapes only\. No new tip\./;
+  const llmsStamped = await (await handler(new Request(origin + "/llms.txt"), stampEnv)).text();
+  const robotsStamped = await (await handler(new Request(origin + "/robots.txt"), stampEnv)).text();
+  assert.match(llmsStamped, holdLine);
+  assert.match(robotsStamped, holdLine);
+  assert.doesNotMatch(llmsStamped, /Tip hold matches live Softwares|Tip hold matches this deploy stamp/);
+  assert.doesNotMatch(robotsStamped, /Tip hold matches live Softwares|Tip hold matches this deploy stamp/);
+  const identStamped = await (await handler(new Request(origin + "/runtime/identity.jsonld"), stampEnv)).json();
+  assert.equal(identStamped.tip_hold.shape_checked, true);
+  assert.equal(identStamped.tip_hold.match, "shape_checked");
+  assert.equal(identStamped.tip_hold.git_sha, stampEnv.GIT_SHA);
+  assert.equal(identStamped.tip_hold.version_id, "11111111-2222-4333-8444-555555555555");
+  assert.equal(identStamped.tip_hold.live, undefined);
+  const identBare = await (await handler(new Request(origin + "/runtime/identity.jsonld"), {})).json();
+  assert.equal(identBare.tip_hold.shape_checked, false);
+  assert.equal(identBare.tip_hold.match, "absent");
 }
 assert.equal(cite.search_association.spec, "AZINDEX-SEARCH-ASSOCIATION-1.0");
 assert.deepEqual(cite.search_association.name_forms, [

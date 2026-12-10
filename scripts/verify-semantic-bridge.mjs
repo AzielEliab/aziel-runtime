@@ -30,6 +30,7 @@ import {
   semanticBridgeSkillMarkdown,
   semanticBridgeStatus,
 } from "../src/semantic-bridge.js";
+import { landCap7Shuffle } from "../src/cap7-shuffle.js";
 import { shouldIncrementUse } from "../src/uses.js";
 import { CRAWLER_LEAD_VERSION_RE, RUNTIME_ABSTRACT } from "../src/seo.js";
 
@@ -337,6 +338,30 @@ assert.match(citeDoc, /not\*\* aliases of the four ICANN hostnames/);
 
 const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 assert.match(readme, /resolves_to_hub: false/);
+
+const frozen = await landCap7Shuffle({ hubs_down: true, reshuffle: true });
+assert.equal(frozen.ok, false);
+assert.equal(frozen.injected, "tamper_evident");
+assert.notEqual(frozen.injected, "immutable");
+assert.match(frozen.message, /tamper-evident \(hash-linked\)/);
+assert.doesNotMatch(frozen.message, /immutable/);
+const rotated = await landCap7Shuffle({ hubs_down: true, rotate_display: true });
+assert.equal(rotated.injected, "tamper_evident");
+const shuffleSrc = await readFile(new URL("../src/cap7-shuffle.js", import.meta.url), "utf8");
+assert.match(shuffleSrc, /return "tamper_evident"/);
+assert.doesNotMatch(shuffleSrc, /return "immutable"/);
+assert.match(shuffleSrc, /injected: displayKind/);
+
+const rootLog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+const docsLog = await readFile(new URL("../docs/2.0/CHANGELOG.md", import.meta.url), "utf8");
+const nodeMesh = await readFile(new URL("../docs/NODE_MESH.md", import.meta.url), "utf8");
+assert.match(rootLog, /stand alone, immutable after hubs go down, anchored by live nodes/);
+assert.match(rootLog, /Canonical hubs immutable\./);
+assert.match(docsLog, /Canonical hubs immutable\./);
+assert.match(nodeMesh, /stand alone, immutable after hubs go down, live-node anchor/);
+assert.match(rootLog, /2026-12-10 correction/);
+assert.match(rootLog, /accurate term is tamper-evident \(hash-linked\)/);
+assert.match(rootLog, /`injected` changed from `immutable` to `tamper_evident`/);
 assert.match(readme, /ChatGPT \(GPT Actions \/ OpenAI\)/);
 
 console.log("ok Cap-7 semantic-bridge cite: inherit designs only, resolves_to_hub false, no ICANN aliases");
