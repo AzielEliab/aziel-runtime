@@ -57,7 +57,7 @@ export const CAP7_INTERNET_REACHABLE = false;
 export const AZ_DOMAIN_RESOLVES_TO_HUB = true;
 export const AZ_DOMAIN_PUBLIC_ICANN = true;
 export const CAP7_NAME_MAY_CHANGE = true;
-export const CAP7_CANONICAL_HUBS_IMMUTABLE = true;
+export const CAP7_CANONICAL_HUBS_HASH_LINKED = true;
 export const CAP7_FIFTH_PRODUCT = false;
 
 export const SEMANTIC_BRIDGE_LIMITATION =
@@ -105,7 +105,7 @@ export function semanticBridgeCiteField(origin) {
     inherit_note:
       "Cap-7 mesh names may change. They map to the original four canonical hubs only (azieleliab.com, azielcorpuslibrary.net with azcorpus+azlibrary designs, godlock.uk, hedidntjump.com) as .az duplications. They inherit hub designs only (design_of: hub_designs). Three names are false sites. Standard internet does not reach Cap-7. Internet reaches the AZ domains via those hub HTTPS links.",
     name_may_change: CAP7_NAME_MAY_CHANGE,
-    canonical_hubs_immutable: CAP7_CANONICAL_HUBS_IMMUTABLE,
+    canonical_hubs_hash_linked: CAP7_CANONICAL_HUBS_HASH_LINKED,
     maps_to_canonical_hubs: true,
     fifth_product: CAP7_FIFTH_PRODUCT,
     icann_hosts: [...ICANN_HUB_HOSTS],
@@ -183,7 +183,7 @@ export function semanticBridgeRefuse(code, message, extra = {}) {
     design_of: CAP7_DESIGN_OF,
     inherit: CAP7_INHERIT,
     name_may_change: CAP7_NAME_MAY_CHANGE,
-    canonical_hubs_immutable: CAP7_CANONICAL_HUBS_IMMUTABLE,
+    canonical_hubs_hash_linked: CAP7_CANONICAL_HUBS_HASH_LINKED,
     maps_to_canonical_hubs: true,
     fifth_product: CAP7_FIFTH_PRODUCT,
     mesh_get_never_enables: true,
