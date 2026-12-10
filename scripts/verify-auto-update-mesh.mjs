@@ -16,7 +16,7 @@ const manifest = { spec: "AZ-UPDATE-MANIFEST-1.0", product: "azos", version: "2.
 const signature = b64u(await crypto.subtle.sign({ name: "Ed25519" }, kp.privateKey, new TextEncoder().encode(canonicalize(manifest))));
 
 function node(id, carriers, store = {}) {
-  let state = initialState("azos", 1); let t = 0;
+  let state = initialState("azos", 0); let t = 0;
   const h = { id, enabled: true, nodeId: id, offline: true, receipts: [], active: "azos-1", blob: null, peer: null,
     now: () => `t${t++}`, load: async () => structuredClone(state), save: async (s) => { state = structuredClone(s); },
     fetchRelease: async () => ({ manifest, signature }), fetchArtifact: async () => bytes,
