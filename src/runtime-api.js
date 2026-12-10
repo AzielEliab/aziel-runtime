@@ -1458,12 +1458,12 @@ export function runtimeStaticPaths() {
         operationId: "runtime_session_verify",
         security: [{ RuntimeToken: [] }],
         summary:
-          "RIB-072: seal a verification receipt hash-linked to an earlier receipt. verifier_id equal to the sealed writer_id (after NFKC, case fold, and whitespace removal) is SELF-CERTIFY-REFUSED and seals a refusal receipt. Status is unverified or verified-by-N distinct independent verifiers. The writer's own say-so does not upgrade it. Tamper-evident and independently checked. verifier_id is a name and is not bound to an Ed25519 key. No key is minted. Not live. Not an MCP tool. Cap-7 is not ICANN. Paid satellite stays HELD.",
+          "RIB-072: seal a verification receipt hash-linked to an earlier receipt. verifier_id is compared with every sealed writer identity (receipt and payload writer_id, receipt and payload agent_id, intent writer_id, attribution agent_id) after NFKC and the default case fold. A caller writer_id cannot hide a sealed attribution. A match is SELF-CERTIFY-REFUSED and seals a refusal receipt. Status is unverified or verified-by-N-names. N counts name strings, not authenticated parties. The runtime recomputes pass or fail. verifier_identity is unauthenticated-name. verifier_ids_authenticated is false. Tamper-evident. Not a confusable skeleton. No key is minted. Not live. Not an MCP tool. Cap-7 is not ICANN. Paid satellite stays HELD.",
         tags: ["session"],
         parameters: [SESSION_ID_PARAM],
         requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
         responses: {
-          "200": { description: "Verification receipt appended. Status counts distinct independent verifiers only. live is false." },
+          "200": { description: "Verification receipt appended. Status counts distinct name strings, not authenticated parties. live is false. verifier_ids_authenticated is false." },
           "400": { description: "bad_json, VERIFY-INVALID, VERIFY-TIER, VERIFY-WRITER-MISMATCH, or " + TOKEN_400 },
           "401": { description: TOKEN_401 },
           "403": { description: "SELF-CERTIFY-REFUSED. A refusal receipt is sealed. The verification is not." },

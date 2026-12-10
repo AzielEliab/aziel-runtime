@@ -314,11 +314,13 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 
 Kind stays `aziel-runtime.receipt`. New event `verify` is an additive row on the session chain. Old chains that lack it stay `unverified` and still verify. No key is minted.
 
+Correction 2026-12-10: N counts name strings, not authenticated parties. `verifier_identity` is `unauthenticated-name`. `verifier_ids_authenticated` is false. The runtime computes `result`.
+
 | Event | Spec | What is sealed |
 |-------|------|----------------|
 | `verify` | AZRT-INDEPENDENT-VERIFY-1.0 (RIB-072) | `{target_receipt_hash, verifier_id, verifier_tier, result, checked_at}`, hash-linked to the target. |
-| `refused` | AZRT-REFUSAL-RECEIPT-1.0 | `SELF-CERTIFY-REFUSED` when `verifier_id` is the writer. The verification row is not appended. |
+| `refused` | AZRT-REFUSAL-RECEIPT-1.0 | `SELF-CERTIFY-REFUSED` when `verifier_id` matches any sealed writer identity. The verification row is not appended. |
 
-Status is `unverified` or `verified-by-N` distinct independent verifiers. The check is tamper-evident and independently checked. `verifier_id` is a name and is not bound to an Ed25519 key. Paper: [AZRT-INDEPENDENT-VERIFY-1.0](../designs/AZRT-INDEPENDENT-VERIFY-1.0.md).
+Status is `unverified` or `verified-by-N-names`. The check is tamper-evident. `verifier_id` is an unauthenticated name and is not bound to an Ed25519 key. A confusable letter in another script is a different name. Paper: [AZRT-INDEPENDENT-VERIFY-1.0](../designs/AZRT-INDEPENDENT-VERIFY-1.0.md).
 
 ---

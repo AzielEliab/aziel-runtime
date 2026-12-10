@@ -936,7 +936,7 @@ async function recordIntentInner(session, args, nowIso) {
   if (writerId != null && writerId !== "") {
     const { takePartyName } = await import("./independent-verify.js");
     const got = takePartyName(writerId);
-    if (!got.ok) {
+    if (!got.ok) { // RIB072-WRITER-INVALID
       throw sessionError(400, "WRITER-ID-INVALID", "writer_id must be a name of 1 to 80 characters after NFKC. Nothing ran.", { executed: false, written: false });
     }
     writer_id = got.value;
@@ -1291,10 +1291,12 @@ export async function applyVerify(session, nowIso, raw) {
         signature: null,
         signed: false,
         cryptographically_bound: false,
+        verifier_identity: "unauthenticated-name",
+        verifier_ids_authenticated: false,
         live: false,
       },
     });
-    err.sessionDirty = true;
+    err.sessionDirty = true; // RIB072-DIRTY
     throw err;
   }
   if (!req.ok) throw sessionError(req.status || 400, req.code, req.message, { written: false, executed: false, live: false });

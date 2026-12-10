@@ -453,7 +453,7 @@ export class RuntimeSession {
         verified,
       });
     } catch (err) {
-      if (err && err.sessionDirty) await this.save(session);
+      if (err && err.sessionDirty) await this.save(session); // RIB072-SAVE
       throw err;
     }
   }

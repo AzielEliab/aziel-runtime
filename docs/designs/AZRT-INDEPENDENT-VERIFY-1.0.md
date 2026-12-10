@@ -2,25 +2,29 @@
 
 Author: Aziel Eliab only. Status: **not live** (awaits AZBot CLEAR). Source: RIB-072 (@SingulantChain).
 
-The worker that seals a receipt cannot certify it. A different named verifier recomputes the target and appends a verification receipt hash-linked to that target.
+Correction 2026-12-10: N counts name strings, not authenticated parties. `verifier_identity` is `unauthenticated-name`. `verifier_ids_authenticated` is false. A caller-supplied `writer_id` does not hide a sealed attribution. The runtime recomputes pass or fail.
+
+The worker that seals a receipt cannot certify it under any sealed name it already carries. Another name can recompute the target and append a verification receipt hash-linked to that target.
 
 | field | meaning |
 |---|---|
 | `target_receipt_hash` | the sealed hash of the receipt being checked |
-| `verifier_id` | the name of the verifier |
+| `verifier_id` | an unauthenticated name |
 | `verifier_tier` | `open` or `permissioned` |
-| `result` | `pass` only when the target body recomputes to that hash; otherwise `fail` |
+| `result` | `pass` or `fail`, computed by the runtime from the target bytes |
 | `checked_at` | the runtime clock. A caller clock is ignored |
 
-`verifier_id` and the target's sealed `writer_id` are compared after Unicode NFKC, case fold, whitespace removal, and stripping default-ignorable characters. A match is `SELF-CERTIFY-REFUSED`. The verification is not appended. A refusal receipt is sealed on the session chain. Its inner hash is the sha256 of the canonical refusal body.
+The verifier name is compared with every sealed writer identity: `receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, and `attribution.agent_id`. A match on any of them is `SELF-CERTIFY-REFUSED`. The verification is not appended. A refusal receipt is sealed. Its `writer_keys` are the case-folded sealed names. A caller `writer_id` on the verification request is not a writer identity.
 
-Receipt status is `unverified` or `verified-by-N`. `N` counts distinct independent verifiers only. The writer's own say-so does not upgrade it. A repeat from one verifier counts once. A receipt with no sealed writer stays `unverified`; a caller cannot supply the writer.
+Names are folded with Unicode NFKC, the default case fold (sharp s to `ss`, final sigma to sigma, and `toLowerCase` for the simple mappings), whitespace removal, and default-ignorable stripping. That is not a TR39 confusable skeleton. Cyrillic `а` and Latin `a` are different names. One token can present several names and reach `verified-by-4-names`.
 
-An edited target fails the check (`VERIFY-TARGET-MISMATCH`). Resealing the outer chain does not repair the link.
+Receipt status is `unverified` or `verified-by-N-names`. N counts distinct name strings. A repeat of one name counts once. The writer's own name does not count.
 
-`verifier_id` is a name. `cryptographically_bound` is false. `ed25519_verifier_path` is false. A held receipt key, when one is provisioned, covers the receipt hash only and does not bind `verifier_id`. No key is minted. `signature` is null. `live` is false.
+An edited target fails the check (`VERIFY-TARGET-MISMATCH`). A verification that points at a later row does not count. Resealing the outer chain does not repair the link.
 
-The check is tamper-evident and independently checked.
+`cryptographically_bound` is false. `ed25519_verifier_path` is false. A held receipt key, when one is provisioned, covers the receipt hash only and does not bind `verifier_id`. No key is minted. `signature` is null. `live` is false.
+
+The check is tamper-evident. It is a comparison of name strings.
 
 Not a new MCP tool. `tools/list` stays 37. Softwares stay 42. Version stays 2.0.0-rc1. Cap-7 is not ICANN. Paid satellite stays HELD.
 

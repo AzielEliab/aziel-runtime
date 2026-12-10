@@ -1,13 +1,13 @@
 /**
  * RIB-072 / AZRT-INDEPENDENT-VERIFY-1.0. The writer cannot certify the receipt.
- * An independent verifier seals a hash-linked check. An edited target fails that check.
+ * N counts name strings. Source-edit mutants must fail the same checks.
  * Author: Aziel Eliab.
  */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   applyOpen,
   applyVerify,
@@ -19,49 +19,31 @@ import {
   sha256Hex,
   verifyChainStrict,
 } from "../src/session-core.js";
-import {
+import * as realVerify from "../src/independent-verify.js";
+import { RuntimeSession, memorySessionNamespace } from "../src/session-do.js";
+import { isSessionMutatePath } from "../src/production.js";
+
+const {
   SELF_CERTIFY_REFUSED,
   VERIFY_NOTE,
   countIndependent,
   partyId,
+  planVerification,
   sameParty,
+  sealedWriterIds,
   verificationLabel,
-} from "../src/independent-verify.js";
-import { isSessionMutatePath } from "../src/production.js";
+} = realVerify;
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const T = "2026-10-12T00:00:00.000Z";
 let n = 0;
-const killed = [];
-const codes = (v) => v.errors.map((e) => e.error);
+const table = [];
+const codes = (v) => (v.independent_verify ? v.independent_verify.errors : v.errors).map((e) => e.code || e.error);
 const statusOf = (v, hash) => {
   const row = v.independent_verify.receipts.find((r) => r.target_receipt_hash === hash);
   assert.ok(row, "missing status for " + hash);
   return row.status;
 };
-
-function assertSelfRefused(decision) {
-  assert.equal(decision.ok, false);
-  assert.equal(decision.code, SELF_CERTIFY_REFUSED);
-  assert.equal(decision.seal, true);
-}
-
-function mutantPartyId(kind, value) {
-  const raw = String(value == null ? "" : value);
-  if (kind === "drop-case") {
-    return raw.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\p{White_Space}/gu, "");
-  }
-  if (kind === "drop-space") {
-    return raw.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim().toLowerCase();
-  }
-  if (kind === "drop-nfkc") {
-    return raw.replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\p{White_Space}/gu, "").toLowerCase();
-  }
-  if (kind === "drop-ignorables") {
-    return raw.normalize("NFKC").replace(/\p{White_Space}/gu, "").toLowerCase();
-  }
-  throw new Error("unknown mutant " + kind);
-}
 
 async function fresh() {
   const s = openSession({ id: newSessionId(), now: T, version: "2.0.0-rc1" });
@@ -69,13 +51,16 @@ async function fresh() {
   return s;
 }
 
-async function work(s, writer) {
+const ENGINE = { mode: "local", true_engine_runtime: true, engine_digest: "ab".repeat(32), engine_slug: "foldlock", engine_op: "health", ran_in: "aziel-runtime" };
+
+async function work(s, writer, extra = {}) {
   const { intent } = await recordIntent(s, {
     slug: "foldlock",
     op: "health",
     payload: {},
     payloadText: "{}",
     ...(writer != null ? { writerId: writer } : {}),
+    ...extra,
   }, T);
   return commitExec(s, {
     intent,
@@ -83,7 +68,7 @@ async function work(s, writer) {
     latencyMs: 1,
     requestDigest: "a",
     responseDigest: "b",
-    engine: { mode: "local", true_engine_runtime: true, engine_digest: "ab".repeat(32), engine_slug: "foldlock", engine_op: "health", ran_in: "aziel-runtime" },
+    engine: ENGINE,
   }, T);
 }
 
@@ -99,54 +84,46 @@ async function reseal(receipts) {
   return out;
 }
 
-// Mutants of the id fold. Each one lets an alias through. The real fold does not.
-{
-  const aliases = [
-    ["drop-case", "Agent-A", "agent-a"],
-    ["drop-space", "agent a", "agenta"],
-    ["drop-nfkc", "\uff41gent-a", "agent-a"],
-    ["drop-ignorables", "agent-\u200ba", "agent-a"],
-  ];
-  for (const [kind, alias, writer] of aliases) {
-    assert.equal(sameParty(alias, writer), true, kind);
-    assert.equal(partyId(alias), partyId(writer), kind);
-    const slipped = mutantPartyId(kind, alias) !== mutantPartyId(kind, writer);
-    assert.equal(slipped, true, kind + " must let the alias through");
-    const mutant = slipped ? { ok: true, code: null, seal: false } : { ok: false, code: SELF_CERTIFY_REFUSED, seal: true };
-    assert.throws(() => assertSelfRefused(mutant), kind);
-    killed.push(kind);
+async function loadMutant(rel, pairs) {
+  const abs = join(root, rel);
+  let text = readFileSync(abs, "utf8");
+  for (const [from, to] of pairs) {
+    const count = text.split(from).length - 1;
+    if (count !== 1) throw new Error(`anchor count ${count} for ${JSON.stringify(from).slice(0, 80)} in ${rel}`);
+    text = text.replace(from, to);
   }
-  assert.equal(sameParty("agent-a\u00a0", "agent-a"), true);
-  assert.equal(sameParty("\u3000Agent-A\u3000", "agent-a"), true);
-  assert.equal(sameParty("agent-b", "agent-a"), false);
+  const dest = join(root, "src", `.rib072-mut-${randomBytes(4).toString("hex")}.js`);
+  writeFileSync(dest, text);
+  try {
+    return await import(pathToFileURL(dest).href);
+  } finally {
+    unlinkSync(dest);
+  }
+}
+
+async function kill(id, rel, pairs, probe) {
+  assert.equal(await probe(null), true, `${id} real path`);
+  const mod = await loadMutant(rel, pairs);
+  assert.equal(await probe(mod), false, `${id} mutant still satisfies the check`);
+  table.push({ mutant: id, result: "killed" });
   n++;
 }
 
-// A mutant that counts the writer, and one that counts a repeat, both fail the status check.
+// Case fold is the default Unicode fold, not a confusable skeleton.
 {
-  const rows = [
-    { verifier_id: "Agent-A", result: "pass" },
-    { verifier_id: "agent-b", result: "pass" },
-    { verifier_id: " Agent-B ", result: "pass" },
-  ];
-  const real = countIndependent(rows, "agent-a");
-  assert.equal(real, 1);
-  assert.equal(verificationLabel(real), "verified-by-1");
-  const skipSelf = rows.filter((r) => r.result === "pass").length;
-  assert.equal(verificationLabel(skipSelf), "verified-by-3");
-  assert.throws(() => assert.equal(verificationLabel(skipSelf), "unverified"));
-  killed.push("skip-self");
-  let repeats = 0;
-  for (const row of rows) {
-    if (row.result === "pass" && !sameParty(row.verifier_id, "agent-a")) repeats += 1;
-  }
-  assert.equal(repeats, 2);
-  assert.throws(() => assert.equal(verificationLabel(repeats), "verified-by-1"));
-  killed.push("count-repeats");
+  assert.equal(sameParty("Straße", "STRASSE"), true);
+  assert.equal(sameParty("ẞ", "ss"), true);
+  assert.equal(sameParty("ς", "Σ"), true);
+  assert.equal(sameParty("Agent-A", "agent-a"), true);
+  assert.equal(sameParty("agent a", "agenta"), true);
+  assert.equal(sameParty("\uff41gent-a", "agent-a"), true);
+  assert.equal(sameParty("agent-\u200ba", "agent-a"), true);
+  assert.equal(sameParty("alice", "\u0430lice"), false, "Cyrillic a is another name");
+  assert.equal(partyId("alice") === partyId("\u0430lice"), false);
   n++;
 }
 
-// No independent check yet: the receipt stays unverified, and the chain still verifies.
+// No check yet: unverified. The note counts names and does not authenticate them.
 {
   const s = await fresh();
   const act = await work(s, "agent-a");
@@ -154,16 +131,19 @@ async function reseal(receipts) {
   assert.equal(v.ok, true, JSON.stringify(v.errors));
   assert.equal(statusOf(v, act.hash), "unverified");
   assert.equal(v.independent_verify.live, false);
+  assert.equal(v.independent_verify.counts, "names");
+  assert.equal(v.independent_verify.verifier_identity, "unauthenticated-name");
+  assert.equal(v.independent_verify.verifier_ids_authenticated, false);
   assert.equal(v.independent_verify.cryptographically_bound, false);
-  assert.equal(v.independent_verify.binding.ed25519_verifier_path, false);
   assert.match(v.independent_verify.note, /tamper-evident/);
-  assert.match(v.independent_verify.note, /independently checked/);
+  assert.match(v.independent_verify.note, /name strings/);
+  assert.match(v.independent_verify.note, /not authenticated parties/);
   assert.equal(v.independent_verify.note.includes("signed"), false);
   assert.equal(v.independent_verify.note.includes("immutable"), false);
   n++;
 }
 
-// Self-verify is refused, including aliases. A refusal receipt is sealed. Status does not upgrade.
+// Self-verify is refused, including case-fold aliases. A refusal receipt is sealed.
 {
   const s = await fresh();
   const act = await work(s, "agent-a");
@@ -178,28 +158,55 @@ async function reseal(receipts) {
     }), (err) => {
       assert.equal(err.code, SELF_CERTIFY_REFUSED);
       assert.equal(err.extra.refusal_receipt.sealed, true);
-      assert.equal(err.extra.refusal_receipt.code, SELF_CERTIFY_REFUSED);
-      assert.equal(err.extra.refusal_receipt.signed, false);
-      assert.equal(err.extra.refusal_receipt.cryptographically_bound, false);
+      assert.equal(err.sessionDirty, true);
       assert.equal(err.extra.written, false);
+      assert.equal(err.extra.refusal_receipt.verifier_ids_authenticated, false);
       return true;
     });
   }
-  assert.equal(s.receipts.length, before + aliases.length);
   assert.equal(s.receipts.filter((r) => r.event === "verify").length, 0);
-  assert.equal(s.receipts[s.receipts.length - 1].event, "refused");
   const refusal = s.receipts[s.receipts.length - 1].payload.refusal;
   const { hash, ...rest } = refusal;
   assert.equal(await sha256Hex(canonicalize(rest)), hash);
-  assert.equal(refusal.code, SELF_CERTIFY_REFUSED);
-  assert.equal(partyId(refusal.verifier_id), partyId(refusal.writer_id));
+  assert.equal(refusal.writer_key, partyId(refusal.writer_id));
+  assert.equal(s.receipts.length, before + aliases.length);
   const v = await verifyChainStrict(s.receipts);
   assert.equal(v.ok, true, JSON.stringify(v.errors));
   assert.equal(statusOf(v, act.hash), "unverified");
   n++;
 }
 
-// A caller cannot rename the writer, and a receipt with no writer cannot be upgraded.
+// A decoy writer_id must not hide the sealed attribution agent.
+{
+  const s = await fresh();
+  const act = await work(s, "decoy", {
+    agent_id: "agent-x",
+    caller_identity: "agent:agent-x",
+    issuer_kind: "agent",
+  });
+  assert.equal(act.writer_id, "decoy");
+  assert.equal(act.payload.agent_id, "agent-x");
+  assert.equal(act.payload.attribution.agent_id, "agent-x");
+  const ids = sealedWriterIds(act);
+  assert.ok(ids.some((id) => sameParty(id, "decoy")));
+  assert.ok(ids.some((id) => sameParty(id, "agent-x")));
+  for (const alias of ["agent-x", "Agent-X", "decoy"]) {
+    await assert.rejects(() => applyVerify(s, T, {
+      target_receipt_hash: act.hash,
+      verifier_id: alias,
+      verifier_tier: "open",
+    }), (err) => err.code === SELF_CERTIFY_REFUSED);
+  }
+  const row = await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "open" });
+  assert.equal(row.payload.verification.writer_id, "agent-x");
+  assert.ok(row.payload.verification.writer_ids.some((id) => sameParty(id, "decoy")));
+  const v = await verifyChainStrict(s.receipts);
+  assert.equal(v.ok, true, JSON.stringify(v.errors));
+  assert.equal(statusOf(v, act.hash), "verified-by-1-names");
+  n++;
+}
+
+// A caller cannot rename the writer. A receipt with no writer cannot be upgraded. A bad tier writes nothing.
 {
   const s = await fresh();
   const act = await work(s, "agent-a");
@@ -218,14 +225,26 @@ async function reseal(receipts) {
     verifier_id: "lab-b",
     verifier_tier: "open",
   }), (err) => err.code === "VERIFY-WRITER-ABSENT");
+  await assert.rejects(() => applyVerify(s, T, {
+    target_receipt_hash: act.hash,
+    verifier_id: "lab-c",
+    verifier_tier: "root",
+  }), (err) => err.code === "VERIFY-TIER");
+  const badWriter = await fresh();
+  await assert.rejects(() => recordIntent(badWriter, {
+    slug: "foldlock",
+    op: "health",
+    payload: {},
+    payloadText: "{}",
+    writerId: "\u200b\u200b",
+  }, T), (err) => err.code === "WRITER-ID-INVALID");
+  assert.equal(badWriter.receipts.some((r) => r.event === "exec"), false);
   assert.equal(s.receipts.length, n0);
   assert.equal(bare.receipts.length, n1);
-  assert.equal(statusOf(await verifyChainStrict(s.receipts), act.hash), "unverified");
-  assert.equal(statusOf(await verifyChainStrict(bare.receipts), unnamed.hash), "unverified");
   n++;
 }
 
-// An independent verifier seals a pass. Repeats count once. A second verifier counts.
+// Distinct names count. Repeats and case folds do not. Confusables do. The runtime sets result.
 {
   const s = await fresh();
   const act = await work(s, "agent-a");
@@ -237,37 +256,38 @@ async function reseal(receipts) {
     checked_at: "1999-01-01T00:00:00.000Z",
   });
   const body = row.payload.verification;
-  assert.equal(body.target_receipt_hash, act.hash);
-  assert.equal(body.verifier_id, "lab-b");
-  assert.equal(body.verifier_tier, "open");
   assert.equal(body.result, "pass");
   assert.equal(body.checked_at, T);
-  assert.equal(body.link.length, 64);
+  assert.equal(body.names_differ, true);
+  assert.equal(body.verifier_identity, "unauthenticated-name");
+  assert.equal(body.verifier_ids_authenticated, false);
+  assert.equal(body.counts, "names");
+  assert.equal(body.confusable_skeleton, false);
   assert.equal(body.signed, false);
-  assert.equal(body.signature, null);
-  assert.equal(body.cryptographically_bound, false);
-  assert.equal(body.binding.ed25519_verifier_path, false);
-  assert.equal(body.live, false);
-  assert.equal(body.independently_checked, true);
-  assert.match(body.note, /tamper-evident/);
-  assert.match(body.note, /independently checked/);
-  assert.equal(body.note.includes("signed"), false);
-  assert.equal(body.note.includes("immutable"), false);
+  assert.match(body.note, /name strings/);
   let v = await verifyChainStrict(s.receipts);
   assert.equal(v.ok, true, JSON.stringify(v.errors));
-  assert.equal(statusOf(v, act.hash), "verified-by-1");
+  assert.equal(statusOf(v, act.hash), "verified-by-1-names");
   await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: " Lab-B ", verifier_tier: "permissioned" });
   v = await verifyChainStrict(s.receipts);
-  assert.equal(v.ok, true, JSON.stringify(v.errors));
-  assert.equal(statusOf(v, act.hash), "verified-by-1");
-  await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "mesh-node-2", verifier_tier: "permissioned" });
+  assert.equal(statusOf(v, act.hash), "verified-by-1-names");
+  const extra = ["l\u0430b-b", "lab-\u0432", "\u03b1ab-c"];
+  for (const name of extra) {
+    assert.equal(sameParty(name, "lab-b"), false, name);
+    await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: name, verifier_tier: "open" });
+  }
   v = await verifyChainStrict(s.receipts);
   assert.equal(v.ok, true, JSON.stringify(v.errors));
-  assert.equal(statusOf(v, act.hash), "verified-by-2");
+  assert.equal(statusOf(v, act.hash), "verified-by-4-names");
+  assert.equal(countIndependent([
+    { verifier_id: "Lab-B", result: "pass" },
+    { verifier_id: "lab-b", result: "pass" },
+    { verifier_id: "l\u0430b-b", result: "pass" },
+  ], ["agent-a"]), 2);
   n++;
 }
 
-// A spliced row in the writer's name does not upgrade the status.
+// A spliced row in any sealed writer name does not upgrade the status.
 {
   const s = await fresh();
   const act = await work(s, "agent-a");
@@ -285,17 +305,18 @@ async function reseal(receipts) {
     ...row.payload.verification,
     ...core,
     link: await sha256Hex(canonicalize(core)),
-    independently_checked: true,
+    names_differ: true,
+    verifier_ids_authenticated: false,
   };
   const spliced = await reseal(cloned);
   const v = await verifyChainStrict(spliced);
-  assert.ok(codes(v).includes(SELF_CERTIFY_REFUSED), JSON.stringify(v.errors));
+  assert.ok(codes(v).includes(SELF_CERTIFY_REFUSED), JSON.stringify(v.independent_verify.errors));
   const exec = spliced.find((r) => r.event === "exec");
   assert.equal(statusOf(v, exec.hash), "unverified");
   n++;
 }
 
-// An edited target fails independent verification. The outer chain is resealed; the link is not.
+// An edited target fails. A result that disagrees with the bytes is VERIFY-RESULT.
 {
   const s = await fresh();
   const act = await work(s, "agent-a");
@@ -306,34 +327,72 @@ async function reseal(receipts) {
   }));
   const v = await verifyChainStrict(edited);
   assert.equal(v.ok, false);
-  assert.ok(codes(v).includes("VERIFY-TARGET-MISMATCH"), JSON.stringify(v.errors));
+  assert.ok(codes(v).includes("VERIFY-TARGET-MISMATCH"), JSON.stringify(v.independent_verify.errors));
   const exec = edited.find((r) => r.event === "exec");
-  assert.notEqual(exec.hash, act.hash);
   assert.equal(statusOf(v, exec.hash), "unverified");
+
+  const lied = JSON.parse(JSON.stringify(s.receipts));
+  const verifyRow = lied.find((r) => r.event === "verify");
+  const liedCore = {
+    target_receipt_hash: act.hash,
+    verifier_id: "lab-b",
+    verifier_tier: "open",
+    result: "fail",
+    checked_at: T,
+  };
+  verifyRow.payload.verification = {
+    ...verifyRow.payload.verification,
+    ...liedCore,
+    link: await sha256Hex(canonicalize(liedCore)),
+    names_differ: false,
+    verifier_ids_authenticated: false,
+  };
+  const liedChain = await reseal(lied);
+  const liedView = await verifyChainStrict(liedChain);
+  assert.ok(codes(liedView).includes("VERIFY-RESULT"), JSON.stringify(liedView.independent_verify.errors));
+  assert.equal(liedView.independent_verify.errors.some((e) => e.code === "VERIFY-TARGET-MISMATCH" && e.seq === verifyRow.seq), false);
   n++;
 }
 
-// A target whose stored hash no longer matches its body cannot be recorded as a pass.
+// A broken target body cannot be recorded as a pass. A later target does not count. A bad refusal hash fails.
 {
   const s = await fresh();
   const act = await work(s, "agent-a");
   act.payload = { ...act.payload, marker: "edited" };
   const row = await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "open", result: "pass" });
   assert.equal(row.payload.verification.result, "fail");
-  assert.equal(row.payload.verification.independently_checked, false);
-  const v = await verifyChainStrict(s.receipts);
-  assert.equal(v.ok, false);
-  assert.ok(codes(v).includes("VERIFY-TARGET-MISMATCH"));
-  assert.equal(statusOf(v, act.hash), "unverified");
+  const broken = await verifyChainStrict(s.receipts);
+  assert.ok(codes(broken).includes("VERIFY-TARGET-MISMATCH"));
+  assert.equal(statusOf(broken, act.hash), "unverified");
+
+  const ordered = await fresh();
+  const good = await work(ordered, "agent-a");
+  await applyVerify(ordered, T, { target_receipt_hash: good.hash, verifier_id: "lab-b", verifier_tier: "open" });
+  const moved = JSON.parse(JSON.stringify(ordered.receipts));
+  const execAt = moved.findIndex((r) => r.event === "exec");
+  const verAt = moved.findIndex((r) => r.event === "verify");
+  const swap = moved[execAt];
+  moved[execAt] = moved[verAt];
+  moved[verAt] = swap;
+  const forward = await realVerify.verifyIndependent(moved);
+  assert.ok(forward.errors.some((e) => e.code === "VERIFY-TARGET-MISMATCH"));
+  assert.equal(forward.receipts.find((r) => r.target_receipt_hash === good.hash).status, "unverified");
+
+  const refusedSession = await fresh();
+  const refusedAct = await work(refusedSession, "agent-a");
+  await assert.rejects(() => applyVerify(refusedSession, T, { target_receipt_hash: refusedAct.hash, verifier_id: "agent-a", verifier_tier: "open" }), (err) => err.code === SELF_CERTIFY_REFUSED);
+  const host = JSON.parse(JSON.stringify(refusedSession.receipts));
+  host.find((r) => r.event === "refused").payload.refusal.hash = "ab".repeat(32);
+  const tamper = await reseal(host);
+  const tv = await verifyChainStrict(tamper);
+  assert.ok(codes(tv).includes("REFUSAL-HASH-MISMATCH"), JSON.stringify(tv.independent_verify.errors));
   n++;
 }
 
-// HTTP: token gate, self-verify refusal, independent pass.
+// The refusal stays on the Durable Object after the 403.
 {
   assert.equal(isSessionMutatePath("/v1/session/" + "sess_" + "a".repeat(32) + "/verify", "POST"), true);
-  assert.equal(isSessionMutatePath("/v1/session/" + "sess_" + "a".repeat(32) + "/verify", "GET"), false);
   const handler = (await import("../src/index.js")).default.fetch;
-  const { memorySessionNamespace } = await import("../src/session-do.js");
   const env = { SESSION: memorySessionNamespace({}) };
   const call = (method, path, body) => handler(new Request("https://rt.example" + path, {
     method,
@@ -343,8 +402,7 @@ async function reseal(receipts) {
   const open = await (await call("POST", "/v1/session/open", {})).json();
   const sid = open.session.id;
   const ran = await (await call("POST", `/v1/session/${sid}/exec`, { slug: "foldlock", op: "health", payload: {}, writer_id: "agent-a" })).json();
-  assert.equal(ran.ok, true, JSON.stringify(ran).slice(0, 500));
-  assert.equal(ran.receipt.writer_id, "agent-a");
+  assert.equal(ran.ok, true, JSON.stringify(ran).slice(0, 400));
   const self = await call("POST", `/v1/session/${sid}/verify`, {
     target_receipt_hash: ran.receipt.hash,
     verifier_id: "AGENT-A",
@@ -354,44 +412,241 @@ async function reseal(receipts) {
   assert.equal(self.status, 403);
   assert.equal(selfBody.code, SELF_CERTIFY_REFUSED);
   assert.equal(selfBody.refusal_receipt.sealed, true);
-  assert.equal(selfBody.refusal_receipt.cryptographically_bound, false);
-  const ok = await (await call("POST", `/v1/session/${sid}/verify`, {
-    target_receipt_hash: ran.receipt.hash,
-    verifier_id: "lab-b",
-    verifier_tier: "permissioned",
-  })).json();
-  assert.equal(ok.ok, true, JSON.stringify(ok).slice(0, 500));
-  assert.equal(ok.live, false);
-  const execStatus = ok.independent_verify.receipts.find((r) => r.target_receipt_hash === ran.receipt.hash);
-  assert.equal(execStatus.status, "verified-by-1");
-  assert.equal(ok.receipt.payload.verification.signed, false);
-  assert.match(ok.receipt.payload.verification.note, /independently checked/);
+  const stored = await (await call("GET", `/v1/session/${sid}/receipts`)).json();
+  assert.ok(stored.receipts.some((r) => r.event === "refused" && r.payload.refusal && r.payload.refusal.code === SELF_CERTIFY_REFUSED));
   const spec = await (await handler(new Request("https://rt.example/openapi.json"), {})).json();
-  assert.match(spec.paths["/v1/session/{id}/verify"].post.summary, /SELF-CERTIFY-REFUSED/);
-  assert.match(spec.paths["/v1/session/{id}/verify"].post.summary, /tamper-evident/i);
-  assert.equal(spec.paths["/v1/session/{id}/verify"].post.summary.includes("immutable"), false);
+  const summary = spec.paths["/v1/session/{id}/verify"].post.summary;
+  assert.match(summary, /SELF-CERTIFY-REFUSED/);
+  assert.match(summary, /unauthenticated-name/);
+  assert.match(summary, /name strings/);
+  assert.equal(summary.includes("immutable"), false);
   n++;
 }
 
-// Wording in the source and the design note. No key is minted.
+// Wording. Correction 2026-12-10 is in the design. No key is minted.
 {
   const src = readFileSync(join(root, "src/independent-verify.js"), "utf8");
   const design = readFileSync(join(root, "docs/designs/AZRT-INDEPENDENT-VERIFY-1.0.md"), "utf8");
+  const paper = readFileSync(join(root, "docs/INDEPENDENT-VERIFY.md"), "utf8");
+  const schema = readFileSync(join(root, "docs/2.0/RECEIPT-SCHEMA.md"), "utf8");
+  const contract = readFileSync(join(root, "docs/2.0/REFUSAL-CONTRACT.md"), "utf8");
   assert.equal(src.includes("immutable"), false);
   assert.equal(design.includes("immutable"), false);
   assert.match(src, /tamper-evident/);
-  assert.match(src, /independently checked/);
-  assert.match(design, /tamper-evident/);
-  assert.match(design, /independently checked/);
+  assert.match(design, /2026-12-10/);
+  assert.match(design, /unauthenticated-name/);
+  assert.match(design, /name strings/);
+  assert.match(paper, /unauthenticated-name/);
+  assert.match(schema, /verified-by-N-names/);
+  assert.match(contract, /attribution\.agent_id/);
   assert.equal(VERIFY_NOTE.includes("signed"), false);
-  assert.equal(design.includes("generateKey"), false);
   assert.equal(src.includes("generateKey"), false);
   assert.match(design, /Aziel Eliab/);
   assert.match(design, /not live/i);
   n++;
 }
 
+function cloningNamespace(Session) {
+  return {
+    getByName() {
+      const store = new Map();
+      const storage = {
+        get: async (k) => {
+          const v = store.get(k);
+          return v == null ? v : JSON.parse(JSON.stringify(v));
+        },
+        put: async (k, v) => {
+          store.set(k, JSON.parse(JSON.stringify(v)));
+        },
+        setAlarm: async () => {},
+        deleteAlarm: async () => {},
+      };
+      return new Session({ storage }, {});
+    },
+  };
+}
+
+async function refusalStored(ns) {
+  const id = newSessionId();
+  const stub = ns.getByName(id);
+  const send = async (action, body, method = "POST") => {
+    const res = await stub.fetch(new Request("https://session/" + action, {
+      method,
+      headers: { "content-type": "application/json" },
+      ...(method === "GET" ? {} : { body: JSON.stringify(body || {}) }),
+    }));
+    return { status: res.status, body: await res.json() };
+  };
+  const opened = await send("open", { id, version: "2.0.0-rc1", source: "worker" });
+  if (!opened.body.ok) return false;
+  const intent = await send("intent", { slug: "foldlock", op: "health", payload: {}, payload_text: "{}", writer_id: "agent-a" });
+  if (!intent.body.ok) return false;
+  const committed = await send("commit", {
+    intent: intent.body.intent,
+    status: 200,
+    latency_ms: 1,
+    request_digest: "a",
+    response_digest: "b",
+    engine: ENGINE,
+  });
+  if (!committed.body.ok || !committed.body.receipt) return false;
+  const denied = await send("verify", { target_receipt_hash: committed.body.receipt.hash, verifier_id: "agent-a", verifier_tier: "open" });
+  if (denied.status !== 403) return false;
+  const listed = await send("receipts", null, "GET");
+  const rows = listed.body.receipts || [];
+  return rows.some((r) => r.event === "refused" && r.payload && r.payload.refusal && r.payload.refusal.code === SELF_CERTIFY_REFUSED);
+}
+
+const holds = {
+  "drop-case": async (mod) => (mod ? mod.sameParty : sameParty)("Agent-A", "agent-a") === true,
+  "drop-space": async (mod) => (mod ? mod.sameParty : sameParty)("agent a", "agenta") === true,
+  "drop-nfkc": async (mod) => (mod ? mod.sameParty : sameParty)("\uff41gent-a", "agent-a") === true,
+  "drop-ignorables": async (mod) => (mod ? mod.sameParty : sameParty)("agent-\u200ba", "agent-a") === true,
+  "count-repeats": async (mod) => (mod ? mod.countIndependent : countIndependent)([
+    { verifier_id: "lab-b", result: "pass" },
+    { verifier_id: "Lab-B", result: "pass" },
+  ], ["agent-a"]) === 1,
+};
+
+await kill("drop-case", "src/independent-verify.js", [
+  ["  return String(value)\n    .toLowerCase()\n    .replace(/\\u00df/g, \"ss\")", "  return String(value)\n    .replace(/\\u00df/g, \"ss\")"],
+], holds["drop-case"]);
+
+await kill("drop-space", "src/independent-verify.js", [
+  ["      .replace(/\\p{White_Space}/gu, \"\"), // RIB072-SPACE\n", ""],
+], holds["drop-space"]);
+
+await kill("drop-nfkc", "src/independent-verify.js", [
+  ["      .normalize(\"NFKC\") // RIB072-NFKC\n", ""],
+], holds["drop-nfkc"]);
+
+await kill("drop-ignorables", "src/independent-verify.js", [
+  ["      .replace(/\\p{Default_Ignorable_Code_Point}/gu, \"\") // RIB072-IGNORABLE\n", ""],
+], holds["drop-ignorables"]);
+
+await kill("count-repeats", "src/independent-verify.js", [
+  ["const keys = new Set(); // RIB072-NAME-SET", "const keys = []; // RIB072-NAME-SET"],
+  ["keys.add(key);", "keys.push(key);"],
+  ["return keys.size; // RIB072-NAME-COUNT", "return keys.length; // RIB072-NAME-COUNT"],
+], holds["count-repeats"]);
+
+await kill("caller-writer-fallback", "src/independent-verify.js", [
+  ["return out; // RIB072-ALL-WRITERS", "return out.slice(0, 1); // RIB072-ALL-WRITERS"],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "decoy", { agent_id: "agent-x", caller_identity: "agent:agent-x", issuer_kind: "agent" });
+  const plan = mod ? mod.planVerification : planVerification;
+  const out = await plan(s.receipts, { target_receipt_hash: act.hash, verifier_id: "agent-x", verifier_tier: "open" }, T);
+  return out.code === SELF_CERTIFY_REFUSED;
+});
+
+await kill("REFUSAL-HASH-MISMATCH", "src/independent-verify.js", [
+  ["if (again !== hash) errors.push({ seq: r.seq, code: \"REFUSAL-HASH-MISMATCH\" }); // RIB072-REFUSAL-HASH", "if (false && again !== hash) errors.push({ seq: r.seq, code: \"REFUSAL-HASH-MISMATCH\" }); // RIB072-REFUSAL-HASH"],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  try { await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "agent-a", verifier_tier: "open" }); } catch { /* sealed */ }
+  const host = JSON.parse(JSON.stringify(s.receipts));
+  host.find((r) => r.event === "refused").payload.refusal.hash = "ab".repeat(32);
+  const view = await (mod ? mod.verifyIndependent : realVerify.verifyIndependent)(await reseal(host));
+  return view.errors.some((e) => e.code === "REFUSAL-HASH-MISMATCH");
+});
+
+await kill("targetIndex<i", "src/independent-verify.js", [
+  ["targetIndex >= 0 && targetIndex < i ? list[targetIndex] : null; // RIB072-BEFORE", "targetIndex >= 0 ? list[targetIndex] : null; // RIB072-BEFORE"],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "open" });
+  const moved = JSON.parse(JSON.stringify(s.receipts));
+  const execAt = moved.findIndex((r) => r.event === "exec");
+  const verAt = moved.findIndex((r) => r.event === "verify");
+  const swap = moved[execAt];
+  moved[execAt] = moved[verAt];
+  moved[verAt] = swap;
+  const view = await (mod ? mod.verifyIndependent : realVerify.verifyIndependent)(moved);
+  const status = view.receipts.find((r) => r.target_receipt_hash === act.hash).status;
+  return status === "unverified" && view.errors.some((e) => e.code === "VERIFY-TARGET-MISMATCH");
+});
+
+await kill("tier-check", "src/independent-verify.js", [
+  ["if (!TIERS.has(tier)) return fail(400, \"VERIFY-TIER\", \"verifier_tier must be open or permissioned\"); // RIB072-TIER", "if (false && !TIERS.has(tier)) return fail(400, \"VERIFY-TIER\", \"verifier_tier must be open or permissioned\"); // RIB072-TIER"],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  const plan = mod ? mod.planVerification : planVerification;
+  const out = await plan(s.receipts, { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "root" }, T);
+  return out.code === "VERIFY-TIER";
+});
+
+await kill("WRITER-ID-INVALID", "src/session-core.js", [
+  ["if (!got.ok) { // RIB072-WRITER-INVALID", "if (false && !got.ok) { // RIB072-WRITER-INVALID"],
+], async (mod) => {
+  const s = (mod ? mod.openSession : openSession)({ id: newSessionId(), now: T, version: "2.0.0-rc1" });
+  await (mod ? mod.applyOpen : applyOpen)(s, T, {});
+  let code = null;
+  try {
+    await (mod ? mod.recordIntent : recordIntent)(s, { slug: "foldlock", op: "health", payload: {}, payloadText: "{}", writerId: "\u200b" }, T);
+  } catch (err) {
+    code = err.code;
+  }
+  return code === "WRITER-ID-INVALID";
+});
+
+await kill("VERIFY-RESULT", "src/independent-verify.js", [
+  ["if (body.result !== expected) errors.push({ seq: r.seq, code: \"VERIFY-RESULT\" }); // RIB072-RESULT\n", ""],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "open" });
+  const lied = JSON.parse(JSON.stringify(s.receipts));
+  const verifyRow = lied.find((r) => r.event === "verify");
+  const core = { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "open", result: "fail", checked_at: T };
+  verifyRow.payload.verification = { ...verifyRow.payload.verification, ...core, link: await sha256Hex(canonicalize(core)), verifier_ids_authenticated: false };
+  const view = await (mod ? mod.verifyIndependent : realVerify.verifyIndependent)(await reseal(lied));
+  return view.errors.some((e) => e.code === "VERIFY-RESULT");
+});
+
+await kill("writer-key", "src/independent-verify.js", [
+  ["if (refusal.writer_key !== partyId(refusal.writer_id)) errors.push({ seq: r.seq, code: \"REFUSAL-WRITER-KEY\" }); // RIB072-WRITER-KEY\n", ""],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  try { await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "agent-a", verifier_tier: "open" }); } catch { /* sealed */ }
+  const host = JSON.parse(JSON.stringify(s.receipts));
+  const refusal = host.find((r) => r.event === "refused").payload.refusal;
+  refusal.writer_key = "not-the-writer";
+  const { hash: _h, ...rest } = refusal;
+  refusal.hash = await sha256Hex(canonicalize(rest));
+  const view = await (mod ? mod.verifyIndependent : realVerify.verifyIndependent)(await reseal(host));
+  return view.errors.some((e) => e.code === "REFUSAL-WRITER-KEY");
+});
+
+await kill("sessionDirty", "src/session-core.js", [
+  ["err.sessionDirty = true; // RIB072-DIRTY", "err.sessionDirty = false; // RIB072-DIRTY"],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  const apply = mod ? mod.applyVerify : applyVerify;
+  let dirty = false;
+  try {
+    await apply(s, T, { target_receipt_hash: act.hash, verifier_id: "agent-a", verifier_tier: "open" });
+  } catch (err) {
+    dirty = err.sessionDirty === true;
+  }
+  return dirty;
+});
+
+await kill("sessionDirty-persistence", "src/session-do.js", [
+  ["if (err && err.sessionDirty) await this.save(session); // RIB072-SAVE\n", ""],
+], async (mod) => {
+  const Session = mod ? mod.RuntimeSession : RuntimeSession;
+  return refusalStored(cloningNamespace(Session));
+});
+
 const digest = createHash("sha256").update(readFileSync(join(root, "src/independent-verify.js"))).digest("hex");
 console.log(`verify-rib-072: ${n} checks ok`);
 console.log(`digest ${digest}`);
-console.log(`mutants ${killed.join(", ")} killed`);
+console.log("mutant table");
+for (const row of table) console.log(`${row.mutant}\tkilled`);
+assert.equal(verificationLabel(1), "verified-by-1-names");
