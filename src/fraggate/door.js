@@ -44,6 +44,7 @@ import {
   existMcpHint,
 } from "./codes.js";
 import { appendLedger, currentLedger, ledgerTipView } from "./ledger.js";
+import { namedMcpServer } from "../mcp-pin.js";
 import {
   LIVE_OPS,
   classifyCall,
@@ -98,6 +99,7 @@ function gateView(gate) {
 }
 
 async function refuse({ code, name, slug, op, message, gate, extra }) {
+  const pinReceipt = extra && extra.refusal_receipt && typeof extra.refusal_receipt.hash === "string" ? extra.refusal_receipt.hash : null;
   const { tip } = await appendLedger({
     asked: true,
     refused: true,
@@ -105,6 +107,8 @@ async function refuse({ code, name, slug, op, message, gate, extra }) {
     name: name || slug || null,
     op: op || null,
     gate: gate && gate.final_state,
+    // RIB-073: hash of the sealed refusal, only when this refuse is a pin refusal.
+    ...(pinReceipt ? { mcp_pin_receipt: pinReceipt } : {}),
   });
   return {
     ok: false,
@@ -640,6 +644,7 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     const dry = src.dry_run;
     if (dry === true || dry === 1 || dry === "1" || dry === "true") payload = { ...payload, dry_run: true };
   }
+  const runAdmitted = async () => {
   if (target.entry.slug === MEMORY_SLUG) {
     const result = await runMemoryOp(resolved.op, payload, env, request);
     const accepted = await accept({
@@ -771,6 +776,44 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     accepted.aliased = true;
   }
   return decoratePipe(accepted, inbound, parsed, env, claim, attempt);
+  };
+
+  // RIB-073: a named MCP server is refused before runAdmitted when the pin does not match.
+  const named = namedMcpServer(src);
+  if (named.present) {
+    const { MCP_PIN_SPEC, callPinnedServer, observeRunningServer } = await import("../mcp-pin.js");
+    const observed = await observeRunningServer({
+      env,
+      tool: target.entry.name,
+      slug: target.entry.slug,
+      registry_digest: registry ? await cachedRegistryDigest(registry) : null,
+    });
+    const out = await callPinnedServer({
+      server_id: named.id || "",
+      observed,
+      dispatch: runAdmitted,
+    });
+    if (out && out.spec === MCP_PIN_SPEC && out.refusal_receipt) {
+      return refuse({
+        code: out.code,
+        name: target.entry.name,
+        slug: target.entry.slug,
+        op: target.op,
+        message: out.message,
+        extra: {
+          executed: false,
+          spec: out.spec,
+          expected_hash: out.expected_hash,
+          observed_hash: out.observed_hash,
+          expected_version: out.expected_version,
+          observed_version: out.observed_version,
+          refusal_receipt: out.refusal_receipt,
+        },
+      });
+    }
+    return out;
+  }
+  return runAdmitted();
 }
 
 async function decoratePipe(accepted, inbound, parsed, env, claim, attempt) {
@@ -837,6 +880,9 @@ function payloadWithoutMeta(src) {
     "context_hash",
     "node_ids",
     "schema_hash",
+    // RIB-073: names the MCP server being called. Not an engine payload field.
+    "mcp_server",
+    "server_id",
     ...WORKSPACE_SKIP_KEYS,
   ]);
   const out = {};

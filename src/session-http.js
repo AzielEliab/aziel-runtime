@@ -598,6 +598,45 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
   let engine = null;
   let parsedBody = null;
 
+  // RIB-073: a named MCP server is checked before the engine starts. A match falls through unchanged.
+  if (body && (Object.prototype.hasOwnProperty.call(body, "mcp_server") || Object.prototype.hasOwnProperty.call(body, "server_id"))) {
+    const { namedMcpServer, guardMcpPin, observeRunningServer } = await import("./mcp-pin.js");
+    const named = namedMcpServer(body);
+    const observed = await observeRunningServer({ env, tool: slug + "." + op, slug });
+    const gate = await guardMcpPin({ server_id: named.id || "", observed });
+    if (!gate.ok) {
+      const commitRes = await stubFetch(env, id, "commit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          intent,
+          status: 409,
+          latency_ms: 0,
+          request_digest: reqDig.sha256,
+          response_digest: reqDig.sha256,
+          response_bytes: 0,
+          error: gate.code,
+        }),
+      });
+      const commitBody = await commitRes.json();
+      return json(
+        {
+          ...commitBody,
+          ok: false,
+          code: gate.code,
+          executed: false,
+          expected_hash: gate.expected_hash,
+          observed_hash: gate.observed_hash,
+          expected_version: gate.expected_version,
+          observed_version: gate.observed_version,
+          refusal_receipt: gate.refusal_receipt,
+          ...confirmConsentHonesty(),
+        },
+        409,
+      );
+    }
+  }
+
   const isolatedEnv = attachWorkspace(env && typeof env === "object" ? env : {}, sessionWorkspaceView(id));
   const local = await executeLocal({ slug, op, payload, ranIn: "aziel-runtime", env: isolatedEnv });
   if (local && !local.unsupported) {
