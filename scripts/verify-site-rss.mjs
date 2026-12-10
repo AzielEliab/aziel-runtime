@@ -73,7 +73,7 @@ for (const row of RIB_RECORDS) {
   assert.equal(calendarDay(row.date), row.date);
 }
 
-assert.equal(siteRssStaticLastmod(), "2026-10-30");
+assert.equal(siteRssStaticLastmod(), "2026-12-10");
 assert.equal(calendarDay("2026-13-40"), null);
 assert.equal(calendarDay("not-a-date"), null);
 assert.equal(calendarDay(""), null);
@@ -90,10 +90,12 @@ const blank = siteRssItems({ origin, updatedAt: null, softwareCount: null });
 assert.equal(blank.some((item) => item.kind === "software"), false);
 
 const catalog = siteRssItems({ origin, updatedAt: "2026-11-02", softwareCount: 42 });
-assert.equal(catalog[0].kind, "software");
-assert.equal(catalog[0].iso, "2026-11-02T00:00:00Z");
-assert.match(catalog[0].description, /42 Softwares/);
-assert.match(catalog[0].description, /not a separate release date/);
+assert.equal(catalog[0].kind, "rib");
+assert.equal(catalog[0].iso, "2026-12-10T00:00:00Z");
+const catalogSoftware = catalog.find((item) => item.kind === "software");
+assert.equal(catalogSoftware.iso, "2026-11-02T00:00:00Z");
+assert.match(catalogSoftware.description, /42 Softwares/);
+assert.match(catalogSoftware.description, /not a separate release date/);
 assert.equal(catalog.at(-1).kind, "release");
 assert.equal(catalog.at(-1).iso, RELEASE_PUBLISHED_AT);
 assert.equal(catalog.at(-1).clock, undefined);
@@ -168,10 +170,12 @@ for (const row of RIB_RECORDS) {
 
 const stamped = await get(SITE_RSS_PATH, { UPDATED_AT: "2026-11-02T08:15:00Z" });
 const stampedItems = itemsFrom(await stamped.text());
-assert.equal(stampedItems[0].category, "software");
-assert.equal(stampedItems[0].pubDate, "Mon, 02 Nov 2026 00:00:00 GMT");
-assert.match(stampedItems[0].description, /Catalog updated_at 2026-11-02/);
-assert.doesNotMatch(stampedItems[0].description, /08:15:00/);
+assert.equal(stampedItems[0].category, "rib");
+assert.equal(stampedItems[0].pubDate, "Thu, 10 Dec 2026 00:00:00 GMT");
+const stampedSoftware = stampedItems.find((item) => item.category === "software");
+assert.equal(stampedSoftware.pubDate, "Mon, 02 Nov 2026 00:00:00 GMT");
+assert.match(stampedSoftware.description, /Catalog updated_at 2026-11-02/);
+assert.doesNotMatch(stampedSoftware.description, /08:15:00/);
 
 const refused = await get(SITE_RSS_PATH, { UPDATED_AT: "not-a-date" });
 const refusedItems = itemsFrom(await refused.text());

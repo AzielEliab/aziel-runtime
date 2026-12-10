@@ -311,3 +311,11 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 `GET /v1/session/{id}/aer` requires no account. `aer1_conformance` is `draft-zambo-aer1-08` with kit `v1.4.0` result `43/43`. `aer1_chain_corpus` is `not_in_v1.4.0_tag`. Paper: [AZRT-RIB-021-022-025](../designs/AZRT-RIB-021-022-025.md).
 
 ---
+
+## 12. Intent and outcome receipts (AZRT-INTENT-OUTCOME-1.0, not live)
+
+Kind: `aziel-runtime.intent-outcome`. Spec: `AZRT-INTENT-OUTCOME-1.0`. Code: `src/intent-outcome.js`. Tests: `scripts/verify-intent-outcome.mjs`. Paper: [AZRT-INTENT-OUTCOME-1.0](../designs/AZRT-INTENT-OUTCOME-1.0.md).
+
+RIB-070. This is its own hash-linked log. It is not a session receipt and not a FragGate ledger row. Hash is SHA-256 of `canonicalize(receipt without hash)`. `live` is false. A side-effecting tool (`side_effecting: true`) stamps one `idempotency_key` on the intent receipt and on the outcome receipt. The key is generated when the caller omits it. The outcome is `ok`, `failed`, or `sent_no_ack`, and `intent_hash` is the intent receipt hash. A repeat key is refused `DUPLICATE-INTENT` with a sealed refusal receipt. After `sent_no_ack`, reconcile runs before any new dispatch, and a downstream success does not dispatch again. Verify flags `INTENT-NO-OUTCOME` when an intent has no linked outcome after the timeout window (30s). Tampering with either receipt breaks verify. Non-side-effecting tools do not write this chain. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not a new MCP tool.
+
+---

@@ -3964,6 +3964,19 @@ async function meshAdaptMcp(env, name, args, origin, request) {
   return out;
 }
 
+async function dispatchSideEffect(tool, args, dispatch) {
+  const { encloseSideEffect, reconcileEnvelope, refusalEnvelope } = await import("./intent-outcome.js");
+  const shot = await encloseSideEffect({
+    tool,
+    args,
+    resolveOp: (slug, op) => resolveOpAlias(slug, op).op,
+    dispatch,
+  });
+  if (shot.refused) return { special: true, body: refusalEnvelope(shot.ran) };
+  if (shot.reconciled) return { special: true, body: reconcileEnvelope(shot.ran) };
+  return { special: false, result: shot.result };
+}
+
 async function callTool(env, name, args, origin, request, ctx) {
   name = resolvePublicToolName(name);
   if (name === "fraggate_preview") {
@@ -4033,7 +4046,10 @@ async function callTool(env, name, args, origin, request, ctx) {
       args,
       registry,
       bySlug: BY_SLUG,
-      run: () => fraggateCall(args, registry, BY_SLUG, env, request),
+      run: async () => {
+        const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request));
+        return shot.special ? shot.body : shot.result;
+      },
     });
     const body = outcome.kind === "door" ? outcome.body : outcome.view;
     const product = body && body.slug && BY_SLUG[body.slug] ? BY_SLUG[body.slug] : null;
@@ -4041,7 +4057,14 @@ async function callTool(env, name, args, origin, request, ctx) {
     const infra = body && body.infra ? body.infra : infraFromDoorBody(body);
     return attachInfra(wrapped, infra);
   }
-  const local = await callRuntimeTool(env, name, args, origin, request);
+  const shot = await dispatchSideEffect(name, args, () => callRuntimeTool(env, name, args, origin, request));
+  const local = shot.special
+    ? {
+        status: shot.body.code === "RECONCILED" ? 200 : shot.body.code === "DUPLICATE-INTENT" ? 409 : 400,
+        text: JSON.stringify(shot.body),
+        envelope: shot.body,
+      }
+    : shot.result;
   if (local) {
     if (!isDoorDiagnostic(name)) markDoorEntered(local);
     attachInfra(local, await infraAfterBody(env, name, local));
@@ -4173,7 +4196,10 @@ async function handleMcp(request, env, origin, ctx) {
     const out = await orchestrate(params, {
       env,
       products: PRODUCTS,
-      dispatch: (args) => fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request),
+      dispatch: async (callArgs) => {
+        const shot = await dispatchSideEffect("fraggate_call", callArgs, () => fraggateCall(callArgs, registryFor(PRODUCTS), BY_SLUG, env, request));
+        return shot.special ? shot.body : shot.result;
+      },
     });
     return rpcResult(id, out.body, wire);
   }
@@ -4329,7 +4355,10 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
         args,
         registry,
         bySlug: BY_SLUG,
-        run: () => fraggateCall(args, registry, BY_SLUG, env, request),
+        run: async () => {
+          const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request));
+          return shot.special ? shot.body : shot.result;
+        },
       });
       const body = outcome.kind === "door" ? outcome.body : outcome.view;
       const status =
@@ -4346,8 +4375,12 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
       schemaHash: await toolsSchemaHash(),
       runtimeEnv: env,
       call: async () => {
-        const b = await fraggateCall(args, registry, BY_SLUG, env, request);
-        return { envelope: b };
+        const shot = await dispatchSideEffect("fraggate_call", args, async () => {
+          const b = await fraggateCall(args, registry, BY_SLUG, env, request);
+          return { envelope: b };
+        });
+        if (shot.special) return { envelope: shot.body };
+        return shot.result;
       },
     });
     const body = guarded.envelope;
@@ -5119,13 +5152,14 @@ async function handleRequest(request, env, ctx) {
           );
         }
         const registry = registryFor(PRODUCTS);
-        const envelope = await fraggateCall(
-          { slug: "memory", name: "memory", op: memPost[memPath], payload },
-          registry,
-          BY_SLUG,
-          env,
-          request,
+        const fgArgs = { slug: "memory", name: "memory", op: memPost[memPath], payload };
+        const memTool = { observe: "memory_observe", resolve: "memory_resolve", calibrate: "memory_calibrate" }[memPost[memPath]] || "memory_recall";
+        const shot = await dispatchSideEffect(
+          memTool,
+          { ...fgArgs, confirm: payload && payload.confirm, idempotency_key: payload && payload.idempotency_key },
+          () => fraggateCall(fgArgs, registry, BY_SLUG, env, request),
         );
+        const envelope = shot.special ? shot.body : shot.result;
         if (envelope.ok === false) {
           return asHead(request, json(envelope, 400, authorityLinkHeaders(origin, url.pathname)));
         }
@@ -5192,7 +5226,10 @@ async function handleRequest(request, env, ctx) {
       const out = await orchestrate(payload, {
         env,
         products: PRODUCTS,
-        dispatch: (args) => fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request),
+        dispatch: async (callArgs) => {
+        const shot = await dispatchSideEffect("fraggate_call", callArgs, () => fraggateCall(callArgs, registryFor(PRODUCTS), BY_SLUG, env, request));
+        return shot.special ? shot.body : shot.result;
+      },
       });
       return json(out.body, out.status, extraHeaders);
     }

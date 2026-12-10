@@ -311,6 +311,10 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { checkModelVersion } = await import("./model-provenance.js");
   const model_provenance = await checkModelVersion((receipts || []).filter(Boolean));
   for (const e of model_provenance.errors) errors.push({ seq: e.seq, error: e.error, requested_alias: e.requested_alias });
+  // RIB-070: only rows of this kind. Session receipts without them add no errors.
+  const { verifyIntentOutcomes } = await import("./intent-outcome.js");
+  const intent_outcome = await verifyIntentOutcomes(receipts);
+  for (const e of intent_outcome.errors) errors.push({ seq: e.seq, error: e.error });
   // RIB-013: the sealed expected-state spec (stamp #1) and every later spec_ref, fail closed.
   const { verifyExpectSpec } = await import("./expect-spec-verify.js");
   const expect_spec = await verifyExpectSpec((receipts || []).filter(Boolean), { hashOf: (r) => r.hash, requireRef: true });
@@ -385,6 +389,7 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     },
     server_drift,
     model_provenance,
+    intent_outcome,
     expect_spec,
     spec_stale,
     issuer_append,

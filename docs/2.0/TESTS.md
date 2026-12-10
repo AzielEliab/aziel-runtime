@@ -38,6 +38,7 @@ Clean-room wrapper (clone → test → MCP → receipt): `bash scripts/clean-roo
 | [`scripts/verify-session.mjs`](../../scripts/verify-session.mjs) | `open → policy → exec → receipt → close`; chain verify; tamper `hash_mismatch`; HTTP 409 after close |
 | [`scripts/verify-receipt-fixture.mjs`](../../scripts/verify-receipt-fixture.mjs) | Offline SHA-256 recompute of a committed fixture (session chain + ACT-RECEIPT) |
 | [`scripts/verify-ack-clocks.mjs`](../../scripts/verify-ack-clocks.mjs) | Ack and resolution clocks (not live): delivery vs named ack, miss and escalation, handoff resume, reopen age and intake window; old seals unchanged |
+| [`scripts/verify-intent-outcome.mjs`](../../scripts/verify-intent-outcome.mjs) | RIB-070 intent and outcome receipts (not live): idempotency key, timeout then reconcile, duplicate refusal, tamper breaks verify |
 | [`scripts/verify-act-receipt.mjs`](../../scripts/verify-act-receipt.mjs) | Four-field mint, hash round-trip, fail-open skip, no token leak |
 | [`scripts/verify-human-ui.mjs`](../../scripts/verify-human-ui.mjs) | Workspace domain tabs cover every catalog Software once (AZnet, Forensics, Games, Social, and the rest) |
 | [`scripts/verify-interface-orchestrator.mjs`](../../scripts/verify-interface-orchestrator.mjs) | Human-side planner on the workspace tiles: VeilLock plans do not launch or append; seal uses ACT-RECEIPT fields; live dispatch is FragGate only; tools/list is 37 |
