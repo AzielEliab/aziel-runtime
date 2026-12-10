@@ -15,12 +15,14 @@ import { fileURLToPath } from "node:url";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
 import { canonicalize } from "../src/session-core.js";
 import {
+  CLAIM_STALE_MS,
   CONTENT_CAP,
   GENESIS_PREV,
   SHARED_MEMORY_FILE,
   SHARED_MEMORY_LIVE,
   openSharedMemory,
   releaseOwnedLock,
+  restoreDisplaced,
   verifyRows,
 } from "../src/shared-memory.js";
 
@@ -108,14 +110,13 @@ function rehash(row) {
 }
 
 function deadPid() {
-  for (let pid = 1_000_000; pid < 1_000_200; pid++) {
-    try {
-      process.kill(pid, 0);
-    } catch (err) {
-      if (err.code === "ESRCH") return pid;
-    }
+  const pid = 2_147_483_646;
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    if (err.code !== "EPERM") return pid;
   }
-  return null;
+  throw new Error("sentinel pid looked alive");
 }
 
 function sha(text) {
@@ -334,7 +335,9 @@ const STRESS_WRITERS = 3;
   const recovered = await store.write({ key: "note", content: "after-dead-lock", writer_agent_id: "agent-a", written_at: A });
   assert.equal(recovered.ok, true);
   assert.equal(recovered.written, true);
-  await writeFile(lock, JSON.stringify({ pid: process.pid, nonce: "cd".repeat(16), at: future }));
+  const live = { pid: process.pid, nonce: "cd".repeat(16), at: future };
+  await writeFile(join(dir, `.write.owner.${live.nonce}`), JSON.stringify(live));
+  await writeFile(lock, JSON.stringify(live));
   const busy = await store.write({ key: "note", content: "blocked", writer_agent_id: "agent-b", written_at: B });
   assert.equal(busy.ok, false);
   assert.equal(busy.code, "MEM-STORE-BUSY");
@@ -667,10 +670,15 @@ const STRESS_WRITERS = 3;
   const liveNonce = "ff".repeat(16);
   const store = await openSharedMemory(dir, {
     hooks: {
+      movedLive: 0,
       async afterStealRecheck() {
         const live = { pid: process.pid, nonce: liveNonce, at: Date.now() };
         await writeFile(join(dir, `.write.owner.${liveNonce}`), JSON.stringify(live));
         await writeFile(join(dir, ".write.lock"), JSON.stringify(live));
+      },
+      async beforeTakeoverRename() {
+        const current = JSON.parse(await readFile(join(dir, ".write.lock"), "utf8"));
+        if (current.nonce === liveNonce) throw new Error("takeover moved a live lock");
       },
     },
   });
@@ -736,6 +744,299 @@ const STRESS_WRITERS = 3;
   n++;
 }
 
+// An empty seq claim left by a crash is reclaimed after the bound, and a write still lands.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const { utimes } = await import("node:fs/promises");
+  const claim = join(dir, ".write.seq.1");
+  await writeFile(claim, "");
+  const old = new Date(Date.now() - CLAIM_STALE_MS - 1000);
+  await utimes(claim, old, old);
+  const store = await openSharedMemory(dir);
+  const wrote = await store.write({ key: "note", content: "after-empty-claim", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.equal(wrote.row.seq, 1);
+  n++;
+}
+
+// Release during restore must not put the released token back.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const nonce = "aa".repeat(16);
+  const token = { pid: process.pid, nonce, at: Date.now() };
+  const grave = join(dir, "grave");
+  const lock = join(dir, ".write.lock");
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify(token));
+  await writeFile(grave, JSON.stringify(token));
+  const restored = await restoreDisplaced(dir, grave, lock, {
+    async beforeRestore() {
+      await writeFile(join(dir, `.write.released.${nonce}`), JSON.stringify({ pid: process.pid, nonce }));
+      await unlink(join(dir, `.write.owner.${nonce}`));
+    },
+  });
+  assert.equal(restored, false);
+  let lockNonce = null;
+  try {
+    lockNonce = JSON.parse(await readFile(lock, "utf8")).nonce;
+  } catch {
+    lockNonce = null;
+  }
+  assert.notEqual(lockNonce, nonce);
+  const store = await openSharedMemory(dir);
+  const wrote = await store.write({ key: "note", content: "after-release-race", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  n++;
+}
+
+// A kill -9 leftover (dead lock, empty claim, released marker) does not block the next write.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const { utimes, readdir } = await import("node:fs/promises");
+  const dead = deadPid();
+  const nonce = "ab".repeat(16);
+  await writeFile(join(dir, ".write.lock"), JSON.stringify({ pid: dead, nonce, at: 1 }));
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify({ pid: dead, nonce }));
+  await writeFile(join(dir, `.write.released.${"cd".repeat(16)}`), JSON.stringify({ pid: dead, nonce: "cd".repeat(16) }));
+  const claim = join(dir, ".write.seq.1");
+  await writeFile(claim, "");
+  const old = new Date(Date.now() - CLAIM_STALE_MS - 1000);
+  await utimes(claim, old, old);
+  const store = await openSharedMemory(dir);
+  const wrote = await store.write({ key: "note", content: "after-kill", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  const again = await store.write({ key: "note", content: "after-kill-2", writer_agent_id: "agent-b", written_at: B });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  const names = await readdir(dir);
+  assert.equal(names.includes(`.write.released.${"cd".repeat(16)}`), false);
+  assert.ok(names.filter((name) => name.startsWith(".write.released.")).length <= 1);
+  assert.equal(names.some((name) => name.startsWith(".write.seq.")), false);
+  n++;
+}
+
+// A live holder's claim that is not the current lock is reclaimed after the bound.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-live-owner-claim-"));
+  const { utimes } = await import("node:fs/promises");
+  const nonce = "ee".repeat(16);
+  const token = { pid: process.pid, nonce, seq: 1, at: 1 };
+  const claim = join(dir, ".write.seq.1");
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify({ pid: process.pid, nonce }));
+  await writeFile(claim, JSON.stringify(token));
+  const old = new Date(Date.now() - CLAIM_STALE_MS - 1000);
+  await utimes(claim, old, old);
+  const store = await openSharedMemory(dir);
+  const wrote = await store.write({ key: "note", content: "past-owner-claim", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.equal(wrote.row.seq, 1);
+  n++;
+}
+
+// A zombie becomes a holder again after the steal ticket. The rename must not run.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-owned-recheck-"));
+  const nonce = "ab".repeat(16);
+  const token = { pid: process.pid, nonce, at: Date.now() };
+  let renamed = false;
+  const store = await openSharedMemory(dir, {
+    hooks: {
+      async beforeOwnedRecheck() {
+        await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify(token));
+      },
+      beforeTakeoverRename() {
+        renamed = true;
+        throw new Error("renamed a live holder");
+      },
+    },
+  });
+  await writeFile(join(dir, ".write.lock"), JSON.stringify(token));
+  const blocked = await store.write({ key: "note", content: "nope", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, "MEM-STORE-BUSY");
+  assert.equal(renamed, false);
+  assert.equal(JSON.parse(await readFile(join(dir, ".write.lock"), "utf8")).nonce, nonce);
+  n++;
+}
+
+// A live pid's stale claim, with no owner file, does not block the writer.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const { utimes } = await import("node:fs/promises");
+  const claim = join(dir, ".write.seq.1");
+  await writeFile(claim, JSON.stringify({ pid: process.pid, nonce: "ee".repeat(16), seq: 1, at: 1 }));
+  const old = new Date(Date.now() - CLAIM_STALE_MS - 1000);
+  await utimes(claim, old, old);
+  const store = await openSharedMemory(dir);
+  const wrote = await store.write({ key: "note", content: "past-live-claim", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.equal(wrote.row.seq, 1);
+  n++;
+}
+
+// A throw after the seq claim drops the claim. The next write is not wedged.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const { readdir } = await import("node:fs/promises");
+  let calls = 0;
+  const store = await openSharedMemory(dir, {
+    async beforePublish() {
+      calls += 1;
+      if (calls === 1) throw new Error("after-claim");
+    },
+  });
+  await assert.rejects(
+    () => store.write({ key: "note", content: "boom", writer_agent_id: "agent-a", written_at: A }),
+    /after-claim/,
+  );
+  const names = await readdir(dir);
+  assert.equal(names.some((name) => name.startsWith(".write.seq.")), false);
+  const wrote = await store.write({ key: "note", content: "after-throw", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.equal(wrote.row.seq, 1);
+  n++;
+}
+
+// Release in the window after the ownership check and before the link must not stick.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const nonce = "aa".repeat(16);
+  const token = { pid: process.pid, nonce, at: Date.now() };
+  const grave = join(dir, "grave");
+  const lock = join(dir, ".write.lock");
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify(token));
+  await writeFile(grave, JSON.stringify(token));
+  const restored = await restoreDisplaced(dir, grave, lock, {
+    async beforeRestoreLink() {
+      await writeFile(join(dir, `.write.released.${nonce}`), JSON.stringify({ pid: process.pid, nonce }));
+      await unlink(join(dir, `.write.owner.${nonce}`));
+    },
+  });
+  assert.equal(restored, false);
+  let lockNonce = null;
+  try {
+    lockNonce = JSON.parse(await readFile(lock, "utf8")).nonce;
+  } catch {
+    lockNonce = null;
+  }
+  assert.notEqual(lockNonce, nonce);
+  const store = await openSharedMemory(dir);
+  const wrote = await store.write({ key: "note", content: "after-link-race", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  n++;
+}
+
+// A lock that changed after the link is left alone.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const nonce = "aa".repeat(16);
+  const token = { pid: process.pid, nonce, at: Date.now() };
+  const otherNonce = "bb".repeat(16);
+  const other = { pid: process.pid, nonce: otherNonce, at: Date.now() };
+  const grave = join(dir, "grave");
+  const lock = join(dir, ".write.lock");
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify(token));
+  await writeFile(grave, JSON.stringify(token));
+  const restored = await restoreDisplaced(dir, grave, lock, {
+    async afterRestoreLink() {
+      await writeFile(join(dir, `.write.owner.${otherNonce}`), JSON.stringify(other));
+      await writeFile(lock, JSON.stringify(other));
+    },
+  });
+  assert.equal(restored, false);
+  assert.equal(JSON.parse(await readFile(lock, "utf8")).nonce, otherNonce);
+  n++;
+}
+
+// A live pid with no owner file, and a released nonce, are not holders.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-zombie-lock-"));
+  const nonce = "cc".repeat(16);
+  await writeFile(join(dir, ".write.lock"), JSON.stringify({ pid: process.pid, nonce, at: Date.now() + 86_400_000 }));
+  const store = await openSharedMemory(dir);
+  const started = Date.now();
+  const wrote = await store.write({ key: "note", content: "zombie-lock", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.ok(Date.now() - started < 2000);
+  const releasedDir = await mkdtemp(join(tmpdir(), "rib067-released-lock-"));
+  const releasedNonce = "dd".repeat(16);
+  const released = { pid: process.pid, nonce: releasedNonce, at: Date.now() };
+  await writeFile(join(releasedDir, `.write.owner.${releasedNonce}`), JSON.stringify(released));
+  await writeFile(join(releasedDir, ".write.lock"), JSON.stringify(released));
+  await writeFile(join(releasedDir, `.write.released.${releasedNonce}`), JSON.stringify({ pid: process.pid, nonce: releasedNonce }));
+  const releasedStore = await openSharedMemory(releasedDir);
+  const releasedStart = Date.now();
+  const releasedWrite = await releasedStore.write({ key: "note", content: "released-lock", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(releasedWrite.ok, true, JSON.stringify(releasedWrite));
+  assert.ok(Date.now() - releasedStart < 2000);
+  n++;
+}
+
+// Takeover of a dead lock holds the exclusive steal file before the rename.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-steal-"));
+  const { lstat } = await import("node:fs/promises");
+  let sawTicket = false;
+  const store = await openSharedMemory(dir, {
+    hooks: {
+      async beforeTakeoverRename() {
+        const info = await lstat(join(dir, ".write.steal"));
+        sawTicket = info.isFile();
+      },
+    },
+  });
+  await writeFile(join(dir, ".write.lock"), JSON.stringify({ pid: deadPid(), nonce: "11".repeat(16), at: 1 }));
+  const wrote = await store.write({ key: "note", content: "stole", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.equal(sawTicket, true);
+  n++;
+}
+
+// Each verify refusal stands on its own when that one check is the one that fails.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-"));
+  const store = await openSharedMemory(dir);
+  const first = await store.write({ key: "note", content: "from-a", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(first.ok, true);
+  const row = first.row;
+  const expectCode = (mutated, code) => {
+    assert.ok(verifyRows([mutated]).failures.some((item) => item.code === code), code);
+  };
+  for (const [key, value, code] of [
+    ["spec", "nope", "MEM-SPEC"],
+    ["rib", "nope", "MEM-RIB"],
+    ["rib_scope", "nope", "MEM-SCOPE"],
+    ["kind", "nope", "MEM-KIND"],
+    ["ack_clock", true, "MEM-SCOPE"],
+    ["resolved", true, "MEM-RESOLVED"],
+    ["key", "BAD KEY", "MEM-KEY-REFUSED"],
+    ["writer_agent_id", "Bad Agent", "MEM-AGENT-REFUSED"],
+    ["written_at", "2026-02-30T00:00:00.000Z", "MEM-TIME-REFUSED"],
+    ["content", 1, "MEM-CONTENT-REFUSED"],
+    ["content_hash", "zz", "MEM-CONTENT-HASH"],
+  ]) {
+    expectCode(rehash({ ...row, [key]: value }), code);
+  }
+  expectCode(rehash({ ...row, content: 1, content_hash: "zz" }), "MEM-CONTENT-HASH");
+  const dropped = { ...row };
+  delete dropped.resolved;
+  expectCode(rehash(dropped), "MEM-FIELD-MISSING");
+  const follow = rehash({
+    ...row,
+    seq: 2,
+    prev_hash: row.hash,
+    content: "from-b",
+    content_hash: sha("from-b"),
+    written_at: B,
+    writer_agent_id: "agent-b",
+    supersedes: null,
+  });
+  assert.ok(verifyRows([row, follow]).failures.some((item) => item.code === "MEM-SUPERSEDE-MISSING"));
+  const badShape = rehash({ ...follow, supersedes: "nope" });
+  assert.ok(verifyRows([row, badShape]).failures.some((item) => item.code === "MEM-SUPERSEDE-MISSING"));
+  const forged = { ...row, hash: "ab".repeat(32) };
+  assert.ok(verifyRows([forged]).failures.some((item) => item.code === "MEM-HASH-MISMATCH"));
+  n++;
+}
+
 assert.equal(SHARED_MEMORY_LIVE, false);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 const src = read("src/shared-memory.js");
@@ -755,7 +1056,11 @@ assert.match(schema, /caller-asserted/);
 assert.match(paper, /Do not store secrets in shared memory/);
 assert.match(paper, /There is no size cap on the file, and each write rewrites the whole file/);
 assert.match(schema, /Do not store secrets in shared memory/);
-assert.match(paper, /A live pid is never abandoned/);
+assert.match(paper, /A live holder is not renamed aside/);
+assert.match(paper, /After the link, the lock bytes are read again/);
+assert.match(paper, /the claim is dropped before the lock is released/);
+assert.match(schema, /drops that claim if publish throws/);
+assert.match(paper, /`tools\/list` is 37/);
 assert.match(schema, /read again immediately before a rename/);
 assert.match(paper, /recycled pid/);
 const abandonedSrc = src.slice(src.indexOf("function lockAbandoned"), src.indexOf("function tokenMatches"));

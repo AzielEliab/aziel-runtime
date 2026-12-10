@@ -1,6 +1,6 @@
 # AZRT-SHARED-MEMORY-1.0 — shared local memory write receipts
 
-Author: Aziel Eliab only. Status stays off (`live: false`). Not a Softwares card. Not a new MCP tool. `tools/list` stays 36. Softwares stay 42. Version stays 2.0.0-rc1.
+Author: Aziel Eliab only. Status stays off (`live: false`). Not a Softwares card. Not a new MCP tool. `tools/list` is 37. Softwares stay 42. Version stays 2.0.0-rc1.
 
 Source: RIB-067 (@sojoerner, 2026-11-26), https://x.com/sojoerner/status/2126055057422483952. The post describes three agents leaving a cloud memory service for one local-first store. This cut is the write receipt for that shared store.
 
@@ -47,7 +47,9 @@ Do not store secrets in shared memory. There is no size cap on the file, and eac
 
 `.write.lock` holds `pid`, `nonce`, and `at`. `at` is not used to decide whether the lock is abandoned.
 
-A lock is abandoned only when its pid is dead, or when the record is not a pid (missing, not an integer, or not greater than 0). A live pid is never abandoned, including when `at` is old or in the future. The pid is read again immediately before the rename. The renamed file must still be that dead token. If it is not, it is put back only when that owner has not released the nonce and still has its owner file. A released nonce is never put back.
+A lock is abandoned when its pid is dead, when the record is not a pid, or when the pid is still running but the owner file is gone or the nonce was released (a zombie). `at` does not keep a lock. The pid is read again immediately before the rename, and only one stealer holds `.write.steal`. A live holder is not renamed aside. The renamed file must still be the dead token that was judged. If it is not, it is put back only when that owner has not released the nonce and still has its owner file. The ownership check runs again immediately before the link. After the link, the lock bytes are read again. The link is undone when those bytes are still the displaced token and the owner no longer holds it. A different token already at the lock is left in place. A released nonce is never put back.
+
+A seq claim is a temp file linked into `.write.seq.N`, not an empty file left by a crash between create and write. An empty or garbage claim, or a claim whose pid is not the current holder, is removed after one second. If publish throws or rolls back, the claim is dropped before the lock is released.
 
 Takeover then links this writer's token file to `.write.lock`. The lock path is not unlinked and recreated.
 
