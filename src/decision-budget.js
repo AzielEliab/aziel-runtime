@@ -55,10 +55,12 @@ export const DECISION_CHAIN_CAP = 180;
  * can refuse while the chain still has room. A copied ledger sees the same
  * counts because they live on the receipts.
  * budget_report seals spend the total, the budget_report class, and each
- * version named in the report. A decision_id is scoped per version. An exact
- * replay (same class, version, and ts_ms) is idempotent. Any other reuse seals
- * a marker for a numerator and holds that version. There is no clear receipt.
- * The same report (window, budget, decision tip) is a dedupe.
+ * version named in the report. A decision_id is not scoped to one version.
+ * An exact replay (same id, class, version, and ts_ms) is idempotent. Any
+ * other reuse is a collision. A numerator collision seals one marker for that
+ * id and version. Repeats do not append. clearCapDrop names that marker seq
+ * and must present the stored tip. The same report (window, budget, decision
+ * tip) is a dedupe.
  */
 export const DECISION_SEAL_CAP = Object.freeze({
   total: 170,
@@ -501,8 +503,14 @@ export async function verifyDecisionChain(ledger) {
     if (!rec || rec.live !== false) errors.push({ seq, error: "live" });
     if (!rec || rec.seq !== i + 1) errors.push({ seq, error: "seq" });
     if (!rec || rec.prev_hash !== prev) errors.push({ seq, error: "prev_hash_mismatch" });
-    if (!rec || (rec.event !== "decision" && rec.event !== "budget_report" && rec.event !== "cap_drop")) {
+    if (!rec || (rec.event !== "decision" && rec.event !== "budget_report" && rec.event !== "cap_drop" && rec.event !== "cap_clear")) {
       errors.push({ seq, error: "event" });
+    }
+    if (rec && rec.event === "cap_clear") {
+      const target = receipts.find((row) => row && row.seq === rec.clears_seq);
+      if (!Number.isInteger(rec.clears_seq) || rec.clears_seq < 1 || !target || target.event !== "cap_drop" || target.seq >= rec.seq) {
+        errors.push({ seq, error: "CAP-CLEAR-SHAPE" });
+      }
     }
     if (rec && rec.event === "cap_drop") {
       const version = cleanVersion(rec.agent_version);
@@ -609,14 +617,31 @@ async function append(ledger, fields, verified) {
   return { ok: true, receipt: rec };
 }
 
+function idMarkerFor(ledger, agent_version, decision_id) {
+  return (ledger.receipts || []).find(
+    (rec) => rec && rec.event === "cap_drop" && rec.cap === "id" && rec.agent_version === agent_version && rec.decision_id === decision_id,
+  );
+}
+
 /**
- * A numerator that reuses an id (different class, version, or ts_ms) seals a
- * cap-exempt marker for that version. An action reuse writes nothing.
- * The marker does not clear. There is no clear receipt.
+ * A numerator that reuses an id (different class, version, or ts_ms) seals one
+ * cap-exempt marker for that id and version. A repeat does not append. An
+ * action reuse writes nothing.
  */
-async function sealIdMarker(ledger, verified, stamp, agent_version, decision_class) {
+async function sealIdMarker(ledger, verified, stamp, agent_version, decision_class, decision_id) {
   if (!NUMERATOR.has(decision_class)) {
     return fail("BUDGET-DUP-ID", "decision_id is already sealed", { chain_ok: true });
+  }
+  const prior = idMarkerFor(ledger, agent_version, decision_id);
+  if (prior) {
+    return fail("BUDGET-DUP-ID", "this id already holds this version", {
+      chain_ok: true,
+      cap: "id",
+      drop_sealed: false,
+      marker_reused: true,
+      drop_count: 1,
+      seq: prior.seq,
+    });
   }
   if (ledger.receipts.length >= DECISION_CHAIN_CAP) {
     return fail("BUDGET-CHAIN-CAP", "the sealed chain is at its cap", { chain_ok: true });
@@ -626,6 +651,7 @@ async function sealIdMarker(ledger, verified, stamp, agent_version, decision_cla
     drop_count: 1,
     agent_version,
     decision_class,
+    decision_id,
     cap: "id",
     hold_all: false,
     ts: stamp.iso,
@@ -696,7 +722,7 @@ async function recordDecisionLocked(ledger, input) {
         chain_ok: true,
       };
     }
-    if (collided) return sealIdMarker(ledger, verified, stamp, agent_version, decision_class);
+    if (collided) return sealIdMarker(ledger, verified, stamp, agent_version, decision_class, decision_id);
   }
   const cap = capRefuse(ledger.receipts, minuteOf(stamp.clock), [agent_version], decision_class);
   if (cap) {
@@ -919,6 +945,66 @@ export function sealBudgetReport(ledger, input) {
   return serial(ledger, () => sealBudgetReportLocked(ledger, input));
 }
 
+/**
+ * Receipted operator clear. Names one marker seq. The caller must present the
+ * tip and length already stored on the ledger. This runtime holds no separate
+ * operator key. A wrong tip writes nothing. A chain at DECISION_CHAIN_CAP
+ * cannot take the clear; rotate by opening a new ledger. The old ledger stays
+ * hash-linked.
+ */
+async function clearCapDropLocked(ledger, input) {
+  if (!ledger || !Array.isArray(ledger.receipts)) return fail("BUDGET-BAD-INPUT", "ledger is required");
+  if (!Number.isSafeInteger(input.seq) || input.seq < 1) return fail("BUDGET-BAD-INPUT", "seq must name a marker");
+  const stamp = decisionStamp({ now: input.now });
+  if (stamp.error) return fail("BUDGET-BAD-TIME", "clear time must be inside the time range");
+  if (typeof input.expected_tip !== "string" || !/^[0-9a-f]{64}$/.test(input.expected_tip) || !Number.isSafeInteger(input.expected_length)) {
+    return fail("BUDGET-TIP-REQUIRED", "expected_tip and expected_length are required");
+  }
+  if (ledger.receipts.length >= DECISION_CHAIN_CAP) {
+    return fail("BUDGET-CHAIN-CAP", "the sealed chain is at its cap", { chain_ok: true });
+  }
+  const verified = await verifyDecisionChain(ledger);
+  if (!verified.ok) return fail("BUDGET-CHAIN", "sealed chain does not verify", { chain_ok: false, errors: verified.errors });
+  const gap = anchorGap(ledger, verified);
+  if (gap) return fail(gap, "the stored tip does not match the verified chain", { chain_ok: true });
+  if (input.expected_tip !== ledger.tip || input.expected_length !== ledger.sealed_length) {
+    return fail("BUDGET-TIP-MISMATCH", "the caller tip does not match the stored tip", { chain_ok: true });
+  }
+  const marker = ledger.receipts.find((rec) => rec && rec.seq === input.seq && rec.event === "cap_drop");
+  if (!marker) return fail("BUDGET-BAD-INPUT", "seq is not a cap_drop marker", { chain_ok: true });
+  const already = ledger.receipts.find((rec) => rec && rec.event === "cap_clear" && rec.clears_seq === input.seq);
+  if (already) {
+    return { ok: true, spec: DECISION_BUDGET_SPEC, live: false, written: false, idempotent: true, receipt: already, chain_ok: true, seq: input.seq };
+  }
+  const appended = await append(ledger, {
+    event: "cap_clear",
+    clears_seq: input.seq,
+    ts: stamp.iso,
+    ts_ms: stamp.ts,
+    seal_ms: stamp.clock,
+  }, verified);
+  if (appended.ok !== true) return appended;
+  return {
+    ok: true,
+    spec: DECISION_BUDGET_SPEC,
+    live: false,
+    written: true,
+    chain_ok: true,
+    receipt: appended.receipt,
+    seq: input.seq,
+  };
+}
+
+export function clearCapDrop(ledger, input) {
+  if (input == null || typeof input !== "object" || Array.isArray(input)) {
+    return Promise.resolve(fail("BUDGET-BAD-INPUT", "input is required"));
+  }
+  if (!ledger || typeof ledger !== "object" || !Array.isArray(ledger.receipts)) {
+    return Promise.resolve(fail("BUDGET-BAD-INPUT", "ledger is required"));
+  }
+  return serial(ledger, () => clearCapDropLocked(ledger, input));
+}
+
 function budgetFromSealedPresent(receipts, windowMs) {
   return (receipts || []).some((rec) => rec && rec.event === "budget_report" && rec.window_ms === windowMs && normalizeBudget(rec.budget));
 }
@@ -950,9 +1036,18 @@ function strictestBudget(receipts, windowMs, callerBudget) {
  * A marker dated ahead of the gate, within the seal skew, still holds this window.
  * `drop_count` below 1 does not hold.
  */
-function capDropHold(receipts, version, windowMs, currentStart, now) {
+function clearedSeqs(receipts) {
+  const cleared = new Set();
   for (const rec of receipts || []) {
-    if (!rec || rec.event !== "cap_drop" || rec.agent_version !== version) continue;
+    if (rec && rec.event === "cap_clear" && Number.isInteger(rec.clears_seq)) cleared.add(rec.clears_seq);
+  }
+  return cleared;
+}
+
+function capDropHold(receipts, version, windowMs, currentStart, now) {
+  const cleared = clearedSeqs(receipts);
+  for (const rec of receipts || []) {
+    if (!rec || rec.event !== "cap_drop" || rec.agent_version !== version || cleared.has(rec.seq)) continue;
     if (!Number.isInteger(rec.drop_count) || rec.drop_count < 1) continue;
     if (!Number.isInteger(rec.ts_ms) || rec.ts_ms < 0) continue;
     const start = Math.floor(rec.ts_ms / windowMs) * windowMs;

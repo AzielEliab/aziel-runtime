@@ -22,6 +22,7 @@ import {
   DECISION_SEAL_CAP,
   ZERO_HASH,
   canaryGate,
+  clearCapDrop,
   cleanVersion,
   computeBudgetRows,
   createLedger,
@@ -827,7 +828,7 @@ ok(normalizeBudget({ max_refusal_rate: 0.1, not_a_cap: 1 }) === null, "an unknow
   });
   ok(gate.promote === false && gate.code === "BUDGET-TIP-MISMATCH" && gate.reason === "tip_mismatch", "the stored length is a field on the ledger object");
   ok(paper.includes("not an independent shelf"), "the paper states the anchor limit");
-ok(paper.includes("There is no clear receipt.") && paper.includes("A marker hold does not clear for that version."), "a marker hold has no clear path");
+ok(paper.includes("clearCapDrop") && paper.includes("not scoped to a version") && paper.includes("one `cap_drop` marker"), "the paper matches the collision writer");
 }
 
 // N26: verifyDecisionChain refuses a budget that does not normalize.
@@ -1119,6 +1120,55 @@ ok(paper.includes("There is no clear receipt.") && paper.includes("A marker hold
   ok(crossRow && crossRow.refusals === 0 && crossRow.total_actions === 4 && crossRow.over_budget === false, "a cross-version collision counts as 0/4");
   ok(crossGate.promote === false && crossGate.code === "BUDGET-CAP-DROP", "a cross-version collision holds");
   ok(otherGate.promote === true && otherGate.canary_hold === false, "the other version is not held by this marker");
+
+  const before = same.receipts.length;
+  const marker = same.receipts.find((rec) => rec.event === "cap_drop" && rec.cap === "id" && rec.decision_id === "c-0");
+  ok(marker && Number.isInteger(marker.seq), "the first collision has one marker seq");
+  for (let i = 0; i < 5; i++) {
+    const retry = await recordDecision(same, { agent_version: "v1", class: "refusal", now: T0 + 100 + i, decision_id: "c-0" });
+    ok(retry.code === "BUDGET-DUP-ID" && retry.marker_reused === true && retry.drop_sealed === false && retry.written === false, "a retry does not seal another marker");
+  }
+  ok(same.receipts.length === before, "repeats do not append");
+  const wrong = await clearCapDrop(same, { seq: marker.seq, now: T0 + 200, expected_tip: "ab".repeat(32), expected_length: same.sealed_length });
+  ok(wrong.code === "BUDGET-TIP-MISMATCH" && wrong.written === false && same.receipts.length === before, "a clear with the wrong tip writes nothing");
+  const cleared = await clearCapDrop(same, { seq: marker.seq, now: T0 + 200, expected_tip: same.tip, expected_length: same.sealed_length });
+  ok(cleared.ok === true && cleared.written === true && cleared.receipt.event === "cap_clear" && cleared.receipt.clears_seq === marker.seq, "the operator clear names the marker seq");
+  const again = await clearCapDrop(same, { seq: marker.seq, now: T0 + 201, expected_tip: same.tip, expected_length: same.sealed_length });
+  ok(again.idempotent === true && again.written === false, "a second clear does not append");
+  ok(paper.includes("rotate by opening a new ledger") && paper.includes("no separate operator key"), "the paper states the clear and the 180 rotation");
+  const fresh = createLedger();
+  for (let i = 0; i < 4; i++) await recordDecision(fresh, { agent_version: "v1", class: "action", now: T0 + i, decision_id: `fresh-${i}` });
+  const freshReport = await readBudget(fresh, { window_ms: HOUR, budget });
+  const freshGate = await canaryGate(freshReport, "v1", anchor({ ledger: fresh, budget }, T0 + 1));
+  ok(freshGate.promote === true, "a new ledger is not held by another ledger's marker");
+}
+
+// A same-ts rollback is not an exact replay, across class or across version.
+{
+  const budget = { max_rollback_rate: 1, max_refusal_rate: 1 };
+  const byClass = createLedger();
+  for (let i = 0; i < 4; i++) {
+    const recorded = await recordDecision(byClass, { agent_version: "v1", class: "action", now: T0, ts: T0, decision_id: i === 0 ? "exact" : `act-${i}` });
+    ok(recorded.ok === true, "class-mutant prefix seals");
+  }
+  const rollback = await recordDecision(byClass, { agent_version: "v1", class: "rollback", now: T0, ts: T0, decision_id: "exact" });
+  ok(rollback.idempotent !== true && rollback.code === "BUDGET-DUP-ID" && rollback.drop_sealed === true, "a same-ts rollback is not idempotent");
+  const classReport = await readBudget(byClass, { window_ms: HOUR, budget });
+  const classGate = await canaryGate(classReport, "v1", anchor({ ledger: byClass, budget }, T0 + 1));
+  ok(classGate.promote === false && classGate.code === "BUDGET-CAP-DROP", "a same-ts rollback does not promote");
+
+  const byVersion = createLedger();
+  const first = await recordDecision(byVersion, { agent_version: "v1", class: "rollback", now: T0, ts: T0, decision_id: "exact" });
+  ok(first.ok === true, "v1 rollback seals");
+  for (let i = 0; i < 4; i++) {
+    const recorded = await recordDecision(byVersion, { agent_version: "v2", class: "action", now: T0 + 1 + i, decision_id: `v2-${i}` });
+    ok(recorded.ok === true, "v2 action seals");
+  }
+  const otherRollback = await recordDecision(byVersion, { agent_version: "v2", class: "rollback", now: T0, ts: T0, decision_id: "exact" });
+  ok(otherRollback.idempotent !== true && otherRollback.code === "BUDGET-DUP-ID" && otherRollback.drop_sealed === true, "a same-ts rollback on another version is not idempotent");
+  const versionReport = await readBudget(byVersion, { window_ms: HOUR, budget });
+  const versionGate = await canaryGate(versionReport, "v2", anchor({ ledger: byVersion, budget }, T0 + 1));
+  ok(versionGate.promote === false && versionGate.code === "BUDGET-CAP-DROP", "a same-ts rollback on another version does not promote");
 }
 
 // NEW37: a sealed lax report does not erase a stricter caller cap.
