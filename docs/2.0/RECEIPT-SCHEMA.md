@@ -311,3 +311,21 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 `GET /v1/session/{id}/aer` requires no account. `aer1_conformance` is `draft-zambo-aer1-08` with kit `v1.4.0` result `43/43`. `aer1_chain_corpus` is `not_in_v1.4.0_tag`. Paper: [AZRT-RIB-021-022-025](../designs/AZRT-RIB-021-022-025.md).
 
 ---
+
+## 12. Intent and outcome receipts (AZRT-INTENT-OUTCOME-1.0, not live)
+
+Kind: `aziel-runtime.intent-outcome`. Spec: `AZRT-INTENT-OUTCOME-1.0`. Code: `src/intent-outcome.js`. Tests: `scripts/verify-intent-outcome.mjs`. Paper: [AZRT-INTENT-OUTCOME-1.0](../designs/AZRT-INTENT-OUTCOME-1.0.md).
+
+2026-12-10 correction. An earlier draft of this section said the outcome was a seal and that production reconciled with a downstream system. Production does not. `dispatchSideEffect` calls `productionReconcile`, which returns `downstream: "none"`, and it does not pass `dispatch_timeout_ms`.
+
+RIB-070. This is its own hash-linked log. It is not a session receipt and not a FragGate ledger row. Hash is SHA-256 of `canonicalize(receipt without hash)`. The hash is unkeyed. A row that is rewritten and re-hashed, with later `prev_hash` links rewritten to match, still verifies. That is not a seal. `live` is false. `tamper_evident` is false. `store` is `memory`. `per_isolate` is true. `durable` is false. `lost_on_restart` is true. The cap is 64 rows. A new call needs room for the intent row and the outcome row. If both will not fit, the call is refused `INTENT-CHAIN-CAP` before dispatch and nothing is appended. The log is not checked by `verifyChainStrict`. `verifyLedger` checks the live in-memory rows.
+
+A side-effecting tool (`side_effecting: true`) stamps one `idempotency_key` on the intent receipt and on the outcome receipt. The key is generated when the caller omits it, and that `idem_` key is returned on the call result. `binding_hash` is the sha256 of canonical `{ tool, slug, op, payload }`. The payload is not stored. Reusing the key with a different binding is refused `IDEMPOTENCY-BINDING`. The outcome is `ok`, `failed`, or `sent_no_ack`, and `intent_hash` is the intent receipt hash. Verify reports `BINDING-MISMATCH` when the outcome's tool, slug, or op does not match that intent. A repeat key is refused `DUPLICATE-INTENT`. After `sent_no_ack`, production refuses `RECONCILE-UNCONFIRMED` and does not dispatch again. A caller-supplied reconcile report of success records `ok` without dispatch. That path is not what `src/index.js` uses.
+
+`INTENT-NO-OUTCOME` applies only when the intent has no linked outcome, this isolate is not currently dispatching that key, and the intent's `at` is at least 30s old. A call that is still running is not flagged, however long it takes. A `sent_no_ack` outcome is a linked outcome, so the window does not fire. There is no second dispatch to hang.
+
+`POST /v1/memory/observe`, `/resolve`, `/calibrate`, and `/rebuild-index` are on this chain even when `confirm` is absent, because that HTTP path dispatches without the MCP confirm gate. `POST /v1/memory/recall` is a read and is not on this chain.
+
+Non-side-effecting tools do not write this chain. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not a new MCP tool. Merging with #413 needs a hand merge of `src/fraggate/ledger.js` (`mcp_pin_receipt` on that branch, the intent-outcome verify hook on this one), `package.json` `test:suite`, and `src/build-bundle-digest.js`. `src/session-core.js` on this branch adds `verifyIntentOutcomes` inside `verifyChainStrict`. #413's head does not edit that function.
+
+---

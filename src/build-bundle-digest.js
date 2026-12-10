@@ -3,4 +3,4 @@
  * This file is not an input to the digest. Not a deploy var. Not a signature.
  * Author: Aziel Eliab.
  */
-export const BUILD_BUNDLE_DIGEST = "3046f469fc61dc57c04dc5c52664cd8c069ea4fd4dfa9c1b53105509daa06769";
+export const BUILD_BUNDLE_DIGEST = "cca7cfec2e7a79cc61e9e1f1c79468a60ba3dd8c6e16f7765ae33ad69caab7c9";

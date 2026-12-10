@@ -875,7 +875,7 @@ export function buildMcpToolList({ sessionTools }) {
 /** Honest extra annotation + documented confirm/dry_run. Runtime still gates; schema required[] does not list confirm. */
 export function applyMutatingConfirmation(tool) {
   if (!isMutatingMcpTool(tool.name)) return tool;
-  const annotations = { ...(tool.annotations || {}), requiresConfirmation: true };
+  const annotations = { ...(tool.annotations || {}), requiresConfirmation: true, side_effecting: true };
   const inputSchema = withConfirmProperties(tool.inputSchema || { type: "object", properties: {} });
   const description = /confirm=true/.test(String(tool.description || ""))
     ? tool.description

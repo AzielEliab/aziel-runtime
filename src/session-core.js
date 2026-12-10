@@ -311,6 +311,8 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { checkModelVersion } = await import("./model-provenance.js");
   const model_provenance = await checkModelVersion((receipts || []).filter(Boolean));
   for (const e of model_provenance.errors) errors.push({ seq: e.seq, error: e.error, requested_alias: e.requested_alias });
+  // RIB-070 lives on its own in-memory log. Session receipts are not that log.
+  // verifyLedger checks intentOutcomeReceipts(). This walk does not.
   // RIB-013: the sealed expected-state spec (stamp #1) and every later spec_ref, fail closed.
   const { verifyExpectSpec } = await import("./expect-spec-verify.js");
   const expect_spec = await verifyExpectSpec((receipts || []).filter(Boolean), { hashOf: (r) => r.hash, requireRef: true });
