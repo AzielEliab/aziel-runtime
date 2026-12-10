@@ -320,6 +320,9 @@ export function requestSentence(meta) {
 export function requestSentenceForStatus(meta, http, verdict) {
   const n = Number(http) || 0;
   const outcome = verdict && typeof verdict === "object" ? verdict.verdict : "";
+  if (outcome === "unconfirmed") {
+    return `${meta.method || "POST"} ${meta.path || "/runtime"} was not confirmed.`;
+  }
   if (outcome === "refused" || n >= 400) {
     return `${meta.method || "POST"} ${meta.path || "/runtime"} was refused.`;
   }
@@ -352,7 +355,7 @@ const MESH_PUBLIC_OPS = new Set([
   "skill",
 ]);
 const PUBLIC_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
-const PUBLIC_VERDICTS = new Set(["accepted", "refused", "unknown"]);
+const PUBLIC_VERDICTS = new Set(["accepted", "refused", "unknown", "unconfirmed"]);
 const SAFE_CODE = /^[A-Z0-9-]{1,64}$/;
 const TRANSPORT_REFUSAL_STATUS = new Set([400, 401, 503]);
 
@@ -376,18 +379,33 @@ function successWord(value) {
   return typeof value === "string" && SUCCESS_WORDS.has(value.trim().toLowerCase());
 }
 
-function isEngineRefusal(node) {
-  return isPlainObject(node) && (node.ok === false || node.refused === true);
+const ACCEPTED_SLOT = { outcome: "accepted" };
+
+function refusedSlot(code) {
+  return { outcome: "refused", refused: true, code: code || "" };
+}
+
+function unconfirmedSlot() {
+  return { outcome: "unconfirmed", unconfirmed: true, code: "" };
+}
+
+function refusalCode(node) {
+  const fromError = isPlainObject(node.error) ? node.error.code : "";
+  const fromErrorList = Array.isArray(node.error) && isPlainObject(node.error[0]) ? node.error[0].code : "";
+  const fromErrors = Array.isArray(node.errors) && isPlainObject(node.errors[0]) ? node.errors[0].code : "";
+  return safeCode(node.code) || safeCode(fromError) || safeCode(fromErrorList) || safeCode(fromErrors);
 }
 
 /** Explicit refusal fields. A code with no other field is a refusal, not a success. */
 function explicitRefusalNode(node) {
   if (!isPlainObject(node)) return false;
   if (node.ok === false || node.refused === true || node.isError === true) return true;
+  if (node.allowed === false || node.success === false) return true;
   if (refusalWord(node.status) || refusalWord(node.verdict)) return true;
   if (typeof node.error === "string" && node.error.trim()) return true;
-  const keys = Object.keys(node);
-  return keys.length === 1 && keys[0] === "code";
+  if (Array.isArray(node.error) || isPlainObject(node.error)) return true;
+  if (Array.isArray(node.errors) && node.errors.length > 0) return true;
+  return false;
 }
 
 function explicitSuccessNode(node) {
@@ -397,43 +415,40 @@ function explicitSuccessNode(node) {
 }
 
 /**
- * Engine slot under an FG-OK envelope. Accept only an explicit success.
- * Refusal fields refuse. null, arrays, strings, empty objects, and code-only
- * objects fail closed.
+ * Engine value under an FG-OK envelope. result is always walked, including
+ * under ok true. Past depth 4 the slot is unconfirmed. An empty object is
+ * refused here; any other non-success object is refused by the final branch.
  */
 function classifyEngineSlot(value, depth) {
-  if (depth > 4) return { refused: true, code: "" };
-  if (value == null || Array.isArray(value) || typeof value !== "object") {
-    return { refused: true, code: "" };
+  if (depth > 4) return unconfirmedSlot();
+  if (value == null || Array.isArray(value) || typeof value !== "object") return refusedSlot("");
+  if (Object.prototype.hasOwnProperty.call(value, "result")) {
+    const child = classifyEngineSlot(value.result, depth + 1);
+    if (child && child.outcome !== "accepted") return child;
   }
-  if (value.code === "FG-OK" && Object.prototype.hasOwnProperty.call(value, "result")) {
-    return classifyEngineSlot(value.result, depth + 1);
-  }
-  if (Object.keys(value).length === 0) return { refused: true, code: "" };
-  if (explicitRefusalNode(value)) return { refused: true, code: safeCode(value.code) };
-  if (Object.prototype.hasOwnProperty.call(value, "result") && !explicitSuccessNode(value)) {
-    const deeper = classifyEngineSlot(value.result, depth + 1);
-    if (deeper) return deeper;
-  }
-  if (explicitSuccessNode(value)) return null;
-  return { refused: true, code: safeCode(value.code) };
+  if (explicitRefusalNode(value)) return refusedSlot(refusalCode(value));
+  const keys = Object.keys(value);
+  if (keys.length === 0) return refusedSlot("");
+  if (keys.length === 1 && keys[0] === "code") return refusedSlot(safeCode(value.code));
+  if (explicitSuccessNode(value)) return ACCEPTED_SLOT;
+  if (keys.length > 0) return refusedSlot("");
 }
 
-/** REST door: result under FG-OK. MCP door: structuredContent.result.result. */
-function nestedEngineRefusal(node, depth) {
-  if (!isPlainObject(node) || depth > 4) return null;
+/** REST door: the FG-OK result. MCP door: structuredContent result. Depth applies inside the engine slot. */
+function engineVerdict(node) {
+  if (!isPlainObject(node)) return null;
   if (node.code === "FG-OK" && Object.prototype.hasOwnProperty.call(node, "result")) {
-    return classifyEngineSlot(node.result, 0);
-  }
-  const inner = node.result;
-  if (isEngineRefusal(inner)) return inner;
-  if (isPlainObject(inner)) {
-    const deeper = nestedEngineRefusal(inner, depth + 1);
-    if (deeper) return deeper;
+    const slot = classifyEngineSlot(node.result, 0);
+    if (!slot || slot.outcome === "accepted") return ACCEPTED_SLOT;
+    return slot;
   }
   if (isPlainObject(node.structuredContent)) {
-    const viaEnvelope = nestedEngineRefusal(node.structuredContent, depth + 1);
+    const viaEnvelope = engineVerdict(node.structuredContent);
     if (viaEnvelope) return viaEnvelope;
+  }
+  if (isPlainObject(node.result)) {
+    const viaResult = engineVerdict(node.result);
+    if (viaResult) return viaResult;
   }
   return null;
 }
@@ -445,9 +460,9 @@ function refusalFromRpcItem(item) {
   const errorData = rpcError && isPlainObject(rpcError.data) ? rpcError.data : null;
   const structured = item.result && isPlainObject(item.result.structuredContent) ? item.result.structuredContent : null;
   const nested = structured && isPlainObject(structured.result) ? structured.result : null;
-  const restInner = nestedEngineRefusal(item, 0);
-  const mcpInner = nestedEngineRefusal(structured, 0);
-  const innerHit = restInner || mcpInner;
+  const restInner = engineVerdict(item);
+  const mcpInner = structured ? engineVerdict(structured) : null;
+  const innerHit = [restInner, mcpInner].find((hit) => hit && (hit.refused || hit.unconfirmed)) || restInner || mcpInner;
   const code = innerHit
     ? safeCode(innerHit.code)
     : safeCode(errorData && errorData.code) ||
@@ -464,40 +479,52 @@ function refusalFromRpcItem(item) {
     item.isError === true ||
     (structured && structured.ok === false) ||
     (nested && nested.ok === false) ||
-    restInner != null ||
-    mcpInner != null;
-  if (!refused) return null;
-  return { refused: true, code };
+    (innerHit && innerHit.refused);
+  if (refused) return { refused: true, unconfirmed: false, code };
+  if (innerHit && innerHit.unconfirmed) return { refused: false, unconfirmed: true, code: "" };
+  return null;
 }
 
 export function applicationVerdict(httpStatus, body) {
   const http = Number(httpStatus) || 0;
-  const items = Array.isArray(body) ? body : body && typeof body === "object" ? [body] : [];
+  if (body == null || typeof body === "string") {
+    if (http >= 400) return { outcome: "refused", verdict: "refused", http, code: "" };
+    if (http >= 200 && http < 300) return { outcome: "unconfirmed", verdict: "unconfirmed", http, code: "" };
+    return { outcome: "unknown", verdict: "unknown", http, code: "" };
+  }
+  const items = Array.isArray(body) ? body : [body];
   let refused = http >= 400;
+  let unconfirmed = false;
   let code = "";
   for (const item of items) {
     const hit = refusalFromRpcItem(item);
     if (!hit) continue;
+    if (hit.unconfirmed) unconfirmed = true;
+    if (!hit.refused) continue;
     refused = true;
     if (!code && hit.code) code = hit.code;
   }
   if (refused) return { outcome: "refused", verdict: "refused", http, code };
+  if (unconfirmed) return { outcome: "unconfirmed", verdict: "unconfirmed", http, code: "" };
   if (http >= 200 && http < 300) return { outcome: "accepted", verdict: "accepted", http, code };
   return { outcome: "unknown", verdict: "unknown", http, code };
 }
 
 export async function readApplicationVerdict(response) {
   const http = response && typeof response.status === "number" ? response.status : 0;
-  let body = null;
-  if (response && typeof response.clone === "function") {
-    try {
-      const text = await response.clone().text();
-      body = text ? JSON.parse(text) : null;
-    } catch {
-      body = null;
-    }
+  if (!response || typeof response.clone !== "function") return applicationVerdict(http, null);
+  let text = "";
+  try {
+    text = await response.clone().text();
+  } catch {
+    text = "";
   }
-  return applicationVerdict(http, body);
+  if (!String(text || "").trim()) return applicationVerdict(http, null);
+  try {
+    return applicationVerdict(http, JSON.parse(text));
+  } catch {
+    return applicationVerdict(http, null);
+  }
 }
 
 export function outputSentenceFromVerdict(verdict) {
@@ -506,6 +533,7 @@ export function outputSentenceFromVerdict(verdict) {
   const code = row.code && SAFE_CODE.test(row.code) ? ` ${row.code}` : "";
   if (row.verdict === "refused") return `Refused${code}. Transport status was ${http}.`;
   if (row.verdict === "accepted") return `Accepted. Transport status was ${http}.`;
+  if (row.verdict === "unconfirmed") return `Completed with outcome unconfirmed. Transport status was ${http}.`;
   return `Completed with outcome unknown. Transport status was ${http}.`;
 }
 
