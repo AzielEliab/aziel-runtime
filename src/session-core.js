@@ -1267,7 +1267,7 @@ function attributionPayload(base, screen) {
 export async function applyVerify(session, nowIso, raw) {
   if (!session) throw sessionError(404, "session_not_found", "session not found");
   if (session.closed) throw sessionError(409, "session_closed", "session is sealed; no further stamps", { session_id: session.id });
-  refuseWhilePaused(session, "verify");
+  refuseWhilePaused(session, "verify"); // RIB072-PAUSED
   refuseStopped(session);
   requireReceiptRoom(session);
   const { planVerification } = await import("./independent-verify.js");

@@ -118,6 +118,8 @@ async function kill(id, rel, pairs, probe) {
   assert.equal(sameParty("agent a", "agenta"), true);
   assert.equal(sameParty("\uff41gent-a", "agent-a"), true);
   assert.equal(sameParty("agent-\u200ba", "agent-a"), true);
+  assert.equal(sameParty("\u1fb3", "\u03b1\u03b9"), true, "iota subscript folds to alpha iota");
+  assert.equal(sameParty("\u1fbc", "\u0391\u0399"), true);
   assert.equal(sameParty("alice", "\u0430lice"), false, "Cyrillic a is another name");
   assert.equal(partyId("alice") === partyId("\u0430lice"), false);
   n++;
@@ -190,12 +192,19 @@ async function kill(id, rel, pairs, probe) {
   const ids = sealedWriterIds(act);
   assert.ok(ids.some((id) => sameParty(id, "decoy")));
   assert.ok(ids.some((id) => sameParty(id, "agent-x")));
-  for (const alias of ["agent-x", "Agent-X", "decoy"]) {
+  for (const alias of ["agent-x", "Agent-X", "decoy", "agent:agent-x", "agent: agent-x", "AGENT:AGENT-X"]) {
     await assert.rejects(() => applyVerify(s, T, {
       target_receipt_hash: act.hash,
       verifier_id: alias,
       verifier_tier: "open",
     }), (err) => err.code === SELF_CERTIFY_REFUSED);
+  }
+  const callerOnly = { event: "exec", payload: { caller_identity: "agent:agent-x" } };
+  const callerIds = sealedWriterIds(callerOnly);
+  assert.ok(callerIds.some((id) => sameParty(id, "agent:agent-x")));
+  assert.ok(callerIds.some((id) => sameParty(id, "agent-x")));
+  for (const alias of ["agent:agent-x", "agent: agent-x", "AGENT:AGENT-X"]) {
+    assert.equal(realVerify.matchesAnyWriter(alias, callerIds), true, alias);
   }
   const row = await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "open" });
   assert.equal(row.payload.verification.writer_id, "agent-x");
@@ -509,7 +518,7 @@ const holds = {
 };
 
 await kill("drop-case", "src/independent-verify.js", [
-  ["  return String(value)\n    .toLowerCase()\n    .replace(/\\u00df/g, \"ss\")", "  return String(value)\n    .replace(/\\u00df/g, \"ss\")"],
+  ["  let out = String(value)\n    .toLowerCase()\n    .replace(/\\u00df/g, \"ss\")", "  let out = String(value)\n    .replace(/\\u00df/g, \"ss\")"],
 ], holds["drop-case"]);
 
 await kill("drop-space", "src/independent-verify.js", [
@@ -635,6 +644,123 @@ await kill("sessionDirty", "src/session-core.js", [
     dirty = err.sessionDirty === true;
   }
   return dirty;
+});
+
+async function loneReceipt(assign) {
+  const rec = { kind: "aziel-runtime.receipt", event: "exec", seq: 1, prev_hash: "0".repeat(64), payload: {} };
+  assign(rec);
+  rec.hash = await realVerify.receiptBodyHash(rec);
+  return rec;
+}
+
+const singleFields = [
+  ["drop-receipt-writer", "  pushFolded(receipt.writer_id, out, seen); // RIB072-F-RECEIPT-WRITER\n", (r) => { r.writer_id = "solo-writer"; }, "solo-writer"],
+  ["drop-receipt-agent", "  pushFolded(receipt.agent_id, out, seen); // RIB072-F-RECEIPT-AGENT\n", (r) => { r.agent_id = "solo-agent"; }, "solo-agent"],
+  ["drop-payload-writer", "  pushFolded(payload.writer_id, out, seen); // RIB072-F-PAYLOAD-WRITER\n", (r) => { r.payload.writer_id = "solo-payload-writer"; }, "solo-payload-writer"],
+  ["drop-payload-agent", "  pushFolded(payload.agent_id, out, seen); // RIB072-F-PAYLOAD-AGENT\n", (r) => { r.payload.agent_id = "solo-payload-agent"; }, "solo-payload-agent"],
+  ["drop-intent-writer", "  pushFolded(intent.writer_id, out, seen); // RIB072-F-INTENT-WRITER\n", (r) => { r.payload.intent = { writer_id: "solo-intent" }; }, "solo-intent"],
+  ["drop-attr-agent", "  pushFolded(attribution.agent_id, out, seen); // RIB072-F-ATTR-AGENT\n", (r) => { r.payload.attribution = { agent_id: "solo-attr" }; }, "solo-attr"],
+  ["drop-intent-attr-agent", "  pushFolded(intentAttribution.agent_id, out, seen); // RIB072-F-INTENT-ATTR-AGENT\n", (r) => { r.payload.intent = { attribution: { agent_id: "solo-intent-attr" } }; }, "solo-intent-attr"],
+  ["drop-receipt-caller", "  pushCaller(receipt.caller_identity, out, seen); // RIB072-F-RECEIPT-CALLER\n", (r) => { r.caller_identity = "agent:solo-receipt"; }, "agent:solo-receipt"],
+  ["drop-payload-caller", "  pushCaller(payload.caller_identity, out, seen); // RIB072-F-PAYLOAD-CALLER\n", (r) => { r.payload.caller_identity = "agent:solo-payload"; }, "agent:solo-payload"],
+  ["drop-attr-caller", "  pushCaller(attribution.caller_identity, out, seen); // RIB072-F-ATTR-CALLER\n", (r) => { r.payload.attribution = { caller_identity: "agent:solo-attr-caller" }; }, "agent:solo-attr-caller"],
+];
+for (const [id, anchor, assign, name] of singleFields) {
+  await kill(id, "src/independent-verify.js", [[anchor, ""]], async (mod) => {
+    const rec = await loneReceipt(assign);
+    const plan = mod ? mod.planVerification : planVerification;
+    const out = await plan([rec], { target_receipt_hash: rec.hash, verifier_id: name, verifier_tier: "open" }, T);
+    return out.code === SELF_CERTIFY_REFUSED;
+  });
+}
+
+await kill("colon-tail", "src/independent-verify.js", [
+  ["  pushFolded(raw.slice(cut + 1).trim(), out, seen); // RIB072-COLON-TAIL\n", ""],
+], async (mod) => {
+  const rec = await loneReceipt((r) => { r.payload.caller_identity = "agent:agent-x"; });
+  const plan = mod ? mod.planVerification : planVerification;
+  const out = await plan([rec], { target_receipt_hash: rec.hash, verifier_id: "agent-x", verifier_tier: "open" }, T);
+  return out.code === SELF_CERTIFY_REFUSED;
+});
+
+await kill("normalize-before-slice", "src/independent-verify.js", [
+  ["  const folded = partyId(raw); // RIB072-NORMALIZE-FIRST", "  const folded = partyId(String(raw).trim().slice(0, 128)); // RIB072-NORMALIZE-FIRST"],
+], async (mod) => {
+  const fn = mod ? mod.takePartyName : realVerify.takePartyName;
+  const padded = "\u200b".repeat(200) + "agent-z";
+  const got = fn(padded);
+  return got.ok === true && (mod ? mod.sameParty : sameParty)(got.value, "agent-z");
+});
+
+await kill("80-char-cap", "src/independent-verify.js", [
+  ["  if (clipped.length > 80) return { ok: false }; // RIB072-CAP\n", ""],
+], async (mod) => {
+  const fn = mod ? mod.takePartyName : realVerify.takePartyName;
+  return fn("a".repeat(81)).ok === false;
+});
+
+await kill("refusal-verifier-id", "src/independent-verify.js", [
+  ["    verifier_id, // RIB072-REFUSAL-VERIFIER-FIELD", "    verifier_id: \"not-the-caller\", // RIB072-REFUSAL-VERIFIER-FIELD"],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  const plan = mod ? mod.planVerification : planVerification;
+  const out = await plan(s.receipts, { target_receipt_hash: act.hash, verifier_id: "agent-a", verifier_tier: "open" }, T);
+  return out.refusal && partyId(out.refusal.verifier_id) === partyId("agent-a");
+});
+
+await kill("refuse-while-paused", "src/session-core.js", [
+  ["  refuseWhilePaused(session, \"verify\"); // RIB072-PAUSED\n", ""],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  s.paused = true;
+  const apply = mod ? mod.applyVerify : applyVerify;
+  let code = null;
+  try {
+    await apply(s, T, { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "open" });
+  } catch (err) {
+    code = err.code;
+  }
+  return code === "SESSION-PAUSED";
+});
+
+await kill("writer-keys-list", "src/independent-verify.js", [
+  ["      if (target && Array.isArray(refusal.writer_keys)) { // RIB072-WRITER-KEYS\n        const expect = preferAttribution(target, sealedWriterIds(target)).map((w) => partyId(w)).join(\",\");\n        const got = refusal.writer_keys.join(\",\");\n        if (expect !== got) errors.push({ seq: r.seq, code: \"REFUSAL-WRITER-KEY\" });\n      }\n", ""],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "decoy", { agent_id: "agent-x", caller_identity: "agent:agent-x", issuer_kind: "agent" });
+  try { await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "agent-x", verifier_tier: "open" }); } catch { /* sealed */ }
+  const host = JSON.parse(JSON.stringify(s.receipts));
+  const refusal = host.find((r) => r.event === "refused").payload.refusal;
+  assert.ok(refusal.writer_keys.length > 1);
+  refusal.writer_keys = refusal.writer_keys.slice(0, 1);
+  const { hash: _h, ...rest } = refusal;
+  refusal.hash = await sha256Hex(canonicalize(rest));
+  const view = await (mod ? mod.verifyIndependent : realVerify.verifyIndependent)(await reseal(host));
+  return view.errors.some((e) => e.code === "REFUSAL-WRITER-KEY");
+});
+
+await kill("not-self-flag", "src/independent-verify.js", [
+  ["writers.length > 0 && !self && link === body.link", "writers.length > 0 && link === body.link"],
+], async (mod) => {
+  const s = await fresh();
+  const act = await work(s, "agent-a");
+  await applyVerify(s, T, { target_receipt_hash: act.hash, verifier_id: "lab-b", verifier_tier: "open" });
+  const cloned = JSON.parse(JSON.stringify(s.receipts));
+  const row = cloned.find((r) => r.event === "verify");
+  const core = { target_receipt_hash: act.hash, verifier_id: "agent-a", verifier_tier: "open", result: "pass", checked_at: T };
+  row.payload.verification = { ...row.payload.verification, ...core, link: await sha256Hex(canonicalize(core)), verifier_ids_authenticated: false };
+  const view = await (mod ? mod.verifyIndependent : realVerify.verifyIndependent)(await reseal(cloned));
+  const selfRow = view.rows.find((r) => sameParty(r.verifier_id, "agent-a"));
+  return selfRow && selfRow.counts === false;
+});
+
+await kill("count-skip-writer", "src/independent-verify.js", [
+  ["    if (matchesAnyWriter(row.verifier_id, list)) continue; // RIB072-SKIP-WRITER\n", ""],
+], async (mod) => {
+  const fn = mod ? mod.countIndependent : countIndependent;
+  return fn([{ verifier_id: "agent-a", result: "pass" }], ["agent-a"]) === 0;
 });
 
 await kill("sessionDirty-persistence", "src/session-do.js", [

@@ -4,9 +4,11 @@
  * The worker that seals a receipt cannot certify it. A different name can
  * recompute the target and seal a verification receipt hash-linked to that
  * target. The verifier is compared with every sealed writer identity
- * (receipt.writer_id, receipt.agent_id, payload.writer_id, payload.agent_id,
- * intent.writer_id, attribution.agent_id). A caller-supplied writer_id does
- * not replace a sealed attribution.
+ * The seven id fields are receipt.writer_id, receipt.agent_id, payload.writer_id,
+ * payload.agent_id, intent.writer_id, attribution.agent_id, and
+ * intent.attribution.agent_id. caller_identity on the receipt, the payload, and
+ * attribution is included too, plus the name after the first colon.
+ * A caller-supplied writer_id does not replace a sealed attribution.
  *
  * Names are folded with NFKC, default Unicode case fold, whitespace removal,
  * and default-ignorable stripping. That is not a confusable skeleton. A
@@ -34,7 +36,7 @@ const TIERS = new Set(["open", "permissioned"]);
 const HEX64 = /^[a-f0-9]{64}$/;
 
 export const CASE_FOLD_LIMIT =
-  "Unicode default case fold after NFKC. Simple mappings use toLowerCase. Full folds that toLowerCase leaves unfinished are sharp s to ss and final sigma to sigma. This is not a TR39 confusable skeleton. Another script stays another name.";
+  "After NFKC, simple mappings use toLowerCase. Full folds applied here are sharp s to ss, final sigma to sigma, and Greek iota subscript (ᾳ to αι, ῃ to ηι, ῳ to ωι, plus the accented ypogegrammeni forms in defaultCaseFold). This is not every row of Unicode CaseFolding.txt and not a TR39 confusable skeleton. Another script stays another name.";
 
 export const VERIFY_NOTE =
   "A verification receipt is hash-linked to its target and is tamper-evident. " +
@@ -50,12 +52,54 @@ function fail(status, code, message, extra = {}) {
   return { ok: false, status, code, message, written: false, seal: false, live: false, ...extra };
 }
 
-/** Default case fold (status C+F). Not Turkish. Not a confusable skeleton. */
+/** Full folds for Greek iota subscript (ypogegrammeni) after toLowerCase. Capitals already lower to these. */
+const IOTA_SUBSCRIPT = [
+  ["\u1f80", "\u1f00\u03b9"],
+  ["\u1f81", "\u1f01\u03b9"],
+  ["\u1f82", "\u1f02\u03b9"],
+  ["\u1f83", "\u1f03\u03b9"],
+  ["\u1f84", "\u1f04\u03b9"],
+  ["\u1f85", "\u1f05\u03b9"],
+  ["\u1f86", "\u1f06\u03b9"],
+  ["\u1f87", "\u1f07\u03b9"],
+  ["\u1f90", "\u1f20\u03b9"],
+  ["\u1f91", "\u1f21\u03b9"],
+  ["\u1f92", "\u1f22\u03b9"],
+  ["\u1f93", "\u1f23\u03b9"],
+  ["\u1f94", "\u1f24\u03b9"],
+  ["\u1f95", "\u1f25\u03b9"],
+  ["\u1f96", "\u1f26\u03b9"],
+  ["\u1f97", "\u1f27\u03b9"],
+  ["\u1fa0", "\u1f60\u03b9"],
+  ["\u1fa1", "\u1f61\u03b9"],
+  ["\u1fa2", "\u1f62\u03b9"],
+  ["\u1fa3", "\u1f63\u03b9"],
+  ["\u1fa4", "\u1f64\u03b9"],
+  ["\u1fa5", "\u1f65\u03b9"],
+  ["\u1fa6", "\u1f66\u03b9"],
+  ["\u1fa7", "\u1f67\u03b9"],
+  ["\u1fb2", "\u1f70\u03b9"],
+  ["\u1fb3", "\u03b1\u03b9"],
+  ["\u1fb4", "\u03ac\u03b9"],
+  ["\u1fb7", "\u03b1\u0342\u03b9"],
+  ["\u1fc2", "\u1f74\u03b9"],
+  ["\u1fc3", "\u03b7\u03b9"],
+  ["\u1fc4", "\u03ae\u03b9"],
+  ["\u1fc7", "\u03b7\u0342\u03b9"],
+  ["\u1ff2", "\u1f7c\u03b9"],
+  ["\u1ff3", "\u03c9\u03b9"],
+  ["\u1ff4", "\u03ce\u03b9"],
+  ["\u1ff7", "\u03c9\u0342\u03b9"],
+];
+
+/** Default case fold for the folds this module actually applies. Not Turkish. Not a confusable skeleton. */
 export function defaultCaseFold(value) {
-  return String(value)
+  let out = String(value)
     .toLowerCase()
     .replace(/\u00df/g, "ss")
     .replace(/\u03c2/g, "\u03c3");
+  for (const [from, to] of IOTA_SUBSCRIPT) out = out.split(from).join(to);
+  return out;
 }
 
 /** NFKC, drop default-ignorable characters, drop whitespace, then default case fold. */
@@ -91,19 +135,36 @@ export function nameScripts(value) {
 
 export function takePartyName(raw) {
   if (typeof raw !== "string") return { ok: false };
-  const shown = raw.trim().slice(0, 128);
-  const key = partyId(shown);
-  if (!key || key.length > 80) return { ok: false };
-  return { ok: true, value: shown, key };
+  const folded = partyId(raw); // RIB072-NORMALIZE-FIRST
+  if (!folded) return { ok: false };
+  const clipped = folded.slice(0, 128); // RIB072-SLICE
+  if (clipped.length > 80) return { ok: false }; // RIB072-CAP
+  return { ok: true, value: clipped, key: clipped };
 }
 
 function payloadOf(receipt) {
   return receipt && receipt.payload && typeof receipt.payload === "object" ? receipt.payload : {};
 }
 
+function pushFolded(raw, out, seen) {
+  const got = takePartyName(raw);
+  if (!got.ok || seen.has(got.key)) return;
+  seen.add(got.key);
+  out.push(got.value);
+}
+
+function pushCaller(raw, out, seen) {
+  pushFolded(raw, out, seen);
+  if (typeof raw !== "string") return;
+  const cut = raw.indexOf(":");
+  if (cut < 0) return;
+  pushFolded(raw.slice(cut + 1).trim(), out, seen); // RIB072-COLON-TAIL
+}
+
 /**
  * Every sealed writer identity. A caller writer_id does not hide attribution.
  * Order is stable. Duplicates after case fold are dropped.
+ * Seven id fields, then caller_identity on the receipt, the payload, and attribution.
  */
 export function sealedWriterIds(receipt) {
   if (!receipt || typeof receipt !== "object") return [];
@@ -111,23 +172,20 @@ export function sealedWriterIds(receipt) {
   const intent = payload.intent && typeof payload.intent === "object" ? payload.intent : {};
   const attribution = payload.attribution && typeof payload.attribution === "object" ? payload.attribution : {};
   const intentAttribution = intent.attribution && typeof intent.attribution === "object" ? intent.attribution : {};
-  const raw = [
-    receipt.writer_id,
-    receipt.agent_id,
-    payload.writer_id,
-    payload.agent_id,
-    intent.writer_id,
-    attribution.agent_id,
-    intentAttribution.agent_id,
-  ];
   const out = [];
   const seen = new Set();
-  for (const c of raw) {
-    const got = takePartyName(c);
-    if (!got.ok || seen.has(got.key)) continue;
-    seen.add(got.key);
-    out.push(got.value);
-  }
+  pushFolded(receipt.writer_id, out, seen); // RIB072-F-RECEIPT-WRITER
+  pushFolded(receipt.agent_id, out, seen); // RIB072-F-RECEIPT-AGENT
+  pushFolded(payload.writer_id, out, seen); // RIB072-F-PAYLOAD-WRITER
+  pushFolded(payload.agent_id, out, seen); // RIB072-F-PAYLOAD-AGENT
+  pushFolded(intent.writer_id, out, seen); // RIB072-F-INTENT-WRITER
+  pushFolded(attribution.agent_id, out, seen); // RIB072-F-ATTR-AGENT
+  pushFolded(intentAttribution.agent_id, out, seen); // RIB072-F-INTENT-ATTR-AGENT
+  pushCaller(receipt.caller_identity, out, seen); // RIB072-F-RECEIPT-CALLER
+  pushCaller(payload.caller_identity, out, seen); // RIB072-F-PAYLOAD-CALLER
+  pushCaller(attribution.caller_identity, out, seen); // RIB072-F-ATTR-CALLER
+  pushCaller(intent.caller_identity, out, seen); // RIB072-F-INTENT-CALLER
+  pushCaller(intentAttribution.caller_identity, out, seen); // RIB072-F-INTENT-ATTR-CALLER
   return out; // RIB072-ALL-WRITERS
 }
 
@@ -178,7 +236,7 @@ export function countIndependent(rows, writers) {
   const keys = new Set(); // RIB072-NAME-SET
   for (const row of rows || []) {
     if (!row || row.result !== "pass") continue;
-    if (matchesAnyWriter(row.verifier_id, list)) continue;
+    if (matchesAnyWriter(row.verifier_id, list)) continue; // RIB072-SKIP-WRITER
     const key = partyId(row.verifier_id);
     if (key) keys.add(key);
   }
@@ -202,7 +260,7 @@ async function refusalBody({ target_receipt_hash, verifier_id, writers, checked_
     code: SELF_CERTIFY_REFUSED,
     kind: "refusal",
     target_receipt_hash,
-    verifier_id,
+    verifier_id, // RIB072-REFUSAL-VERIFIER-FIELD
     writer_id,
     writer_ids,
     verifier_key: partyId(verifier_id),
@@ -323,8 +381,9 @@ export async function verifyIndependent(receipts) {
       const again = await sha256Hex(canonicalize(rest));
       if (again !== hash) errors.push({ seq: r.seq, code: "REFUSAL-HASH-MISMATCH" }); // RIB072-REFUSAL-HASH
       if (refusal.writer_key !== partyId(refusal.writer_id)) errors.push({ seq: r.seq, code: "REFUSAL-WRITER-KEY" }); // RIB072-WRITER-KEY
+      if (refusal.verifier_key !== partyId(refusal.verifier_id)) errors.push({ seq: r.seq, code: "REFUSAL-VERIFIER-ID" }); // RIB072-REFUSAL-VERIFIER
       const target = list.find((x) => x && x.hash === refusal.target_receipt_hash);
-      if (target && Array.isArray(refusal.writer_keys)) {
+      if (target && Array.isArray(refusal.writer_keys)) { // RIB072-WRITER-KEYS
         const expect = preferAttribution(target, sealedWriterIds(target)).map((w) => partyId(w)).join(",");
         const got = refusal.writer_keys.join(",");
         if (expect !== got) errors.push({ seq: r.seq, code: "REFUSAL-WRITER-KEY" });
@@ -367,7 +426,7 @@ export async function verifyIndependent(receipts) {
       if (!writers.length || matchesAnyWriter(body.verifier_id, writers)) errors.push({ seq: r.seq, code: SELF_CERTIFY_REFUSED });
     }
     const self = matchesAnyWriter(body.verifier_id, writers);
-    const independent = Boolean(target) && consistent && body.result === "pass" && writers.length > 0 && !self && link === body.link && TIERS.has(body.verifier_tier) && body.signed === false && body.signature == null && body.cryptographically_bound === false && body.verifier_ids_authenticated === false;
+    const independent = Boolean(target) && consistent && body.result === "pass" && writers.length > 0 && !self && link === body.link && TIERS.has(body.verifier_tier) && body.signed === false && body.signature == null && body.cryptographically_bound === false && body.verifier_ids_authenticated === false; // RIB072-NOT-SELF
     if (independent) {
       const bucket = passes.get(body.target_receipt_hash) || [];
       bucket.push({ verifier_id: body.verifier_id, result: "pass" });

@@ -14,9 +14,11 @@ The worker that seals a receipt cannot certify it under any sealed name it alrea
 | `result` | `pass` or `fail`, computed by the runtime from the target bytes |
 | `checked_at` | the runtime clock. A caller clock is ignored |
 
-The verifier name is compared with every sealed writer identity: `receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, and `attribution.agent_id`. A match on any of them is `SELF-CERTIFY-REFUSED`. The verification is not appended. A refusal receipt is sealed. Its `writer_keys` are the case-folded sealed names. A caller `writer_id` on the verification request is not a writer identity.
+The verifier name is compared with seven sealed id fields: `receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, `attribution.agent_id`, and `intent.attribution.agent_id`. `caller_identity` on the receipt, on the payload, and on attribution is included, plus the name after the first colon, trimmed and folded. A match on any of them is `SELF-CERTIFY-REFUSED`. The verification is not appended. A refusal receipt is sealed. Its `writer_keys` are the case-folded sealed names. A caller `writer_id` on the verification request is not a writer identity.
 
-Names are folded with Unicode NFKC, the default case fold (sharp s to `ss`, final sigma to sigma, and `toLowerCase` for the simple mappings), whitespace removal, and default-ignorable stripping. That is not a TR39 confusable skeleton. Cyrillic `а` and Latin `a` are different names. One token can present several names and reach `verified-by-4-names`.
+Correction 2026-12-10, caller identity: `agent:agent-x`, `agent: agent-x`, and `AGENT:AGENT-X` are the same sealed name as `caller_identity`, not a separate verifier.
+
+Names are folded with Unicode NFKC, then `toLowerCase`, then the full folds this module actually applies: sharp s to `ss`, final sigma to sigma, and Greek iota subscript (`ᾳ` to `αι`, `ῃ` to `ηι`, `ῳ` to `ωι`, and the accented ypogegrammeni forms). Whitespace and default-ignorable characters are removed. The fold runs before the 128-character slice. This is not every row of Unicode CaseFolding.txt and not a TR39 confusable skeleton. Cyrillic `а` and Latin `a` are different names. One token can present several names and reach `verified-by-4-names`.
 
 Receipt status is `unverified` or `verified-by-N-names`. N counts distinct name strings. A repeat of one name counts once. The writer's own name does not count.
 

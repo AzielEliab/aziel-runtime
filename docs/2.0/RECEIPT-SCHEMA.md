@@ -316,6 +316,8 @@ Kind stays `aziel-runtime.receipt`. New event `verify` is an additive row on the
 
 Correction 2026-12-10: N counts name strings, not authenticated parties. `verifier_identity` is `unauthenticated-name`. `verifier_ids_authenticated` is false. The runtime computes `result`.
 
+Correction 2026-12-10, caller identity: the sealed set is seven id fields (`receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, `attribution.agent_id`, `intent.attribution.agent_id`) plus `caller_identity` on the receipt, the payload, and attribution, and the name after the first colon.
+
 | Event | Spec | What is sealed |
 |-------|------|----------------|
 | `verify` | AZRT-INDEPENDENT-VERIFY-1.0 (RIB-072) | `{target_receipt_hash, verifier_id, verifier_tier, result, checked_at}`, hash-linked to the target. |
