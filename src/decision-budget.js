@@ -55,8 +55,10 @@ export const DECISION_CHAIN_CAP = 180;
  * can refuse while the chain still has room. A copied ledger sees the same
  * counts because they live on the receipts.
  * budget_report seals spend the total, the budget_report class, and each
- * version named in the report. The same decision_id is a duplicate. The same
- * report (window, budget, decision tip) is a dedupe.
+ * version named in the report. A decision_id is scoped per version. An exact
+ * replay (same class, version, and ts_ms) is idempotent. Any other reuse seals
+ * a marker for a numerator and holds that version. There is no clear receipt.
+ * The same report (window, budget, decision tip) is a dedupe.
  */
 export const DECISION_SEAL_CAP = Object.freeze({
   total: 170,
@@ -510,7 +512,7 @@ export async function verifyDecisionChain(ledger) {
         !version ||
         version !== rec.agent_version ||
         !NUMERATOR.has(rec.decision_class) ||
-        (rec.cap !== "class" && rec.cap !== "version" && rec.cap !== "total") ||
+        (rec.cap !== "class" && rec.cap !== "version" && rec.cap !== "total" && rec.cap !== "id") ||
         rec.hold_all !== false ||
         !Number.isInteger(rec.ts_ms) ||
         rec.ts_ms < 0 ||
@@ -607,6 +609,38 @@ async function append(ledger, fields, verified) {
   return { ok: true, receipt: rec };
 }
 
+/**
+ * A numerator that reuses an id (different class, version, or ts_ms) seals a
+ * cap-exempt marker for that version. An action reuse writes nothing.
+ * The marker does not clear. There is no clear receipt.
+ */
+async function sealIdMarker(ledger, verified, stamp, agent_version, decision_class) {
+  if (!NUMERATOR.has(decision_class)) {
+    return fail("BUDGET-DUP-ID", "decision_id is already sealed", { chain_ok: true });
+  }
+  if (ledger.receipts.length >= DECISION_CHAIN_CAP) {
+    return fail("BUDGET-CHAIN-CAP", "the sealed chain is at its cap", { chain_ok: true });
+  }
+  const marked = await append(ledger, {
+    event: "cap_drop",
+    drop_count: 1,
+    agent_version,
+    decision_class,
+    cap: "id",
+    hold_all: false,
+    ts: stamp.iso,
+    ts_ms: stamp.ts,
+    seal_ms: stamp.clock,
+  }, verified);
+  if (marked.ok !== true) return marked;
+  return fail("BUDGET-DUP-ID", "decision_id collides and a marker holds this version", {
+    chain_ok: true,
+    cap: "id",
+    drop_sealed: true,
+    drop_count: 1,
+  });
+}
+
 function decisionStamp(input) {
   const clock = parseTime(input.now);
   if (clock == null) return { error: "clock" };
@@ -643,16 +677,26 @@ async function recordDecisionLocked(ledger, input) {
   }
   const gap = anchorGap(ledger, verified);
   if (gap) return fail(gap, "the stored tip does not match the verified chain", { chain_ok: true });
-  for (const rec of ledger.receipts) {
-    if (!rec || rec.event !== "decision") continue;
-    if (
-      decision_id &&
-      rec.decision_id === decision_id &&
-      rec.agent_version === agent_version &&
-      rec.decision_class === decision_class
-    ) {
-      return fail("BUDGET-DUP-ID", "decision_id is already sealed for this version and class", { chain_ok: true });
+  if (decision_id) {
+    let exact = null;
+    let collided = false;
+    for (const rec of ledger.receipts) {
+      if (!rec || rec.event !== "decision" || rec.decision_id !== decision_id) continue;
+      if (rec.agent_version === agent_version && rec.decision_class === decision_class && rec.ts_ms === stamp.ts) exact = rec;
+      else collided = true;
     }
+    if (exact) {
+      return {
+        ok: true,
+        spec: DECISION_BUDGET_SPEC,
+        live: false,
+        written: false,
+        idempotent: true,
+        receipt: exact,
+        chain_ok: true,
+      };
+    }
+    if (collided) return sealIdMarker(ledger, verified, stamp, agent_version, decision_class);
   }
   const cap = capRefuse(ledger.receipts, minuteOf(stamp.clock), [agent_version], decision_class);
   if (cap) {
@@ -946,13 +990,18 @@ function gateHold(extra = {}) {
  * Omitting the caller tip does not promote. A wrong caller tip or length holds.
  * The gate caps are the per-key minimum of the caller caps and every sealed
  * budget_report for this window_ms. A later or looser report does not win.
- * With no sealed report, the caps stay caller-asserted. The evaluation clock
- * stays caller-asserted either way. readBudget().promote is not this decision.
+ * opts.budget, when present, has to normalize. NaN, a string, a negative
+ * rate, Infinity, or an unknown key is BUDGET-BAD-BUDGET. The report budget
+ * is not a substitute. When the caller omits opts.budget, the gate uses the
+ * report budget. The evaluation clock stays caller-asserted either way.
+ * readBudget().promote is not this decision.
  * A dropped refusal, rollback, checkpoint miss, or reversed record seals a
- * cap-exempt cap_drop marker for that version only. It does not hold every
- * version. The marker window is the decision time. A later minute does not
- * clear it. A marker dated ahead of the gate, within the seal skew, holds the
- * current window. The chain cap holds every version.
+ * cap-exempt cap_drop marker for that version only, including a total-cap
+ * drop and an id collision (cap "id"). It does not hold every version.
+ * The marker window is the decision time. A later minute does not clear it.
+ * There is no clear receipt. A marker hold does not clear for that version.
+ * A marker dated ahead of the gate, within the seal skew, holds the current
+ * window. The chain cap holds every version.
  */
 export async function canaryGate(report, agentVersion, options = {}) {
   try {
@@ -975,7 +1024,20 @@ async function decideCanary(report, agentVersion, options = {}) {
   if (now == null) return gateHold({ reason: "no_clock", code: "BUDGET-BAD-TIME", agent_version: version });
   const windowMs = windowOf(opts.window_ms != null ? opts.window_ms : report.window_ms);
   if (windowMs == null) return gateHold({ reason: "window", code: "BUDGET-BAD-WINDOW", agent_version: version });
-  const callerBudget = normalizeBudget(opts.budget != null ? opts.budget : report.budget);
+  let callerBudget = null;
+  if (Object.prototype.hasOwnProperty.call(opts, "budget")) {
+    callerBudget = normalizeBudget(opts.budget);
+    if (!callerBudget) {
+      return gateHold({
+        reason: "budget",
+        code: "BUDGET-BAD-BUDGET",
+        agent_version: version,
+        note: "opts.budget is present and does not normalize. The report budget is not a substitute.",
+      });
+    }
+  } else {
+    callerBudget = normalizeBudget(report.budget);
+  }
   const budget = strictestBudget(ledger.receipts, windowMs, callerBudget);
   const sealedBudget = budgetFromSealedPresent(ledger.receipts, windowMs);
   if (!budget) return gateHold({ reason: "budget", code: "BUDGET-BAD-BUDGET", agent_version: version });

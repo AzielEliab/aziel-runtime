@@ -827,6 +827,7 @@ ok(normalizeBudget({ max_refusal_rate: 0.1, not_a_cap: 1 }) === null, "an unknow
   });
   ok(gate.promote === false && gate.code === "BUDGET-TIP-MISMATCH" && gate.reason === "tip_mismatch", "the stored length is a field on the ledger object");
   ok(paper.includes("not an independent shelf"), "the paper states the anchor limit");
+ok(paper.includes("There is no clear receipt.") && paper.includes("A marker hold does not clear for that version."), "a marker hold has no clear path");
 }
 
 // N26: verifyDecisionChain refuses a budget that does not normalize.
@@ -1048,25 +1049,76 @@ ok(normalizeBudget({ max_refusal_rate: 0.1, not_a_cap: 1 }) === null, "an unknow
   ok(hourGate.promote === true && hourGate.canary_hold === false, "a report for another window is not this window's cap");
 }
 
-// A decision_id used by another version still seals, and the refusal counts.
+// Honest ids at a 20% cap are 2/6 and hold. A collision is 0/4, which would promote, so a marker holds.
 {
-  const ledger = createLedger();
-  const other = await recordDecision(ledger, { agent_version: "v2", class: "action", now: T0, decision_id: "shared" });
-  ok(other.ok === true, "v2 seals the shared id");
-  for (const [id, at] of [["v1-a", 1], ["v1-b", 2]]) {
-    const recorded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + at, decision_id: id });
-    ok(recorded.ok === true, "v1 action seals");
-  }
-  const refusal = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 3, decision_id: "shared" });
-  ok(refusal.ok === true && refusal.written === true, "a cross-version id is a different decision");
   const budget = { max_refusal_rate: 0.2 };
-  const report = await readBudget(ledger, { window_ms: HOUR, budget });
-  const row = report.rows.find((item) => item.agent_version === "v1");
-  ok(row && row.refusals === 1 && row.total_actions === 3 && row.over_budget === true, "v1's refusal rate is one third");
-  const gate = await canaryGate(report, "v1", anchor({ ledger, budget }, T0 + 1));
-  ok(gate.promote === false && gate.canary_hold === true, "a cross-version id collision does not hide the refusal");
-  const again = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 4, decision_id: "shared" });
-  ok(again.code === "BUDGET-DUP-ID" && again.written === false, "the same version and class still dedupes");
+  const honest = createLedger();
+  for (let i = 0; i < 4; i++) {
+    const recorded = await recordDecision(honest, { agent_version: "v1", class: "action", now: T0 + i, decision_id: `h-a-${i}` });
+    ok(recorded.ok === true, "honest action seals");
+  }
+  for (let i = 0; i < 2; i++) {
+    const recorded = await recordDecision(honest, { agent_version: "v1", class: "refusal", now: T0 + 10 + i, decision_id: `h-r-${i}` });
+    ok(recorded.ok === true, "honest refusal seals");
+  }
+  const honestReport = await readBudget(honest, { window_ms: HOUR, budget });
+  const honestRow = honestReport.rows.find((item) => item.agent_version === "v1");
+  const honestGate = await canaryGate(honestReport, "v1", anchor({ ledger: honest, budget }, T0 + 1));
+  ok(honestRow && honestRow.refusals === 2 && honestRow.total_actions === 6 && honestRow.over_budget === true, "honest ids are 2/6 against a 20% cap");
+  ok(honestGate.promote === false && honestGate.over_budget === true, "honest ids hold");
+
+  const same = createLedger();
+  for (let i = 0; i < 4; i++) {
+    const recorded = await recordDecision(same, { agent_version: "v1", class: "action", now: T0 + i, decision_id: `c-${i}` });
+    ok(recorded.ok === true, "same-version action seals");
+  }
+  for (let i = 0; i < 2; i++) {
+    const recorded = await recordDecision(same, { agent_version: "v1", class: "refusal", now: T0 + 10 + i, decision_id: `c-${i}` });
+    ok(recorded.code === "BUDGET-DUP-ID" && recorded.drop_sealed === true && recorded.cap === "id" && recorded.written === false, "a same-version class collision seals a marker");
+  }
+  const replay = await recordDecision(same, { agent_version: "v1", class: "action", now: T0, decision_id: "c-0" });
+  ok(replay.ok === true && replay.idempotent === true && replay.written === false, "an exact replay is idempotent");
+  ok(same.receipts.filter((rec) => rec.event === "decision").length === 4, "an exact replay does not append");
+  const sameReport = await readBudget(same, { window_ms: HOUR, budget });
+  const sameRow = sameReport.rows.find((item) => item.agent_version === "v1");
+  const sameGate = await canaryGate(sameReport, "v1", anchor({ ledger: same, budget }, T0 + 1));
+  ok(sameRow && sameRow.refusals === 0 && sameRow.actions === 4 && sameRow.total_actions === 4 && sameRow.over_budget === false, "a same-version collision counts as 0/4");
+  ok(sameGate.promote === false && sameGate.code === "BUDGET-CAP-DROP" && sameGate.cap === "id", "a same-version collision holds");
+  const laterAct = await recordDecision(same, { agent_version: "v1", class: "action", now: T0 + 60000, decision_id: "c-later" });
+  ok(laterAct.ok === true, "the next minute can still seal");
+  const laterReport = await readBudget(same, { window_ms: 60000, budget });
+  const laterGate = await canaryGate(laterReport, "v1", {
+    now: T0 + 60000,
+    ledger: same,
+    window_ms: 60000,
+    budget,
+    expected_tip: same.tip,
+    expected_length: same.sealed_length,
+  });
+  ok(laterGate.promote === false && laterGate.code === "BUDGET-CAP-DROP", "a marker hold does not clear on the next minute");
+
+  const crossed = createLedger();
+  for (let i = 0; i < 2; i++) {
+    const recorded = await recordDecision(crossed, { agent_version: "v2", class: "action", now: T0 + i, decision_id: `x-${i}` });
+    ok(recorded.ok === true, "v2 seals the shared id");
+  }
+  for (let i = 0; i < 4; i++) {
+    const recorded = await recordDecision(crossed, { agent_version: "v1", class: "action", now: T0 + 10 + i, decision_id: `v1-${i}` });
+    ok(recorded.ok === true, "v1 action seals beside v2");
+  }
+  for (let i = 0; i < 2; i++) {
+    const recorded = await recordDecision(crossed, { agent_version: "v1", class: "refusal", now: T0 + 20 + i, decision_id: `x-${i}` });
+    ok(recorded.code === "BUDGET-DUP-ID" && recorded.drop_sealed === true && recorded.cap === "id", "a cross-version collision seals a marker");
+  }
+  const shifted = await recordDecision(crossed, { agent_version: "v1", class: "refusal", now: T0 + 30, decision_id: "v1-0" });
+  ok(shifted.code === "BUDGET-DUP-ID" && shifted.drop_sealed === true, "the same id at a different time seals a marker");
+  const crossReport = await readBudget(crossed, { window_ms: HOUR, budget });
+  const crossRow = crossReport.rows.find((item) => item.agent_version === "v1");
+  const crossGate = await canaryGate(crossReport, "v1", anchor({ ledger: crossed, budget }, T0 + 1));
+  const otherGate = await canaryGate(crossReport, "v2", anchor({ ledger: crossed, budget }, T0 + 1));
+  ok(crossRow && crossRow.refusals === 0 && crossRow.total_actions === 4 && crossRow.over_budget === false, "a cross-version collision counts as 0/4");
+  ok(crossGate.promote === false && crossGate.code === "BUDGET-CAP-DROP", "a cross-version collision holds");
+  ok(otherGate.promote === true && otherGate.canary_hold === false, "the other version is not held by this marker");
 }
 
 // NEW37: a sealed lax report does not erase a stricter caller cap.
@@ -1133,6 +1185,46 @@ ok(normalizeBudget({ max_refusal_rate: 0.1, not_a_cap: 1 }) === null, "an unknow
 {
   const bad = await readBudget(createLedger(), { window_ms: HOUR, budget: { max_refusal_rate: 0.1, not_a_cap: 1 } });
   ok(bad.code === "BUDGET-BAD-BUDGET" && bad.promote === false, "an unknown budget key does not reach the gate");
+}
+
+// A present but invalid opts.budget holds. It is not replaced by the report budget.
+{
+  const version = "agent-bad-budget";
+  const ledger = createLedger();
+  for (const row of many(version, "action", 10, T0)) {
+    const recorded = await recordDecision(ledger, row);
+    ok(recorded.ok === true, "invalid-budget prefix seals");
+  }
+  const sealed = await sealBudgetReport(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 }, now: T0 + 20 });
+  ok(sealed.ok === true && sealed.over_budget === false, "the sealed report would allow promotion");
+  const loose = await readBudget(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
+  const open = await canaryGate(loose, version, anchor({ ledger, budget: { max_refusal_rate: 1 } }, T0 + 1));
+  ok(open.promote === true && open.canary_hold === false, "a valid caller cap can promote");
+  const invalid = [
+    { max_refusal_rate: NaN },
+    { max_refusal_rate: "0.01" },
+    { max_refusal_rate: -1 },
+    { max_refusal_rate: Infinity },
+    { max_refusal_rate: 0.5, not_a_cap: 1 },
+    null,
+  ];
+  for (const budget of invalid) {
+    const held = await canaryGate(loose, version, anchor({ ledger, budget }, T0 + 1));
+    ok(held.promote === false && held.code === "BUDGET-BAD-BUDGET", "a present invalid budget is a coded refusal");
+  }
+  const plain = createLedger();
+  const seeded = await recordDecision(plain, { agent_version: version, class: "action", now: T0, decision_id: "bare-1" });
+  ok(seeded.ok === true, "missing-budget seed seals");
+  const readable = await readBudget(plain, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
+  const { budget: _gone, ...noBudget } = readable;
+  const missing = await canaryGate(noBudget, version, {
+    now: T0 + 1,
+    ledger: plain,
+    window_ms: HOUR,
+    expected_tip: plain.tip,
+    expected_length: plain.sealed_length,
+  });
+  ok(missing.promote === false && missing.code === "BUDGET-BAD-BUDGET", "a missing budget is a coded refusal");
 }
 
 // Session seals from before this kind still verify.
