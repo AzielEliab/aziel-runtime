@@ -45,21 +45,21 @@ Do not store secrets in shared memory. There is no size cap on the file, and eac
 
 ## Store lock
 
-`.write.lock` holds `pid`, `nonce`, and `at`. `at` is not used to decide whether the lock is abandoned.
+`.write.lock` holds `pid`, `nonce`, `started` (the process start time when `/proc` can be read), and `at`. `at` is not used to decide whether the lock is abandoned. `started` is.
 
-A lock is abandoned when its pid is dead, when the record is not a pid, or when the pid is still running but the owner file is gone or the nonce was released (a zombie). `at` does not keep a lock. The pid is read again immediately before the rename, and only one stealer holds `.write.steal`. A live holder is not renamed aside. The renamed file must still be the dead token that was judged. If it is not, it is put back only when that owner has not released the nonce and still has its owner file. The ownership check runs again immediately before the link. After the link, the lock bytes are read again. The link is undone when those bytes are still the displaced token and the owner no longer holds it. A different token already at the lock is left in place. A released nonce is never put back.
+A lock is abandoned when its pid is dead, when the pid is defunct (`Z` or `X`), when the record is not a pid, when the start time does not match the live process, or when the owner file is gone. A released marker does not abandon a lock whose pid is still alive and still inside. `at` does not keep a lock. The pid and start time are read again immediately before the rename, and only one stealer holds `.write.steal`. A live holder is not renamed aside. The renamed file must still be the dead token that was judged. If it is not, it is put back only when that owner has not released the nonce and still has its owner file. The ownership check runs again immediately before the link. After the link, the lock bytes are read again. The link is undone when those bytes are still the displaced token and the owner no longer holds it. A different token already at the lock is left in place. A released nonce is never put back.
 
 A seq claim is a temp file linked into `.write.seq.N`, not an empty file left by a crash between create and write. An empty or garbage claim, or a claim whose pid is not the current holder, is removed after one second. If publish throws or rolls back, the claim is dropped before the lock is released.
 
 Takeover then links this writer's token file to `.write.lock`. The lock path is not unlinked and recreated.
 
-Release writes the nonce down first, then renames the lock aside only when `pid` and `nonce` still match. A former holder does not remove a newer holder's lock.
+Release renames the lock aside only when `pid` and `nonce` still match, checks the renamed bytes, and only then records the nonce. The marker is not visible while the owner is still inside. A former holder does not remove a newer holder's lock. The next acquire removes `.write.lock.release.*` graves once the owner file is gone or the pid is not alive.
 
 Publish checks that this token still owns the lock, claims that seq by an exclusive file, and renames the data file only when the claim is still this writer's and both `prev_hash` and `seq` still match the tip. A mismatch drops the claim and retries. After repeated mismatches the write is refused (`MEM-TIP-CONFLICT`) and nothing is appended.
 
-A trailing partial line is a torn tail. `verify` reports `MEM-TORN-TAIL`. The next write drops that partial line when the prefix still verifies, and appends. A broken line that is not the trailing partial line refuses `MEM-CHAIN-BROKEN` and appends nothing. A writer waits for a live holder, then returns `MEM-STORE-BUSY`. That wait does not abandon the lock. A symlink at `.write.lock`, including a dangling one, is `MEM-LOCK-SYMLINK` and is not spun on. The next acquire removes owner files, seq claims, and abandoned graves whose pid is an integer that is not alive.
+A trailing partial line is a torn tail. `verify` reports `MEM-TORN-TAIL`. The next write drops that partial line when the prefix still verifies, and appends. A broken line that is not the trailing partial line refuses `MEM-CHAIN-BROKEN` and appends nothing. A writer waits for a live holder, then returns `MEM-STORE-BUSY`. Sixteen concurrent writers of one write each finish inside that wait. A longer queue can still return `MEM-STORE-BUSY`. That is the limit. The wait does not abandon the lock. A symlink at `.write.lock`, including a dangling one, is `MEM-LOCK-SYMLINK` and is not spun on. The next acquire removes owner files, seq claims, and abandoned graves whose pid is an integer that is not alive.
 
-A recycled pid, or the same pid number in another pid namespace, can look alive or dead for the wrong process. This lock does not close that limit.
+A recycled pid on this machine is not the old holder when the start time differs. The same pid number in another pid namespace, where this process cannot read that start time, can still look alive or dead for the wrong process. This lock does not close that limit.
 
 A `cap-7` or `.aziel` string on a key is a name (`names_only: true`, `resolved: false`). It is not looked up. Cap-7 is not ICANN. Paid satellite stays HELD.
 

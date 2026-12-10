@@ -15,18 +15,22 @@
  * tail truncation, an emptied file, or a full-chain rewrite unless the tip
  * hash is anchored elsewhere.
  *
- * The store lock is pid + nonce. A live holder is not renamed aside: the pid
- * is read again immediately before any rename, and the renamed bytes must be
- * the dead token that was judged. A pid with no owner file, or a nonce that
- * was released, is not a holder. Otherwise the file is put back only when a
+ * The store lock is pid + nonce + start time. A live holder is not renamed
+ * aside: the pid and start time are read again immediately before any rename,
+ * and the renamed bytes must be the dead token that was judged. A defunct pid
+ * is not a holder. A pid with no owner file is not a holder. A released marker
+ * is written only after the lock is removed, so a stealer does not see it
+ * while the owner is still inside. Otherwise the file is put back only when a
  * re-read of the lock is still that token and the owner still holds it.
- * Release records the nonce and removes the lock only when pid and nonce
- * still match. Publish re-reads this writer's token, claims seq N by linking
- * a temp file, and drops that claim if publish throws or rolls back. The data
+ * Release removes the lock only when pid and nonce still match, then records
+ * the nonce. Publish re-reads this writer's token, claims seq N by linking a
+ * temp file, and drops that claim if publish throws or rolls back. The data
  * file is renamed only if that claim and the tip still match.
  *
- * A recycled pid, or the same pid number in another pid namespace, can look
- * alive or dead for the wrong process. That limit is not closed here.
+ * A recycled pid on this machine is not the old holder when the start time
+ * differs. The same pid number in another pid namespace, where this process
+ * cannot read that start time, can still look alive or dead for the wrong
+ * process. That limit is not closed here.
  *
  * This is not the ack-clock use of the label RIB-067 (AZRT-ACK-CLOCK-1.0).
  * Status stays off (live: false). No network. No hosted database.
@@ -35,6 +39,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { link, lstat, mkdir, readdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -48,7 +53,11 @@ export const SHARED_MEMORY_FILE = "memory.jsonl";
 export const GENESIS_PREV = "0".repeat(64);
 export const SHARED_MEMORY_LIVE = false;
 export const CONTENT_CAP = 65536;
-/** How long a writer waits for a live holder before MEM-STORE-BUSY. Age does not abandon a lock. */
+/**
+ * How long a writer waits for a live holder before MEM-STORE-BUSY.
+ * Age does not abandon a lock. Sixteen concurrent writers of one write each
+ * finish inside this wait. A longer queue can still return MEM-STORE-BUSY.
+ */
 export const LOCK_WAIT_MS = 8_000;
 /** Empty, garbage, or non-owner seq claims older than this are reclaimed. */
 export const CLAIM_STALE_MS = 1_000;
@@ -163,8 +172,28 @@ function queue(key, fn) {
   return run;
 }
 
+function procFields(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  let text;
+  try {
+    text = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch {
+    return null;
+  }
+  const end = text.lastIndexOf(")");
+  if (end < 0) return null;
+  const parts = text.slice(end + 2).split(" ");
+  const starttime = Number(parts[19]);
+  return { state: parts[0] || "", starttime: Number.isFinite(starttime) ? starttime : null };
+}
+
+const SELF_PROC = procFields(process.pid);
+const SELF_START = SELF_PROC && SELF_PROC.starttime != null ? SELF_PROC.starttime : null;
+
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
+  const info = procFields(pid);
+  if (info && (info.state === "Z" || info.state === "X")) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -173,10 +202,18 @@ function pidAlive(pid) {
   }
 }
 
-/** Dead pid, or a record that is not a pid. A live pid is never abandoned. `at` is ignored. */
+function sameStart(record) {
+  if (!record || typeof record.started !== "number") return true;
+  const info = procFields(record.pid);
+  if (!info || info.starttime == null) return true;
+  return info.starttime === record.started;
+}
+
+/** Dead pid, defunct pid, or a record that is not a pid. A live pid is never abandoned. `at` is ignored. */
 function lockAbandoned(record) {
   if (!record || record.malformed === true) return true;
   if (!Number.isInteger(record.pid) || record.pid <= 0) return true;
+  if (!sameStart(record)) return true;
   return !pidAlive(record.pid);
 }
 
@@ -241,14 +278,20 @@ async function nonceReleased(dir, nonce) {
   }
 }
 
-/** A pid that is alive, has not released this nonce, and still has its owner file. */
+/** A live pid with a matching start time and its owner file. A released marker does not make this false. */
 async function holderAlive(dir, record) {
   if (!record || record.malformed === true) return false;
   if (!Number.isInteger(record.pid) || record.pid <= 0 || !pidAlive(record.pid)) return false;
+  if (!sameStart(record)) return false;
   if (typeof record.nonce !== "string") return false;
-  if (await nonceReleased(dir, record.nonce)) return false;
   const owner = await readToken(ownerPath(dir, record.nonce));
   return tokenMatches(owner, record);
+}
+
+async function holdEnded(dir, record) {
+  if (!record || record.malformed === true || typeof record.nonce !== "string") return true;
+  if (await nonceReleased(dir, record.nonce)) return true;
+  return !(await holderAlive(dir, record));
 }
 
 async function undoLinked(lockPath, grave, moved) {
@@ -275,12 +318,12 @@ async function undoLinked(lockPath, grave, moved) {
 /** Put a displaced lock back only when that owner still holds it. A released nonce is never restored. */
 export async function restoreDisplaced(dir, grave, lockPath, hooks) {
   const moved = await readToken(grave);
-  if (!moved || moved.malformed === true || typeof moved.nonce !== "string" || !(await holderAlive(dir, moved))) {
+  if (await holdEnded(dir, moved)) {
     await unlink(grave).catch(() => {});
     return false;
   }
   if (hooks && typeof hooks.beforeRestore === "function") await hooks.beforeRestore();
-  if (!(await holderAlive(dir, moved))) {
+  if (await holdEnded(dir, moved)) {
     await unlink(grave).catch(() => {});
     return false;
   }
@@ -294,7 +337,7 @@ export async function restoreDisplaced(dir, grave, lockPath, hooks) {
   }
   if (hooks && typeof hooks.afterRestoreLink === "function") await hooks.afterRestoreLink();
   const linked = await readToken(lockPath);
-  if (!sameIdentity(linked, moved) || !(await holderAlive(dir, moved))) {
+  if (!sameIdentity(linked, moved) || (await holdEnded(dir, moved))) {
     if (sameIdentity(linked, moved)) await undoLinked(lockPath, grave, moved);
     await unlink(grave).catch(() => {});
     return false;
@@ -335,6 +378,13 @@ async function cleanupSidecars(dir) {
   const lock = await readToken(join(dir, ".write.lock"));
   for (const name of names) {
     const path = join(dir, name);
+    if (name.startsWith(".write.lock.release.")) {
+      if ((await pathKind(path)) !== "file") continue;
+      const token = await readToken(path);
+      const ownerGone = !token || typeof token.nonce !== "string" || (await pathKind(ownerPath(dir, token.nonce))) !== "file";
+      if (ownerGone || !pidAlive(token && token.pid)) await unlink(path).catch(() => {});
+      continue;
+    }
     if (name.startsWith(".write.released.")) {
       const nonce = name.slice(".write.released.".length);
       if (lock && lock.nonce === nonce) continue;
@@ -361,10 +411,11 @@ async function acquireLock(dir, hooks) {
   if ((await pathKind(lockPath)) === "symlink") return { error: "MEM-LOCK-SYMLINK" };
   await cleanupSidecars(dir);
   const nonce = randomBytes(16).toString("hex");
-  const token = { pid: process.pid, nonce, at: Date.now() };
+  const token = { pid: process.pid, nonce, started: SELF_START, at: Date.now() };
   const own = ownerPath(dir, nonce);
   await writeFile(own, JSON.stringify(token), { flag: "wx" });
   const start = Date.now();
+  let turn = 0;
   while (Date.now() - start <= LOCK_WAIT_MS) {
     if ((await pathKind(lockPath)) === "symlink") {
       await unlink(own).catch(() => {});
@@ -379,7 +430,8 @@ async function acquireLock(dir, hooks) {
     const judged = await readToken(lockPath);
     if (judged == null) continue;
     if (await holderAlive(dir, judged)) {
-      await sleep(20);
+      turn += 1;
+      await sleep(20 + (turn % 7) * 5);
       continue;
     }
     if (hooks && typeof hooks.beforeStealRename === "function") await hooks.beforeStealRename();
@@ -456,10 +508,11 @@ async function acquireLock(dir, hooks) {
 export async function releaseOwnedLock(lockPath, token, hooks = null) {
   if (!token || typeof token.nonce !== "string") return false;
   const dir = dirname(lockPath);
-  await writeFile(releasedPath(dir, token.nonce), JSON.stringify({ pid: token.pid, nonce: token.nonce }), { flag: "wx" }).catch(() => {});
   const current = await readToken(lockPath);
   if (!tokenMatches(current, token)) return false;
   if (hooks && typeof hooks.beforeReleaseRename === "function") await hooks.beforeReleaseRename();
+  const again = await readToken(lockPath);
+  if (!tokenMatches(again, token)) return false;
   const grave = `${lockPath}.release.${token.nonce}`;
   try {
     await rename(lockPath, grave);
@@ -467,6 +520,7 @@ export async function releaseOwnedLock(lockPath, token, hooks = null) {
     if (err.code === "ENOENT") return false;
     throw err;
   }
+  if (hooks && typeof hooks.afterReleaseRename === "function") await hooks.afterReleaseRename(grave);
   const moved = await readToken(grave);
   if (!tokenMatches(moved, token)) {
     try {
@@ -478,6 +532,7 @@ export async function releaseOwnedLock(lockPath, token, hooks = null) {
     return false;
   }
   await unlink(grave).catch(() => {});
+  await writeFile(releasedPath(dir, token.nonce), JSON.stringify({ pid: token.pid, nonce: token.nonce, started: token.started ?? null }), { flag: "wx" }).catch(() => {});
   return true;
 }
 

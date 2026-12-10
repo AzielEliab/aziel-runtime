@@ -36,32 +36,84 @@ function pause(ms) {
 }
 function hooksFromEnv() {
   const hooks = {};
+  const dir = process.argv[3];
   const steal = Number(process.env.RIB067_PAUSE_STEAL_MS);
   const restore = Number(process.env.RIB067_PAUSE_RESTORE_MS);
   const publish = Number(process.env.RIB067_PAUSE_PUBLISH_MS);
   const hold = Number(process.env.RIB067_HOLD_MS);
+  const release = Number(process.env.RIB067_PAUSE_RELEASE_MS);
   if (steal > 0) hooks.beforeStealRename = () => pause(steal);
   if (restore > 0) hooks.beforeRestore = () => pause(restore);
   if (publish > 0) hooks.beforePublish = () => pause(publish);
   if (hold > 0) hooks.hold = () => pause(hold);
+  if (release > 0) {
+    hooks.beforeReleaseRename = async () => {
+      const lockPath = join(dir, ".write.lock");
+      const before = JSON.parse(await readFile(lockPath, "utf8")).nonce;
+      let markerDuring = false;
+      try {
+        await readFile(join(dir, `.write.released.${before}`));
+        markerDuring = true;
+      } catch {
+        markerDuring = false;
+      }
+      await pause(release);
+      let after = null;
+      try {
+        after = JSON.parse(await readFile(lockPath, "utf8")).nonce;
+      } catch {
+        after = null;
+      }
+      await writeFile(join(dir, ".release-check"), JSON.stringify({ before, after, same: before === after, markerDuring }));
+    };
+  }
+  if (process.env.RIB067_DOUBLE_OWNER === "1") {
+    const mark = hooks.hold;
+    hooks.hold = async () => {
+      const flag = join(dir, ".double-owner");
+      try {
+        await writeFile(flag, String(process.pid), { flag: "wx" });
+      } catch (err) {
+        if (err.code === "EEXIST") {
+          await writeFile(join(dir, ".double-owner-hit"), "1", { flag: "a" });
+          return;
+        }
+        throw err;
+      }
+      try {
+        if (mark) await mark();
+        else await pause(1);
+      } finally {
+        await unlink(flag).catch(() => {});
+      }
+    };
+  }
   return hooks;
 }
 if (process.argv[2] === "--writer") {
+  const count = Number(process.env.RIB067_WRITES || "1");
   const store = await openSharedMemory(process.argv[3], { hooks: hooksFromEnv() });
-  const result = await store.write({
-    key: process.argv[4],
-    content: process.argv[5],
-    writer_agent_id: process.argv[6],
-    written_at: process.argv[7],
-  });
-  process.stdout.write(JSON.stringify({
-    ok: result.ok,
-    code: result.code || null,
-    written: result.written === true,
-    seq: result.row ? result.row.seq : null,
-    content: process.argv[5],
-  }));
-  process.exit(result.ok ? 0 : 2);
+  const acks = [];
+  for (let i = 0; i < count; i++) {
+    const content = count === 1 ? process.argv[5] : `${process.argv[5]}-${i}`;
+    const result = await store.write({
+      key: process.argv[4],
+      content,
+      writer_agent_id: process.argv[6],
+      written_at: process.argv[7],
+    });
+    acks.push({
+      ok: result.ok,
+      code: result.code || null,
+      written: result.written === true,
+      seq: result.row ? result.row.seq : null,
+      content,
+    });
+    if (!result.ok) break;
+  }
+  const body = count === 1 ? acks[0] : { ok: acks.every((item) => item.ok), acks };
+  process.stdout.write(JSON.stringify(body));
+  process.exit(acks.every((item) => item.ok) ? 0 : 2);
 }
 if (process.argv[2] === "--writer-twice") {
   const dir = process.argv[3];
@@ -123,7 +175,7 @@ function sha(text) {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-function runWriter(dir, i, env = {}, content = `body-${i}`) {
+function runWriter(dir, i, env = {}, content = `body-${i}`, timeoutMs = 20_000) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [scriptPath, "--writer", dir, `k${i}`, content, `agent-${i}`, A], {
       env: { ...process.env, ...env },
@@ -133,7 +185,7 @@ function runWriter(dir, i, env = {}, content = `body-${i}`) {
     let err = "";
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-    }, 20_000);
+    }, timeoutMs);
     child.stdout.on("data", (chunk) => {
       out += chunk;
     });
@@ -546,6 +598,23 @@ const STRESS_WRITERS = 3;
   n++;
 }
 
+// After the lock is renamed aside, bytes that are no longer this token are put back.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-release-post-"));
+  const lock = join(dir, ".write.lock");
+  const token = { pid: process.pid, nonce: "aa".repeat(16) };
+  const victim = { pid: process.pid, nonce: "cc".repeat(16) };
+  await writeFile(lock, JSON.stringify(token));
+  const swapped = await releaseOwnedLock(lock, token, {
+    async afterReleaseRename(grave) {
+      await writeFile(grave, JSON.stringify(victim));
+    },
+  });
+  assert.equal(swapped, false);
+  assert.equal(JSON.parse(await readFile(lock, "utf8")).nonce, victim.nonce);
+  n++;
+}
+
 // 300 trials, 3 concurrent stealers, each trial seeded with a dead pid. Every acked row stays.
 {
   const dead = deadPid();
@@ -574,6 +643,66 @@ const STRESS_WRITERS = 3;
   }
   assert.equal(lost, 0);
   assert.equal(duplicateSeq, 0);
+  n++;
+}
+
+// 200 trials, 8 writers, 20 writes each. No double owner, no lost row, no duplicate seq.
+{
+  const { readdir } = await import("node:fs/promises");
+  const trials = 200;
+  const writers = 8;
+  const writes = 20;
+  let doubleOwners = 0;
+  let lost = 0;
+  let duplicateSeq = 0;
+  for (let trial = 0; trial < trials; trial++) {
+    const dir = await mkdtemp(join(tmpdir(), "rib067-own-"));
+    const results = await Promise.all(Array.from({ length: writers }, (_, i) => runWriter(
+      dir,
+      i,
+      { RIB067_WRITES: String(writes), RIB067_DOUBLE_OWNER: "1" },
+      `w${i}`,
+      60_000,
+    )));
+    const acked = [];
+    for (const result of results) {
+      assert.equal(result.code, 0, `trial ${trial} ${result.err} ${result.out}`);
+      const body = JSON.parse(result.out);
+      assert.equal(body.ok, true, result.out);
+      acked.push(...body.acks);
+    }
+    const names = await readdir(dir);
+    if (names.includes(".double-owner-hit")) doubleOwners += 1;
+    assert.equal(names.some((name) => name.startsWith(".write.lock.release.")), false, `trial ${trial} release graves`);
+    const rows = (await readFile(join(dir, SHARED_MEMORY_FILE), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    const seqs = rows.map((row) => row.seq);
+    for (const ack of acked) {
+      const hits = rows.filter((row) => row.content === ack.content && row.seq === ack.seq);
+      if (hits.length !== 1) lost += 1;
+    }
+    if (new Set(seqs).size !== seqs.length) duplicateSeq += seqs.length - new Set(seqs).size;
+    assert.equal(rows.length, writers * writes, `trial ${trial} rows ${rows.length}`);
+    assert.equal(doubleOwners, 0, `trial ${trial}`);
+    assert.equal(lost, 0, `trial ${trial}`);
+    assert.equal(duplicateSeq, 0, `trial ${trial}`);
+  }
+  assert.equal(doubleOwners, 0);
+  assert.equal(lost, 0);
+  assert.equal(duplicateSeq, 0);
+  n++;
+}
+
+// Sixteen concurrent writers all land. The wait does not return MEM-STORE-BUSY.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-sixteen-"));
+  const writers = 16;
+  const results = await Promise.all(Array.from({ length: writers }, (_, i) => runWriter(dir, i, {}, `s${i}`, 30_000)));
+  for (const result of results) {
+    assert.equal(result.code, 0, result.err + result.out);
+    assert.equal(JSON.parse(result.out).code, null);
+  }
+  const rows = (await readFile(join(dir, SHARED_MEMORY_FILE), "utf8")).trim().split("\n");
+  assert.equal(rows.length, writers);
   n++;
 }
 
@@ -946,7 +1075,24 @@ const STRESS_WRITERS = 3;
   n++;
 }
 
-// A live pid with no owner file, and a released nonce, are not holders.
+// A released marker does not let another writer rename a live holder's lock.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-released-live-"));
+  const nonce = "dd".repeat(16);
+  const token = { pid: process.pid, nonce, at: Date.now() };
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify(token));
+  await writeFile(join(dir, ".write.lock"), JSON.stringify(token));
+  await writeFile(join(dir, `.write.released.${nonce}`), JSON.stringify({ pid: process.pid, nonce }));
+  const child = spawn(process.execPath, [scriptPath, "--writer", dir, "k0", "nope", "agent-0", A], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  await pause(800);
+  assert.equal(JSON.parse(await readFile(join(dir, ".write.lock"), "utf8")).nonce, nonce);
+  child.kill("SIGKILL");
+  n++;
+}
+
+// A live pid with no owner file is not a holder.
 {
   const dir = await mkdtemp(join(tmpdir(), "rib067-zombie-lock-"));
   const nonce = "cc".repeat(16);
@@ -956,17 +1102,76 @@ const STRESS_WRITERS = 3;
   const wrote = await store.write({ key: "note", content: "zombie-lock", writer_agent_id: "agent-a", written_at: A });
   assert.equal(wrote.ok, true, JSON.stringify(wrote));
   assert.ok(Date.now() - started < 2000);
-  const releasedDir = await mkdtemp(join(tmpdir(), "rib067-released-lock-"));
-  const releasedNonce = "dd".repeat(16);
-  const released = { pid: process.pid, nonce: releasedNonce, at: Date.now() };
-  await writeFile(join(releasedDir, `.write.owner.${releasedNonce}`), JSON.stringify(released));
-  await writeFile(join(releasedDir, ".write.lock"), JSON.stringify(released));
-  await writeFile(join(releasedDir, `.write.released.${releasedNonce}`), JSON.stringify({ pid: process.pid, nonce: releasedNonce }));
-  const releasedStore = await openSharedMemory(releasedDir);
-  const releasedStart = Date.now();
-  const releasedWrite = await releasedStore.write({ key: "note", content: "released-lock", writer_agent_id: "agent-a", written_at: A });
-  assert.equal(releasedWrite.ok, true, JSON.stringify(releasedWrite));
-  assert.ok(Date.now() - releasedStart < 2000);
+  n++;
+}
+
+// An unreaped kill -9 zombie is not a holder, so the next write does not wait out the lock.
+{
+  const py = spawn("python3", ["-c", [
+    "import os, time, signal, sys",
+    "pid = os.fork()",
+    "if pid == 0:",
+    "    time.sleep(60)",
+    "    os._exit(0)",
+    "os.kill(pid, signal.SIGKILL)",
+    "sys.stdout.write(str(pid) + '\\n')",
+    "sys.stdout.flush()",
+    "time.sleep(60)",
+  ].join("\n")], { stdio: ["ignore", "pipe", "pipe"] });
+  let zombiePid = "";
+  const line = await new Promise((resolve, reject) => {
+    let buf = "";
+    const timer = setTimeout(() => reject(new Error("zombie pid was not reported")), 5_000);
+    py.stdout.on("data", (chunk) => {
+      buf += chunk;
+      if (buf.includes("\n")) {
+        clearTimeout(timer);
+        resolve(buf);
+      }
+    });
+    py.on("exit", (code) => {
+      if (!buf.includes("\n")) {
+        clearTimeout(timer);
+        reject(new Error(`zombie parent exited ${code}`));
+      }
+    });
+  });
+  zombiePid = Number(line.trim());
+  const stat = readFileSync(`/proc/${zombiePid}/stat`, "utf8");
+  const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+  assert.equal(state, "Z");
+  const dir = await mkdtemp(join(tmpdir(), "rib067-defunct-"));
+  const nonce = "de".repeat(16);
+  const token = { pid: zombiePid, nonce, at: 1 };
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify(token));
+  await writeFile(join(dir, ".write.lock"), JSON.stringify(token));
+  const store = await openSharedMemory(dir);
+  const started = Date.now();
+  const wrote = await store.write({ key: "note", content: "after-defunct", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.ok(Date.now() - started < 2000, `defunct wait ${Date.now() - started}`);
+  py.kill("SIGKILL");
+  n++;
+}
+
+// Release does not publish the marker while the owner is still inside, so a second writer cannot take the lock.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-release-window-"));
+  const c = runWriter(dir, 0, { RIB067_HOLD_MS: "50", RIB067_PAUSE_RELEASE_MS: "1100" }, "from-c", 20_000);
+  await pause(312);
+  const d = runWriter(dir, 1, {}, "from-d", 20_000);
+  const [cResult, dResult] = await Promise.all([c, d]);
+  assert.equal(cResult.code, 0, cResult.err + cResult.out);
+  assert.equal(dResult.code, 0, dResult.err + dResult.out);
+  const check = JSON.parse(await readFile(join(dir, ".release-check"), "utf8"));
+  assert.equal(check.same, true, JSON.stringify(check));
+  assert.equal(check.markerDuring, false, JSON.stringify(check));
+  const cAck = JSON.parse(cResult.out);
+  const dAck = JSON.parse(dResult.out);
+  assert.equal(cAck.code, null);
+  assert.ok(dAck.seq > cAck.seq);
+  const rows = (await readFile(join(dir, SHARED_MEMORY_FILE), "utf8")).trim().split("\n");
+  assert.equal(rows.length, 2);
   n++;
 }
 
@@ -1057,6 +1262,10 @@ assert.match(paper, /Do not store secrets in shared memory/);
 assert.match(paper, /There is no size cap on the file, and each write rewrites the whole file/);
 assert.match(schema, /Do not store secrets in shared memory/);
 assert.match(paper, /A live holder is not renamed aside/);
+assert.match(paper, /The marker is not visible while the owner is still inside/);
+assert.match(paper, /Sixteen concurrent writers of one write each finish inside that wait/);
+assert.match(paper, /when the pid is defunct/);
+assert.match(schema, /Release removes the lock before it records the nonce/);
 assert.match(paper, /After the link, the lock bytes are read again/);
 assert.match(paper, /the claim is dropped before the lock is released/);
 assert.match(schema, /drops that claim if publish throws/);
@@ -1086,4 +1295,4 @@ const suite = JSON.parse(read("package.json")).scripts["test:suite"].split("&&")
 assert.ok(suite.includes("node scripts/verify-rib-067-memory.mjs"));
 n++;
 
-console.log(`verify-rib-067-memory: ${n} checks ok; test:suite scripts ${suite.length}; stress ${STRESS_TRIALS} trials x ${STRESS_WRITERS} stealers; lost 0; duplicate seq 0; hash-linked; tamper-evident; live false`);
+console.log(`verify-rib-067-memory: ${n} checks ok; test:suite scripts ${suite.length}; stress ${STRESS_TRIALS} trials x ${STRESS_WRITERS} stealers; lost 0; duplicate seq 0; double-owner 200 trials x 8 writers x 20 writes; double owners 0; lost 0; duplicate seq 0; hash-linked; tamper-evident; live false`);
