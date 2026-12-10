@@ -189,16 +189,26 @@ delete attestEnv.GITHUB_RUN_ID;
     GITHUB_WORKFLOW_REF: workflowRef,
     GITHUB_SHA: measuredDoc.git_sha,
   };
+  const localMeasured = join(scratch, "local-measured.json");
+  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, localMeasured], { cwd: root, env: ciEnv });
+  const localDoc = JSON.parse(readFileSync(localMeasured, "utf8"));
+  assert.equal(localDoc.producer, "scripts/bundle-provenance.mjs");
+  assert.equal(localDoc.github_run_id, "99");
+  assert.equal(localDoc.github_run_attempt, "1");
+  assert.equal(localDoc.github_workflow_ref, workflowRef);
+  assert.equal(localDoc.git_sha, measuredDoc.git_sha);
+  assert.equal(localDoc.bundle_sha256, measuredDoc.bundle_sha256);
   const localCi = join(scratch, "local-ci.json");
   const localErr = (() => {
     try {
-      execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, localCi, "--ci", measuredPath], { cwd: root, env: attestEnv, encoding: "utf8" });
+      execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, localCi, "--ci", localMeasured], { cwd: root, env: ciEnv, encoding: "utf8" });
       return "";
     } catch (err) {
       return String(err.stderr || "");
     }
   })();
-  assert.match(localErr, /DEPLOY-PROVENANCE-CI-SELF|DEPLOY-PROVENANCE-CI-ENV/);
+  assert.match(localErr, /DEPLOY-PROVENANCE-CI-SELF/);
+  assert.equal(localErr.includes("DEPLOY-PROVENANCE-CI-MATCH"), false);
   n++;
   const mismatchPath = join(scratch, "ci-mismatch.json");
   writeFileSync(mismatchPath, JSON.stringify({
