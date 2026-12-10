@@ -56,6 +56,7 @@ let receipts = [];
 let settlement = new Map();
 let keyGates = new Map();
 let chainLock = Promise.resolve();
+let reserved = 0;
 const inFlight = new Set();
 
 export function resetIntentOutcomes() {
@@ -63,7 +64,12 @@ export function resetIntentOutcomes() {
   settlement = new Map();
   keyGates = new Map();
   chainLock = Promise.resolve();
+  reserved = 0;
   inFlight.clear();
+}
+
+function slotsLeft() {
+  return INTENT_OUTCOME_CAP - receipts.length - reserved;
 }
 
 export function intentOutcomeInFlight(key) {
@@ -152,17 +158,51 @@ export function isTimeoutError(err) {
   return msg.includes("timeout") || msg.includes("timed out") || msg.includes("no ack");
 }
 
+function layersOf(result) {
+  const layers = [];
+  const push = (value) => {
+    if (value && typeof value === "object" && !Array.isArray(value)) layers.push(value);
+  };
+  push(result);
+  if (result && typeof result === "object") {
+    push(result.envelope);
+    push(result.result);
+    push(result.body);
+    if (result.result && typeof result.result === "object") push(result.result.result);
+  }
+  return layers;
+}
+
+/** The call's own status, including a refusal nested under an accepted door envelope. */
+export function callStatusOf(result, err) {
+  if (err) {
+    return {
+      call_ok: false,
+      call_code: isTimeoutError(err) ? "ETIMEDOUT" : "CALL-ERROR",
+      call_status: null,
+    };
+  }
+  let call_ok = true;
+  let call_code = null;
+  let call_status = null;
+  for (const layer of layersOf(result)) {
+    if (typeof layer.status === "number" && (call_status == null || layer.status >= 400)) call_status = layer.status;
+    const refused = layer.ok === false || layer.refused === true || (typeof layer.status === "number" && layer.status >= 400);
+    if (refused) {
+      call_ok = false;
+      if (typeof layer.code === "string" && layer.code) call_code = layer.code;
+    }
+  }
+  if (result && result.sent_no_ack === true) {
+    return { call_ok: false, call_code: call_code || "sent_no_ack", call_status };
+  }
+  return { call_ok, call_code, call_status };
+}
+
 function outcomeOf(result, err) {
   if (err) return isTimeoutError(err) ? "sent_no_ack" : "failed";
   if (result && result.sent_no_ack === true) return "sent_no_ack";
-  const status = result && typeof result.status === "number"
-    ? result.status
-    : result && result.envelope && typeof result.envelope.status === "number"
-      ? result.envelope.status
-      : null;
-  if (status != null && status >= 400) return "failed"; // M08: 400 is failed; only 399 and below stay ok
-  if (result && result.ok === false) return "failed";
-  if (result && result.envelope && result.envelope.ok === false) return "failed";
+  if (callStatusOf(result, null).call_ok === false) return "failed";
   return "ok";
 }
 
@@ -229,8 +269,9 @@ export async function hashReceiptBody(body) {
   return sha256Hex(canonicalize(rest));
 }
 
-async function appendReceipt(fields) {
-  if (receipts.length >= INTENT_OUTCOME_CAP) return { capped: true, code: INTENT_CHAIN_CAP };
+async function appendReceipt(fields, opts = {}) {
+  const hold = reserved - (opts.fromReserve === true ? 1 : 0);
+  if (receipts.length + hold >= INTENT_OUTCOME_CAP) return { capped: true, code: INTENT_CHAIN_CAP };
   const seq = receipts.length + 1;
   const prev = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;
   await Promise.resolve();
@@ -270,15 +311,18 @@ export async function sealIntentReceipt({ tool, slug, op, idempotency_key, bindi
   });
 }
 
-export async function sealOutcomeReceipt({ tool, slug, op, idempotency_key, binding_hash, intent_hash, outcome, reconciled, at }) {
+export async function sealOutcomeReceipt({ tool, slug, op, idempotency_key, binding_hash, intent_hash, outcome, reconciled, at, call_ok, call_code, call_status, fromReserve = false }) {
   return appendReceipt({
     type: "outcome",
     ...rowFields({ tool, slug, op, idempotency_key, binding_hash, at }),
     intent_hash,
     outcome,
+    call_ok: call_ok === false ? false : call_ok === true ? true : null,
+    call_code: call_code || null,
+    call_status: Number.isFinite(call_status) ? call_status : null,
     code: null,
     reconciled: reconciled === true,
-  });
+  }, { fromReserve });
 }
 
 export async function sealRefusalReceipt({ tool, slug, op, idempotency_key, binding_hash, intent_hash, code, at }) {
@@ -414,6 +458,7 @@ async function runLocked(opts) {
   const opened = await withChain(async () => {
     const decision = decideSideEffect(prior, report);
     if (decision.action === "refuse") {
+      if (slotsLeft() < 1) return { phase: "cap" };
       const refusal = await sealRefusalReceipt({
         ...names,
         idempotency_key: key,
@@ -425,21 +470,28 @@ async function runLocked(opts) {
       return { phase: refusal && refusal.capped ? "cap" : "refuse", key, prior, refusal };
     }
     if (decision.action === "reconcile" && decision.redispatch === false) {
+      if (slotsLeft() < 1) return { phase: "cap" };
       const outcome = await sealOutcomeReceipt({
         ...names,
         idempotency_key: key,
         binding_hash,
         intent_hash: prior.intent_hash,
         outcome: "ok",
+        call_ok: true,
+        call_code: "RECONCILED",
         reconciled: true,
         at,
       });
       return { phase: outcome && outcome.capped ? "cap" : "reconcile", key, prior, outcome };
     }
-    const intent = prior && prior.intent_row && prior.outcome === "sent_no_ack"
+    const reuse = Boolean(prior && prior.intent_row && prior.outcome === "sent_no_ack");
+    if (slotsLeft() < (reuse ? 1 : 2)) return { phase: "cap" };
+    const intent = reuse
       ? prior.intent_row
       : await sealIntentReceipt({ ...names, idempotency_key: key, binding_hash, at });
-    return { phase: intent && intent.capped ? "cap" : "dispatch", key, intent };
+    if (!reuse && intent && intent.capped) return { phase: "cap" };
+    reserved += 1;
+    return { phase: "dispatch", key, intent, hold: true };
   });
   if (opened.phase === "cap") return capResult(key);
   if (opened.phase === "refuse") {
@@ -469,29 +521,51 @@ async function runLocked(opts) {
   inFlight.add(key);
   let result = null;
   let error = null;
+  let outcome = null;
   try {
     const invoked = await invokeDispatch(opts);
     result = invoked.result;
     error = invoked.error;
+    const kind = outcomeOf(result, error);
+    const recorded = callStatusOf(result, error);
+    outcome = await withChain(async () => {
+      if (kind === "ok") settlement.set(key, { success: true });
+      else if (kind === "failed") settlement.set(key, { success: false });
+      else if (error && error.settled === true) settlement.set(key, { success: true });
+      const row = await sealOutcomeReceipt({
+        ...names,
+        idempotency_key: key,
+        binding_hash,
+        intent_hash: opened.intent.hash,
+        outcome: kind,
+        call_ok: kind === "ok" ? true : false,
+        call_code: recorded.call_code,
+        call_status: recorded.call_status,
+        reconciled: false,
+        at: nowIso(opts.now),
+        fromReserve: true,
+      });
+      reserved = Math.max(0, reserved - 1);
+      return row;
+    });
   } finally {
     inFlight.delete(key);
+    if (opened.hold && reserved > 0 && (!outcome || outcome.capped)) reserved = Math.max(0, reserved - 1);
   }
-  const kind = outcomeOf(result, error);
-  const outcome = await withChain(async () => {
-    if (kind === "ok") settlement.set(key, { success: true });
-    else if (kind === "failed") settlement.set(key, { success: false });
-    else if (error && error.settled === true) settlement.set(key, { success: true });
-    return sealOutcomeReceipt({
-      ...names,
-      idempotency_key: key,
-      binding_hash,
-      intent_hash: opened.intent.hash,
-      outcome: kind,
+  if (outcome && outcome.capped) {
+    return {
+      refused: false,
       reconciled: false,
-      at: nowIso(opts.now),
-    });
-  });
-  if (outcome && outcome.capped) return capResult(key);
+      dispatched: true,
+      appended: true,
+      idempotency_key: key,
+      code: "INTENT-OUTCOME-UNRECORDED",
+      intent: opened.intent,
+      result,
+      error,
+      message: "The call was dispatched and the intent row was appended. The outcome row was not recorded.",
+    };
+  }
   return {
     refused: false,
     reconciled: false,
@@ -505,14 +579,26 @@ async function runLocked(opts) {
 }
 
 function capResult(key) {
+  const message = "The in-memory log cannot hold the intent row and the outcome row. Nothing was dispatched and nothing was appended.";
   return {
     refused: true,
     reconciled: false,
     dispatched: false,
+    appended: false,
     capped: true,
     idempotency_key: key || null,
     code: INTENT_CHAIN_CAP,
-    refusal: { code: INTENT_CHAIN_CAP, idempotency_key: key || null, hash: null, recorded: false, durable: false },
+    message,
+    refusal: {
+      code: INTENT_CHAIN_CAP,
+      idempotency_key: key || null,
+      hash: null,
+      recorded: false,
+      durable: false,
+      dispatched: false,
+      appended: false,
+      message,
+    },
     result: null,
     error: null,
   };
@@ -600,14 +686,16 @@ export function refusalEnvelope(ran) {
       code: refusal.code || null,
       type: "refusal",
     },
-    message: refusal.code === IDEMPOTENCY_KEY_REJECTED
+    message: refusal.message
+      ? refusal.message
+      : refusal.code === IDEMPOTENCY_KEY_REJECTED
       ? "The idempotency key is not usable. Nothing was dispatched."
       : refusal.code === RECONCILE_UNCONFIRMED
         ? "No downstream reported success for this key after sent_no_ack. Nothing was dispatched again."
         : refusal.code === IDEMPOTENCY_BINDING
           ? "This idempotency key is bound to a different call. Nothing was dispatched."
           : refusal.code === INTENT_CHAIN_CAP
-            ? "The in-memory intent log is full. Nothing was dispatched and nothing was appended."
+            ? "The in-memory log cannot hold the intent row and the outcome row. Nothing was dispatched and nothing was appended."
             : "This idempotency key already has an intent. Nothing was dispatched again.",
     hash_linked: true,
     tamper_evident: false,
@@ -709,7 +797,7 @@ export async function verifyIntentOutcomes(rows, { now = null, timeout_ms = INTE
     if ((row.type === "outcome" || row.type === "refusal") && row.intent_hash) {
       const target = intentByHash.get(row.intent_hash);
       if (!target) errors.push({ seq, error: "INTENT-LINK-BROKEN" });
-      else if (row.type === "outcome" && (target.tool !== row.tool || target.slug !== row.slug || target.op !== row.op || (target.binding_hash && row.binding_hash && target.binding_hash !== row.binding_hash))) {
+      else if (row.type === "outcome" && (target.tool !== row.tool || target.slug !== row.slug || target.op !== row.op || target.binding_hash !== row.binding_hash)) {
         errors.push({ seq, error: BINDING_MISMATCH, tool: row.tool, slug: row.slug, op: row.op });
       }
     }
