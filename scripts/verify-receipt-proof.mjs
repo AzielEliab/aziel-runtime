@@ -109,7 +109,7 @@ async function rechain(notes) {
 ok(PROOF_LIVE === false && PROOF_SPEC === "AZRT-RECEIPT-PROOF-1.0", "spec stays not live");
 ok(CAP7_LOCKS.public_icann === false && CAP7_LOCKS.cap7_public_icann === false, "Cap-7 is not ICANN");
 ok(PAID_SATELLITE_HELD.held === true && PAID_SATELLITE_HELD.enabled === false && PAID_SATELLITE_HELD.live === false, "paid satellite stays HELD");
-ok(PUBLIC_MCP_TOOLS.length === 36 && !PUBLIC_MCP_TOOLS.some((name) => /proof/i.test(name)), "tools/list stays 36");
+ok(PUBLIC_MCP_TOOLS.length === 37 && PUBLIC_MCP_TOOLS.includes("fraggate_preview") && !PUBLIC_MCP_TOOLS.some((name) => /proof/i.test(name)), "proof adds no MCP tool; tools/list is 37");
 ok(PROOF_PROVES.includes("internal consistency") && PROOF_PROVES.includes("No later edit") && PROOF_DOES_NOT_PROVE === "that the original entry was honest", "honesty limit");
 
 for (const file of [

@@ -42,7 +42,7 @@ Offline usernames and secret fields are removed before export. Names are folded 
 
 `GET /v1/session/{id}/proof` uses the lattice entry-pull operator gate. A missing token is allowed. A token in the query is refused (`TOKEN-QUERY-REFUSED`). A presented token must match (`token_mismatch`). `GET /v1/session/{id}/receipt` has no token gate. The proof answer is `Cache-Control: no-store`. Claim text (`proves`, `does_not_prove`, `rib`, `rib_note`) is pinned. `time_role` is one of ``, `caller supplied`, or `witness observed_at`, and it sits inside the head hash with `witness_covers_tip`. An unknown field on the bundle, the links, the Merkle path, the head, or the anchor fails the check. The bundle cannot assert `verdict`, `verified_by`, or `attested`.
 
-The session must be sealed. The freeze head must match the last receipt. Without a covering witness entry the route refuses `PROOF-WITNESS-UNCOVERED` and does not invent a witness URL. `seq` is a strict integer (`1`, `2`, …). `2.0`, `2e1`, and a positional fallback are refused. This is not a new MCP tool. `tools/list` stays 36. Softwares stay 42. Version stays 2.0.0-rc1.
+The session must be sealed. The freeze head must match the last receipt. Without a covering witness entry the route refuses `PROOF-WITNESS-UNCOVERED` and does not invent a witness URL. `seq` is a strict integer (`1`, `2`, …). `2.0`, `2e1`, and a positional fallback are refused. This is not a new MCP tool. `tools/list` is 37 because `fraggate_preview` is already public; this proof adds none. Softwares stay 42. Version stays 2.0.0-rc1.
 
 ## Honest limit
 

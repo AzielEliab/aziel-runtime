@@ -795,6 +795,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   }
   await installPlainEnvelope(out, obs, name);
   const env = envelopeOf(out);
+  // fraggate_preview is dry_run only. Skip the seal and the follow. Credential
+  // touch and tool_error still run below.
+  const previewOnly = String(name || "") === "fraggate_preview";
   let code = refusalCodeOf(env, out);
   // RIB-018 addendum: an op that refuses inside an accepted door envelope (e.g. memory lattice-learn
   // LATTICE-LEARN-BAD-CHAIN: envelope FG-OK, result ok:false, fail_closed / written:false) is a refusal too.
@@ -802,7 +805,7 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   if (inner) code = inner.code;
   const slug = String(src.slug || src.name || src.product || "") || null;
   const op = src.op ? String(src.op) : null;
-  if (code) {
+  if (!previewOnly && code) {
     const alreadySealed = env && env.refusal_receipt && env.refusal_receipt.sealed === true ? env.refusal_receipt : null;
     const policyAttr = env && env.attribution ? { attribution: env.attribution } : null;
     const receipt = alreadySealed || await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
@@ -813,7 +816,7 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       attachToResult(out, "refusal_receipt", receipt);
       if (policyReceipt) attachToResult(out, "policy_receipt", policyReceipt);
     }
-  } else if (prior && prior.open) {
+  } else if (!previewOnly && prior && prior.open) {
     const follow = await sealFollow(store, { prior, goal, tool: name, slug, op, outcome: env && (env.ok === false || Number(out && out.status) >= 400) ? "error" : "accepted", code: env && env.code, args: src, context, schemaHash });
     if (follow) attachToResult(out, "follows_refusal", follow);
   }
