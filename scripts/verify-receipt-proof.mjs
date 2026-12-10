@@ -34,11 +34,22 @@ import {
 } from "../src/receipt-proof.js";
 import { runtimeStaticPaths } from "../src/runtime-api.js";
 import { merkleProof } from "../src/checkpoints/merkle.js";
+import { expectSpecOf } from "../src/receipt-guard.js";
+import { newIssuerKey } from "../src/issuer-append.js";
+import { applyPause, applyResume } from "../src/resume-anchor.js";
 import { RUNTIME_VERSION } from "../src/runtime-api.js";
 import {
+  applyAer,
+  applyArtifactChange,
+  applyAuditHealth,
   applyClose,
+  applyCounterparty,
   applyOpen,
   applyPolicy,
+  applyProbe,
+  applyRevoke,
+  applyStale,
+  applyStop,
   canonicalize,
   commitExec,
   digestText,
@@ -237,12 +248,32 @@ for (const name of [
 ]) {
   ok(isTaintedKey(name) === true, "taint " + name);
 }
-for (const name of ["last_login", "login_at", "handle_id", "file_handle", "request_handle", "authorization_effective", "authorization_epoch", "microphone", "document_hash", "token_hash", "secret_digest", "password_sha256"]) {
+for (const name of ["microphone", "document_hash", "token_hash", "secret_digest", "password_sha256"]) {
   ok(isTaintedKey(name) === false, "kept " + name);
 }
-for (const name of ["password1", "token2", "secret2", "username2", "login2", "phone2", "email2", "jwt2", "cellphone", "homephone", "privkey", "seedphrase", "recovery_phrase", "address", "home_address", "billing_address", "ip_address", "addr", "email_domain", "user_name_slot", "userNameSlot", "userN\u200bameSlot", "userN\u{E0001}ameSlot"]) {
+for (const name of ["password1", "token2", "secret2", "username2", "login2", "phone2", "email2", "jwt2", "xx_password1", "pass_word1", "cellphone", "homephone", "privkey", "seedphrase", "recovery_phrase", "address", "addresses", "home_address", "billing_address", "ip_address", "ip_addresses", "addr", "passwords", "secrets", "cookies", "csrf", "csrf_token", "otp", "otp_code", "pin", "pin_code", "tel", "tel_number", "mobile", "mobile_phone", "email_domain", "user_name_slot", "userNameSlot", "userN\u200bameSlot", "userN\u{E0001}ameSlot"]) {
   ok(isTaintedKey(name) === true, "caught " + name);
 }
+const authShape = { writer_epoch: 1, policy_hash: "ab".repeat(32) };
+const keptAuth = redactRecord({ build_attest: { authorization_effective: authShape, authorization_epoch: 1 } });
+ok(keptAuth.build_attest.authorization_effective.policy_hash === authShape.policy_hash && keptAuth.build_attest.authorization_epoch === 1, "auth fields stay at their path");
+const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature";
+const droppedJwt = redactRecord({ build_attest: { authorization_effective: jwt } });
+ok(droppedJwt.build_attest.authorization_effective == null, "jwt in an allowed key is dropped");
+const droppedPath = redactRecord({ payload: { note: { authorization_effective: authShape } } });
+ok(droppedPath.payload.note.authorization_effective == null, "allowed key at the wrong path is dropped");
+const authLookKey = "authoriz\u0430tion_\u200beffective";
+const foldedKey = redactRecord({ build_attest: { [authLookKey]: authShape } });
+ok(foldedKey.build_attest[authLookKey].writer_epoch === 1, "folded key name still matches the auth path");
+const baseline = { spec: "AZRT-CREDENTIAL-BASELINE-1.0", identity_hash: "cd".repeat(32), classes: ["password", "scope:read"], established: true };
+const keptBase = redactRecord({ payload: { intent: { credential_baseline: baseline } } });
+ok(keptBase.payload.intent.credential_baseline.classes[0] === "password", "credential baseline stays on the intent");
+const droppedBase = redactRecord({ payload: { note: { credential_baseline: baseline } } });
+ok(droppedBase.payload.note.credential_baseline == null, "credential baseline off its path is dropped");
+const ghp = redactRecord({ payload: { intent: { credential_baseline: { ...baseline, classes: ["ghp_abcdefghijklmnopqrst"] } } } });
+ok(ghp.payload.intent.credential_baseline == null, "ghp token inside a baseline is dropped");
+ok(redactRecord({ payload: { result: { last_login: "2026-12-02T19:00:00.000Z", handle_id: "h1" } } }).payload.result.handle_id === "h1", "timestamp and id shapes stay");
+ok(redactRecord({ payload: { result: { last_login: jwt } } }).payload.result.last_login == null, "free-form secret in last_login is dropped");
 ok(isTaintedKey("authorization") === true && isTaintedKey("authorizationHeader") === true, "authorization itself stays tainted");
 ok(isTaintedKey("tr\u2066ust") === false || isTaintedKey("secret\u2066Key"), "format characters do not hide a secret name");
 ok(normalizeTaintKey("secret\u2066Key") === "secretkey" && normalizeTaintKey("a\u061Cc") === "ac" && isTaintedKey("email\u{E0020}address"), "bidi and tag characters fold away");
@@ -650,6 +681,99 @@ try {
       if (row.event === "exec") ok(exported.bundle.record.build_attest && Object.prototype.hasOwnProperty.call(exported.bundle.record.build_attest, "authorization_effective"), "exec keeps authorization_effective");
     }
   }
+}
+
+async function exportChain(rows, label) {
+  const tip = { chain: "session:writers", seq: rows.length, hash: rows[rows.length - 1].hash };
+  const seen = [];
+  for (const row of rows) {
+    const exported = await buildReceiptProof({ receipts: rows, seq: String(row.seq), sealed: true, tip, anchor: ANCHOR });
+    ok(exported.ok === true, label + " " + row.event + " " + (exported.code || exported.error || ""));
+    if (exported.ok) ok(exported.bundle.record.hash === row.hash, label + " " + row.event + " hash intact");
+    seen.push(row.event);
+  }
+  return seen;
+}
+
+async function commitPlain(session, when, payload) {
+  const text = JSON.stringify(payload);
+  const opened = await recordIntent(session, { slug: "azclce", op: "score", payload, payloadText: text, knownSlugs: new Set(["azclce", "foldlock"]) }, when);
+  const reqDig = await digestText(text);
+  const resDig = await digestText('{"ok":true}');
+  return commitExec(session, {
+    intent: opened.intent,
+    status: 200,
+    latencyMs: 1,
+    requestDigest: reqDig.sha256,
+    responseDigest: resDig.sha256,
+    error: null,
+    upstream: "mock",
+    responseBytes: resDig.bytes,
+    contentType: "application/json",
+  }, when);
+}
+
+{
+  const seen = new Set();
+  const note = (rows) => { for (const row of rows) seen.add(row.event); };
+  const cred = openSession({ id: newSessionId(), now: "2026-12-02T20:00:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(cred, "2026-12-02T20:00:00.000Z");
+  await applyPolicy(cred, { allow_slugs: ["azclce"], allow_ops: ["score"], max_payload_bytes: 4096 }, "2026-12-02T20:00:01.000Z");
+  await commitPlain(cred, "2026-12-02T20:00:02.000Z", { credential_mode: "hosted", credential_scopes: ["read"] });
+  await commitPlain(cred, "2026-12-02T20:00:03.000Z", { authorization: "desk", password: "desk", token: "desk" });
+  try {
+    await recordIntent(cred, { slug: "foldlock", op: "health", payload: {}, payloadText: "{}", knownSlugs: new Set(["azclce", "foldlock"]) }, "2026-12-02T20:00:04.000Z");
+  } catch (err) {
+    ok(err && err.code === "slug_not_allowed", "credential session seals a refusal");
+  }
+  await applyClose(cred, "2026-12-02T20:00:05.000Z");
+  ok(cred.receipts.some((row) => row.payload && row.payload.intent && row.payload.intent.credential_baseline), "baseline was sealed");
+  ok(cred.receipts.some((row) => row.payload && row.payload.intent && row.payload.intent.credential_anomaly), "anomaly was sealed");
+  note(cred.receipts);
+  await exportChain(cred.receipts, "credential");
+  const issuer = await newIssuerKey();
+  const spec = await expectSpecOf({ spec: { state: "ok" }, verdict_criteria: "200", world_version: "w-1" });
+  const stamped = openSession({ id: newSessionId(), now: "2026-12-02T21:00:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(stamped, "2026-12-02T21:00:00.000Z", { expect: spec.expect, expect_hash: spec.expect_hash, issuer_key_hash: issuer.key_hash });
+  await applyStale(stamped, "2026-12-02T21:00:01.000Z", { new_world_version: "w-2", reason: "moved" }, { issuerKey: issuer.key });
+  await applyRevoke(stamped, "2026-12-02T21:00:02.000Z", { reason: "withdrawn" }, { issuerKey: issuer.key });
+  note(stamped.receipts);
+  await exportChain(stamped.receipts, "issuer");
+  const stopped = openSession({ id: newSessionId(), now: "2026-12-02T21:10:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(stopped, "2026-12-02T21:10:00.000Z", { issuer_key_hash: issuer.key_hash });
+  await applyStop(stopped, "2026-12-02T21:10:01.000Z", { reason: "hold" }, { issuerKey: issuer.key });
+  note(stopped.receipts);
+  await exportChain(stopped.receipts, "stop");
+  const frozen = openSession({ id: newSessionId(), now: "2026-12-02T21:20:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(frozen, "2026-12-02T21:20:00.000Z", { frozen_artifacts: [{ id: "bin", sha256: "ab".repeat(32) }] });
+  await applyArtifactChange(frozen, "2026-12-02T21:20:01.000Z", { artifact: "bin", new_sha256: "cd".repeat(32), reason: "rebuild" });
+  await applyClose(frozen, "2026-12-02T21:20:02.000Z");
+  note(frozen.receipts);
+  await exportChain(frozen.receipts, "frozen");
+  const watched = openSession({ id: newSessionId(), now: "2026-12-02T21:30:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(watched, "2026-12-02T21:30:00.000Z", { recorder: { observer_id: "lab1", records_at: "notebook" } });
+  await applyAuditHealth(watched, "2026-12-02T21:30:01.000Z", { status: "down", reason: "link lost" });
+  await applyClose(watched, "2026-12-02T21:30:02.000Z");
+  note(watched.receipts);
+  await exportChain(watched.receipts, "audit");
+  const paused = openSession({ id: newSessionId(), now: "2026-12-02T21:40:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(paused, "2026-12-02T21:40:00.000Z");
+  await applyPause(paused, "2026-12-02T21:40:01.000Z");
+  await applyResume(paused, {}, { nowIso: "2026-12-02T21:40:02.000Z" });
+  note(paused.receipts);
+  await exportChain(paused.receipts, "resume");
+  const acted = openSession({ id: newSessionId(), now: "2026-12-02T21:50:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(acted, "2026-12-02T21:50:00.000Z");
+  await applyPolicy(acted, { allow_slugs: ["azclce"], allow_ops: ["score"], max_payload_bytes: 4096 }, "2026-12-02T21:50:01.000Z");
+  const act = await commitPlain(acted, "2026-12-02T21:50:02.000Z", { r: "a", d: "b", p: "c" });
+  await applyCounterparty(acted, "2026-12-02T21:50:03.000Z", { issuer: "other-lab", statement: "the deploy landed", act_receipt_hash: act.hash });
+  await applyProbe(acted, "2026-12-02T21:50:04.000Z", { deliberately_wrong: true, premise: "the button is the form" });
+  await applyAer(acted, "2026-12-02T21:50:05.000Z", { act_receipt_hash: act.hash }, "https://rt.example");
+  note(acted.receipts);
+  await exportChain(acted.receipts, "acts");
+  const writers = [...new Set([...read("src/session-core.js").matchAll(/appendReceipt\(\s*session,\s*"([a-z_]+)"/g), ...read("src/resume-anchor.js").matchAll(/appendReceipt\(\s*session,\s*"([a-z_]+)"/g)].map((m) => m[1]))].sort();
+  const missing = writers.filter((event) => !seen.has(event));
+  ok(missing.length === 0, "every writer exported: " + missing.join(","));
 }
 
 async function stampFacts(facts) {

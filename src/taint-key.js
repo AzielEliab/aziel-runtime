@@ -90,18 +90,16 @@ const SEGMENT = new Set([
   "ssn",
   "cvv",
   "address",
+  "addresses",
   "addr",
-]);
-
-/** Exact folded names from the runtime receipt schema. Not secrets. */
-const SCHEMA_ALLOW = new Set([
-  "authorizationeffective",
-  "authorizationepoch",
-  "lastlogin",
-  "loginat",
-  "handleid",
-  "filehandle",
-  "requesthandle",
+  "passwords",
+  "secrets",
+  "cookies",
+  "csrf",
+  "otp",
+  "pin",
+  "tel",
+  "mobile",
 ]);
 
 const DIGIT_STEMS = new Set([
@@ -128,7 +126,16 @@ const DIGIT_STEMS = new Set([
   "credentials",
   "authorization",
   "address",
+  "addresses",
   "addr",
+  "passwords",
+  "secrets",
+  "cookies",
+  "csrf",
+  "otp",
+  "pin",
+  "tel",
+  "mobile",
   "cvv",
   "ssn",
 ]);
@@ -139,6 +146,13 @@ const COMPOUND = new Set([
   "privkey",
   "seedphrase",
   "recoveryphrase",
+  "ipaddresses",
+  "mobilenumber",
+  "mobilephone",
+  "telnumber",
+  "csrftoken",
+  "otpcode",
+  "pincode",
 ]);
 
 const SUFFIX = [
@@ -172,6 +186,11 @@ const SUFFIX = [
   "pem",
   "address",
   "addr",
+  "addresses",
+  "passwords",
+  "secrets",
+  "cookies",
+  "csrf",
   "cellphone",
   "homephone",
   "privkey",
@@ -182,6 +201,8 @@ const SUFFIX = [
 const TOKEN_TEXT = Object.freeze([
   /Bearer\s+[A-Za-z0-9\-._~+/]{8,}/,
   /\bsk-[A-Za-z0-9]{8,}\b/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+  /\bghp_[A-Za-z0-9]{8,}\b/,
   /\bAKIA[0-9A-Z]{16}\b/,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/,
 ]);
@@ -229,7 +250,6 @@ export function isTaintedKey(key) {
   const parts = segmentsOf(key);
   if (!parts.length) return false;
   const name = parts.join("");
-  if (SCHEMA_ALLOW.has(name)) return false;
   if (parts.length > 1 && ["hash", "sha256", "digest", "present", "len", "bytes", "count", "mode"].includes(parts[parts.length - 1])) return false;
   for (const part of parts) {
     const stem = withoutTrailingDigits(part);
@@ -242,7 +262,7 @@ export function isTaintedKey(key) {
   if (COMPOUND.has(name)) return true;
   for (let i = 0; i < parts.length - 1; i++) {
     const pair = parts[i] + parts[i + 1];
-    if (pair === "username" || pair === "phonenumber" || pair === "emailaddr" || pair === "emailaddress" || pair === "privatekey" || pair === "apikey" || pair === "secretkey" || pair === "recoveryphrase" || pair === "seedphrase") return true;
+    if (pair === "username" || pair === "phonenumber" || pair === "emailaddr" || pair === "emailaddress" || pair === "privatekey" || pair === "apikey" || pair === "secretkey" || pair === "recoveryphrase" || pair === "seedphrase" || pair === "ipaddresses" || pair === "mobilenumber" || pair === "mobilephone" || pair === "telnumber" || pair === "csrftoken" || pair === "otpcode" || pair === "pincode") return true;
     if (i + 2 < parts.length && parts[i] === "private" && parts[i + 1] === "key" && parts[i + 2] === "pem") return true;
     if (i + 2 < parts.length && parts[i] === "api" && parts[i + 1] === "key" && parts[i + 2] === "id") return true;
   }

@@ -55,6 +55,8 @@ const mutants = [
   ["proof", "|| Array.isArray(obj)", ""],
   ["proof", "bundle.merkle.path.some((step) => !knownKeys(step, PATH_STEP_KEYS))", "false"],
   ["proof", "if (result.overflow) bag.overflow = true;", "if (false) bag.overflow = true;"],
+  ["taint", "if (stem !== part && DIGIT_STEMS.has(stem)) return true;", "if (false) return true;"],
+  ["taint", "if (stemmed !== name && DIGIT_STEMS.has(stemmed)) return true;", "if (false) return true;"],
 ];
 
 const original = Object.fromEntries(Object.entries(targets).map(([name, url]) => [name, readFileSync(url, "utf8")]));

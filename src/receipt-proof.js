@@ -54,7 +54,7 @@ function fail(status, code, error) {
 
 function limited(value, fn) {
   const state = { nodes: 0, overflow: false };
-  function rec(node, depth) {
+  function rec(node, depth, path) {
     if (state.overflow) return undefined;
     state.nodes += 1;
     if (state.nodes > PROOF_MAX_NODES || depth > PROOF_MAX_DEPTH) {
@@ -62,24 +62,108 @@ function limited(value, fn) {
       return undefined;
     }
     try {
-      return fn(node, depth, rec);
+      return fn(node, depth, rec, path || []);
     } catch {
       state.overflow = true;
       return undefined;
     }
   }
-  const built = rec(value, 0);
+  const built = rec(value, 0, []);
   return { overflow: state.overflow, built };
 }
 
+const HEX64_SHAPE = /^[a-f0-9]{64}$/;
+const CLASS_NAME = /^(password|secret|api_key|private_key|bearer|token|pii|gated|scope:[a-z][a-z0-9_.:-]{0,63})$/;
+const SCHEMA_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
+
+function secretText(value) {
+  if (typeof value === "string") return hasTokenText(value);
+  if (Array.isArray(value)) return value.some(secretText);
+  if (value && typeof value === "object") return Object.values(value).some(secretText);
+  return false;
+}
+
+function classList(value) {
+  return Array.isArray(value) && value.length > 0 && value.length <= 32 && value.every((item) => typeof item === "string" && CLASS_NAME.test(item));
+}
+
+function exactKeys(value, names) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const got = Object.keys(value).sort();
+  const want = names.slice().sort();
+  return got.length === want.length && got.every((key, i) => key === want[i]);
+}
+
+function baselineShape(value) {
+  return exactKeys(value, ["spec", "identity_hash", "classes", "established"])
+    && value.spec === "AZRT-CREDENTIAL-BASELINE-1.0"
+    && typeof value.identity_hash === "string" && HEX64_SHAPE.test(value.identity_hash)
+    && value.established === true
+    && classList(value.classes)
+    && !secretText(value);
+}
+
+function anomalyShape(value) {
+  return exactKeys(value, ["spec", "identity_hash", "baseline", "touched", "out_of_baseline", "finding_hash"])
+    && value.spec === "AZRT-CREDENTIAL-BASELINE-1.0"
+    && typeof value.identity_hash === "string" && HEX64_SHAPE.test(value.identity_hash)
+    && typeof value.finding_hash === "string" && HEX64_SHAPE.test(value.finding_hash)
+    && classList(value.baseline)
+    && classList(value.touched)
+    && classList(value.out_of_baseline)
+    && !secretText(value);
+}
+
+function authEffectiveShape(value) {
+  if (value === null) return true;
+  return exactKeys(value, ["writer_epoch", "policy_hash"])
+    && (value.writer_epoch === null || (Number.isInteger(value.writer_epoch) && value.writer_epoch >= 0))
+    && (value.policy_hash === null || (typeof value.policy_hash === "string" && HEX64_SHAPE.test(value.policy_hash)))
+    && !secretText(value);
+}
+
+function epochShape(value) {
+  return value === null || (Number.isInteger(value) && value >= 0);
+}
+
+function timeShape(value) {
+  return value === null || (typeof value === "string" && SCHEMA_TIME.test(value) && !secretText(value));
+}
+
+function idShape(value) {
+  return value === null || (typeof value === "string" && OPAQUE_ID.test(value) && !secretText(value));
+}
+
+const SCHEMA_FIELDS = [
+  { name: "authorizationeffective", paths: ["buildattest.authorizationeffective"], shape: authEffectiveShape },
+  { name: "authorizationepoch", paths: ["buildattest.authorizationepoch"], shape: epochShape },
+  { name: "credentialbaseline", paths: ["payload.intent.credentialbaseline"], shape: baselineShape },
+  { name: "credentialanomaly", paths: ["payload.intent.credentialanomaly"], shape: anomalyShape },
+  { name: "lastlogin", paths: ["payload.lastlogin", "payload.result.lastlogin"], shape: timeShape },
+  { name: "loginat", paths: ["payload.loginat", "payload.result.loginat"], shape: timeShape },
+  { name: "handleid", paths: ["payload.handleid", "payload.result.handleid"], shape: idShape },
+  { name: "filehandle", paths: ["payload.filehandle", "payload.result.filehandle"], shape: idShape },
+  { name: "requesthandle", paths: ["payload.requesthandle", "payload.result.requesthandle"], shape: idShape },
+];
+
+function schemaKept(path, value) {
+  const body = path[0] === "record" ? path.slice(1) : path;
+  const full = body.join(".");
+  const name = body[body.length - 1];
+  const rule = SCHEMA_FIELDS.find((row) => row.name === name && row.paths.includes(full));
+  return Boolean(rule && rule.shape(value));
+}
+
 export function redactRecord(value) {
-  const result = limited(value, (node, depth, rec) => {
-    if (Array.isArray(node)) return node.map((item) => rec(item, depth + 1));
+  const result = limited(value, (node, depth, rec, path) => {
+    if (Array.isArray(node)) return node.map((item) => rec(item, depth + 1, path));
     if (!node || typeof node !== "object") return node;
     const out = {};
     for (const key of Object.keys(node)) {
-      if (isTaintedKey(key) && node[key] != null) continue;
-      out[key] = rec(node[key], depth + 1);
+      const next = path.concat(normalizeTaintKey(key));
+      if (isTaintedKey(key) && node[key] != null && !schemaKept(next, node[key])) continue;
+      out[key] = rec(node[key], depth + 1, next);
     }
     return out;
   });
@@ -93,20 +177,22 @@ export function redactRecord(value) {
 
 function collectTaint(value) {
   const bag = { username: null, secret: null, overflow: false };
-  const result = limited(value, (node, depth, rec) => {
+  const result = limited(value, (node, depth, rec, path) => {
     if (Array.isArray(node)) {
-      for (const item of node) rec(item, depth + 1);
+      for (const item of node) rec(item, depth + 1, path);
       return null;
     }
     if (!node || typeof node !== "object") return null;
     for (const key of Object.keys(node)) {
+      const next = path.concat(normalizeTaintKey(key));
       if (node[key] != null) {
-        const norm = normalizeTaintKey(key);
+        const norm = next[next.length - 1];
+        const kept = schemaKept(next, node[key]);
         if (norm === "username" || norm === "submittinguser" || norm === "offlineusername") bag.username = key;
-        else if (isTaintedKey(key)) bag.secret = key;
-        if (typeof node[key] === "string" && hasTokenText(node[key])) bag.secret = key;
+        else if (isTaintedKey(key) && !kept) bag.secret = key;
+        if (!kept && typeof node[key] === "string" && hasTokenText(node[key])) bag.secret = key;
       }
-      rec(node[key], depth + 1);
+      rec(node[key], depth + 1, next);
     }
     return null;
   });
