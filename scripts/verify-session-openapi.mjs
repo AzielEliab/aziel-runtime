@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { isSessionMutatePath } from "../src/production.js";
+import { isSessionMutatePath, operationAuthClass } from "../src/production.js";
 import { memorySessionNamespace } from "../src/session-do.js";
 
 let n = 0;
@@ -73,8 +73,8 @@ for (const r of routes) {
   const open = await (await call("POST", "/v1/session/open", { expect: { spec: "s", verdict_criteria: "c", world_version: "w-1" } }, TOKEN)).json();
   const p = r.action === "status" ? `/v1/session/${open.session.id}` : `/v1/session/${open.session.id}/${r.action}`;
   const noTok = await call(r.method, p, VALID[r.action]);
-  const gated = isSessionMutatePath(p, r.method);
-  assert.equal(noTok.status === 401, gated, `${r.method} ${r.action}: no-token 401 must match isSessionMutatePath`);
+  const gated = operationAuthClass(new URL("https://rt.example" + p).pathname, r.method) === "privileged";
+  assert.equal(noTok.status === 401, gated, `${r.method} ${r.action}: no-token 401 must match the privileged auth class`);
   const res = await call(r.method, p, VALID[r.action], TOKEN);
   const body = await res.json();
   if (res.status === 403 && body.code === "CL-NOT-ISSUER" && body.reason === "missing_key") ISSUER.add(r.action);
@@ -95,7 +95,7 @@ for (const r of all) {
   assertSecurityShape(sec, r.path);
   const schemes = new Set(sec.flatMap((s) => Object.keys(s)));
   const concrete = r.path.replace("{id}", SID);
-  assert.equal(schemes.has("RuntimeToken"), isSessionMutatePath(concrete, r.method), `${r.path}: RuntimeToken must match the token gate`);
+  assert.equal(schemes.has("RuntimeToken"), operationAuthClass(concrete, r.method) === "privileged", `${r.path}: RuntimeToken must match the privileged auth class`);
   assert.equal(schemes.has("IssuerKey"), ISSUER.has(r.action), `${r.path}: IssuerKey must match issuer-only routes`);
   const resp = op.responses || {};
   const d = (c) => (resp[c] && resp[c].description) || "";

@@ -31,11 +31,13 @@ export const TOKEN_HEADER = "X-Aziel-Runtime-Token";
 export const VERSION_HEADER = "X-Aziel-Runtime-Version";
 export const ROLE_HEADER = "X-Aziel-Runtime-Role";
 
-/** Honest token / isolation note. Public FragGate call stays open on public-demo. */
+/** Honest token / isolation note. Public read discovery stays open. Privileged routes fail closed. */
 export const TOKEN_NOTE =
   "Public FragGate call stays open on the shared public-demo workspace (ephemeral, not isolated). " +
-  "Private AZHub and AZInterface workspace reads and writes require a verified runtime token and/or an authenticated session. " +
-  "Session mutate requires token when REQUIRE_TOKEN=1 and RUNTIME_TOKEN is set. " +
+  "Public read discovery (catalog, health, skill, FragGate list/describe/verify, tools/list) stays open. " +
+  "Privileged routes (session private state, tether push, lattice wrap) require a verified operator token in every configuration. " +
+  "A missing RUNTIME_TOKEN fail-closes those routes. REQUIRE_TOKEN does not reopen them. " +
+  "One RUNTIME_TOKEN is shared operator custody. Session principals are separate. " +
   "confirm:true is not authentication. A client-supplied owner or workspace_id is not authorization.";
 
 export function authorityHeaders(version, role) {
@@ -97,24 +99,25 @@ export function tokenGateState(env) {
   return {
     require_token,
     token_configured,
+    // /v1/ready stays a public read unless the operator asked the flag to prove the secret exists.
     ready_blocked: require_token && !token_configured,
-    // Session mutate requires bearer only when REQUIRE_TOKEN=1 and secret exists.
-    // Secret alone (flag off) keeps open/policy/exec public for catalog-first deploy.
-    mutate_requires_token: require_token && token_configured,
-    mutate_blocked: require_token && !token_configured,
+    // Privileged routes fail closed whether or not REQUIRE_TOKEN is set.
+    mutate_requires_token: true,
+    mutate_blocked: !token_configured,
+    privileged_fail_closed: true,
     // Public FragGate call is never gated by REQUIRE_TOKEN.
     fraggate_call_public: true,
   };
 }
 
 /**
- * authoritySnapshot.token. Same REQUIRE_TOKEN reader as the mutate gate.
- * Flag off stays optional, including when a secret is set and the flag is not.
- * Flag on is required-on-session-mutate. A missing RUNTIME_TOKEN still
- * fail-closes ready (503 token_not_configured); that is not an optional stamp.
+ * authoritySnapshot.token. Privileged routes require the operator token in
+ * every configuration, so the stamp does not flip back to optional when
+ * REQUIRE_TOKEN is off. A missing RUNTIME_TOKEN still fail-closes ready
+ * (503 token_not_configured) when that flag is on. Public reads stay open.
  */
-export function authorityTokenLabel(env) {
-  return requireTokenFlag(env) ? "required-on-session-mutate" : "optional-on-session-mutate";
+export function authorityTokenLabel(_env) {
+  return "required-on-privileged";
 }
 
 export function sessionBindingUp(env) {
@@ -240,21 +243,22 @@ export function sessionMutateAuth(request, env) {
       },
     };
   }
-  const gate = tokenGateState(env);
-  if (gate.mutate_blocked) {
+  if (!tokenConfigured(env)) {
+    const flagged = requireTokenFlag(env);
     return {
       ok: false,
       status: 503,
+      class: "privileged",
       body: {
         ok: false,
-        error: "REQUIRE_TOKEN=1 but RUNTIME_TOKEN secret is missing",
+        error: flagged
+          ? "REQUIRE_TOKEN=1 but RUNTIME_TOKEN secret is missing"
+          : "privileged route refused: RUNTIME_TOKEN is not configured",
         code: "token_not_configured",
         hint: "npx wrangler secret put RUNTIME_TOKEN",
+        privileged_fail_closed: true,
       },
     };
-  }
-  if (!gate.mutate_requires_token) {
-    return { ok: true };
   }
   const presented = extractRuntimeToken(request);
   if (!presented) {
@@ -280,7 +284,46 @@ export function sessionMutateAuth(request, env) {
       },
     };
   }
-  return { ok: true };
+  return { ok: true, class: "privileged", auth: "runtime_token" };
+}
+
+export const AUTH_PUBLIC_READ = "public-read";
+export const AUTH_PRIVILEGED = "privileged";
+
+const SESSION_PRIVATE_READS = new Set(["status", "receipt", "receipts", "tip", "spec", "aer"]);
+
+/**
+ * Per-operation class. Privileged routes fail closed in authorizeOperation
+ * regardless of REQUIRE_TOKEN. Public read discovery stays public-read.
+ */
+export function operationAuthClass(pathname, method) {
+  const path = String(pathname || "");
+  const verb = String(method || "GET").toUpperCase();
+  if (path === "/v1/tether/push" && verb === "POST") return AUTH_PRIVILEGED;
+  if (path === "/v1/lattice/wrap" && verb === "POST") return AUTH_PRIVILEGED;
+  if (isSessionMutatePath(path, verb)) return AUTH_PRIVILEGED;
+  const sess = path.match(/^\/v1\/session\/(sess_[a-f0-9]{32})(?:\/([a-z]+))?$/i);
+  if (sess) {
+    const action = (sess[2] || "status").toLowerCase();
+    if (verb === "GET" && SESSION_PRIVATE_READS.has(action)) return AUTH_PRIVILEGED;
+    if (verb === "POST") return AUTH_PRIVILEGED;
+  }
+  return AUTH_PUBLIC_READ;
+}
+
+export function authorizeOperation(request, env) {
+  let pathname = "";
+  let method = "GET";
+  try {
+    pathname = new URL(request.url).pathname;
+    method = request.method || "GET";
+  } catch {
+    pathname = "";
+  }
+  const klass = operationAuthClass(pathname, method);
+  if (klass === AUTH_PUBLIC_READ) return { ok: true, class: klass };
+  const auth = sessionMutateAuth(request, env);
+  return { ...auth, class: klass };
 }
 
 /**
@@ -326,10 +369,10 @@ export function clientIp(request) {
   // Trust boundary (AZBot N7): Cloudflare sets cf-connecting-ip on every public request, so its absence
   // means a Worker service binding. Any Worker on this account bound to the runtime could rotate this
   // header and so rotate its own buckets; only AZ-OS and azinterface are bound today.
+  // Trusted ingress is CF-Connecting-IP (and the service-binding leg header above).
+  // X-Forwarded-For is not a quota identity. A spoofed value must not move the bucket.
   const vh = String(request.headers.get("x-azrt-visitor-ip-h") || "");
   if (/^[a-f0-9]{16,64}$/.test(vh)) return "vh:" + vh.slice(0, 32);
-  const xff = request.headers.get("X-Forwarded-For") || request.headers.get("x-forwarded-for");
-  if (xff && xff.trim()) return xff.split(",")[0].trim();
   return "local";
 }
 
@@ -520,16 +563,22 @@ export function rateLimitDecision(env, request, kind, now = Date.now()) {
 }
 
 export function rateLimitFailBody(decision) {
-  return {
+  const degraded = Boolean(decision && decision.code === "RATE-DEGRADED");
+  const body = {
     ok: false,
-    error: "rate limit exceeded",
-    code: CODE_RATE_LIMIT,
+    error: degraded ? "quota degraded; privileged write refused" : "rate limit exceeded",
+    code: degraded ? "RATE-DEGRADED" : CODE_RATE_LIMIT,
     scope: decision.scope,
     limit: decision.limit,
     window_seconds: decision.window_seconds,
     retry_after: decision.retry_after,
     enforcement: (decision && decision.enforcement) || "isolate",
   };
+  if (degraded) {
+    body.degraded = true;
+    body.degradation_explicit = true;
+  }
+  return body;
 }
 
 export function rateLimitFailHeaders(decision) {

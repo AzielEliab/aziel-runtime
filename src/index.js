@@ -313,7 +313,7 @@ import {
   readMcpProtocolHeader,
   readMcpSessionHeader,
 } from "./mcp-transport.js";
-import { confirmConsentHonesty, dryRunAllowedEnvelope, evaluateMutateSafeguard, isTruthyFlag } from "./mcp-safeguard.js";
+import { confirmConsentHonesty, dryRunAllowedEnvelope, evaluateMutateSafeguard, isExplicitConfirm, isTruthyFlag } from "./mcp-safeguard.js";
 import { explicitRouteTarget, meshPreviewEnvelope, meshQuestionOf, routeMesh } from "./mesh-router.js";
 import { rememberReviewed } from "./reviewed-copies.js";
 import { beginBackground, getJob } from "./background-job.js";
@@ -3541,7 +3541,7 @@ async function combinedOpenApi(request, env) {
           scheme: "bearer",
           bearerFormat: "RUNTIME_TOKEN",
           description:
-            "Operator bearer for session mutate (open/policy/exec/close/pause/resume/stale/revoke/stop) and MCP session tools when REQUIRE_TOKEN=1. Public FragGate call stays open. " +
+            "Operator bearer for privileged routes (session private state, tether push, lattice wrap, pause/resume/stale/revoke) in every configuration. REQUIRE_TOKEN does not reopen them. Public FragGate call stays open. " +
             tokenAuthSentence(),
         },
         IssuerKey: {
@@ -3887,7 +3887,7 @@ function withRefuseInfra(out) {
 
 async function meshAdaptMcp(env, name, args, origin, request) {
   const question = meshQuestionOf(args);
-  const confirm = isTruthyFlag(args && args.confirm);
+  const confirm = isExplicitConfirm(args && args.confirm);
   const dryRun = isTruthyFlag(args && args.dry_run);
   const decision = routeMesh({
     question,

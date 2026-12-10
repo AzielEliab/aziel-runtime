@@ -18,6 +18,7 @@
 
 import { canonicalize, sha256Hex, ZERO_HASH } from "./session-core.js";
 import { actEventAttempt } from "./receipt-attempt.js";
+import { PUBLIC_MCP_TOOLS } from "./fraggate/codes.js";
 import { DEFAULT_UA, RUNTIME_VERSION } from "./runtime-api.js";
 
 export const RECEIPTS_SPEC = "ACT-RECEIPT-1.0";
@@ -170,6 +171,95 @@ export function oneSentence(text) {
   return cut.length <= 240 ? cut : cut.slice(0, 239) + "…";
 }
 
+const CANONICAL_TOOLS = new Set([
+  ...PUBLIC_MCP_TOOLS,
+  "runtime_software",
+  "runtime_catalog",
+  "runtime_pull",
+  "runtime_session",
+  "runtime_session_open",
+  "mesh",
+  "memory",
+  "tether_push",
+  "lattice",
+  "mcp",
+]);
+
+const MCP_METHODS = new Set(["initialize", "tools/list", "tools/call", "ping", "notifications/initialized"]);
+
+const SESSION_RECEIPT_ACTIONS = new Set([
+  "status", "policy", "exec", "close", "pause", "resume", "stale", "revoke", "stop",
+  "change", "audit", "party", "counterparty", "probe", "aer", "receipt", "receipts", "tip", "spec",
+]);
+
+/** Public receipt text drops these words. Pinned by scripts/verify-repair-register-auth.mjs. */
+export const SENSITIVE_PUBLIC_TEXT = /secret|password|token|bearer|authorization|cookie/i;
+
+export function canonicalTool(value, fallback = "") {
+  const raw = String(value || "");
+  if (CANONICAL_TOOLS.has(raw) || MESH_PUBLIC_OPS.has(raw)) return raw;
+  return CANONICAL_TOOLS.has(fallback) ? fallback : "";
+}
+
+export function canonicalMcpMethod(value) {
+  const raw = String(value || "");
+  return MCP_METHODS.has(raw) ? raw : "";
+}
+
+/**
+ * Registered route template. Dynamic ids stay placeholders.
+ * Unknown paths return null so caller free text is not a public path.
+ */
+export function registeredReceiptRoute(method, pathname) {
+  const verb = String(method || "GET").toUpperCase();
+  const path = normalizeReceiptPath(pathname);
+  if (!path || SKIP_MINT.has(path) || isReceiptReadPath(path)) return null;
+  if (path === "/mcp" && verb === "POST") return { template: "/mcp", surface: "mcp", tool: "mcp" };
+  if (path === "/v1/fraggate/list") return { template: path, surface: "fraggate", tool: "fraggate_list" };
+  if (path === "/v1/fraggate/call") return { template: path, surface: "fraggate", tool: "fraggate_call" };
+  if (path === "/v1/fraggate/verify" && verb === "POST") return { template: path, surface: "fraggate", tool: "fraggate_verify" };
+  if (path === "/v1/fraggate/describe") return { template: path, surface: "fraggate", tool: "fraggate_describe" };
+  if (path === "/v1/pull" || path.startsWith("/v1/pull/")) {
+    return { template: "/v1/pull/{slug}", surface: "mesh-vault", tool: "runtime_pull" };
+  }
+  if (MESH_VAULT_GET.has(path)) {
+    const tool = path.includes("catalog") ? "runtime_catalog" : "runtime_software";
+    return { template: path, surface: "mesh-vault", tool };
+  }
+  const meshOp = path.match(/^\/v1\/mesh\/([a-z0-9-]{1,40})$/);
+  if (verb === "POST" && meshOp) {
+    if (MESH_PUBLIC_OPS.has(meshOp[1])) return { template: path, surface: "mesh-vault", tool: meshOp[1] };
+    return { template: "/v1/mesh/{op}", surface: "mesh-vault", tool: "mesh" };
+  }
+  if (verb === "POST" && /^\/v1\/memory\/[a-z0-9-]{1,40}$/.test(path)) {
+    return { template: "/v1/memory/{op}", surface: "http", tool: "memory" };
+  }
+  if (path === "/v1/session/open" && verb === "POST") {
+    return { template: path, surface: "http", tool: "runtime_session_open" };
+  }
+  const sess = path.match(/^\/v1\/session\/sess_[a-f0-9]{32}\/([a-z]+)$/);
+  if (sess && SESSION_RECEIPT_ACTIONS.has(sess[1])) {
+    return { template: `/v1/session/{id}/${sess[1]}`, surface: "http", tool: "runtime_session" };
+  }
+  if (path === "/v1/tether/push" && verb === "POST") return { template: path, surface: "http", tool: "tether_push" };
+  if ((path === "/v1/lattice/wrap" || path === "/v1/lattice/pull") && verb === "POST") {
+    return { template: path, surface: "http", tool: "lattice" };
+  }
+  return null;
+}
+
+const PUBLIC_TEMPLATES = new Set(["/v1/mesh/{op}", "/v1/memory/{op}", "/v1/pull/{slug}", "/runtime"]);
+
+export function publicReceiptPath(pathname, method = "GET") {
+  const route = registeredReceiptRoute(method, pathname);
+  if (route) return route.template;
+  const path = normalizeReceiptPath(pathname);
+  if (PUBLIC_TEMPLATES.has(path)) return path;
+  if (/^\/v1\/session\/\{id\}\/[a-z]+$/.test(path)) return path;
+  if (path === "/") return "/runtime";
+  return "";
+}
+
 export function normalizeReceiptPath(pathname) {
   let p = String(pathname || "/").split("?")[0].split("#")[0];
   if (!p.startsWith("/")) p = "/" + p;
@@ -183,15 +273,8 @@ function isReceiptReadPath(path) {
 }
 
 export function classifyActSurface(method, pathname) {
-  const verb = String(method || "GET").toUpperCase();
-  const path = normalizeReceiptPath(pathname);
-  if (path === "/mcp" && verb === "POST") return "mcp";
-  if (path === "/v1/fraggate/list" || path === "/v1/fraggate/call") return "fraggate";
-  if (path === "/v1/fraggate/verify" && verb === "POST") return "fraggate";
-  if (path.startsWith("/v1/mesh/") && verb === "POST") return "mesh-vault";
-  if (path.startsWith("/v1/pull/") || MESH_VAULT_GET.has(path)) return "mesh-vault";
-  if (verb === "POST" && path.startsWith("/v1/")) return "http";
-  return null;
+  const route = registeredReceiptRoute(method, pathname);
+  return route ? route.surface : null;
 }
 
 export function shouldMintActReceipt(method, pathname) {
@@ -201,24 +284,15 @@ export function shouldMintActReceipt(method, pathname) {
   if (isReceiptReadPath(path)) return false;
   if (SKIP_MINT.has(path)) return false;
   if (/\.(png|jpe?g|gif|webp|svg|ico|css|js|map|woff2?|ttf)$/i.test(path)) return false;
-  return classifyActSurface(verb, path) != null;
+  return registeredReceiptRoute(verb, path) != null;
 }
 
-function toolFromPath(path, extra = {}) {
-  if (extra.tool) return String(extra.tool).slice(0, 80);
-  if (path === "/v1/fraggate/list") return "fraggate_list";
-  if (path === "/v1/fraggate/call") return "fraggate_call";
-  if (path === "/v1/fraggate/verify") return "fraggate_verify";
-  if (path === "/mcp") return extra.mcp_method || "mcp";
-  if (path.startsWith("/v1/mesh/")) return `mesh_${path.slice("/v1/mesh/".length).replace(/\W+/g, "_")}` || "mesh";
-  if (path === "/v1/software" || path === "/v1/software.json" || path === "/v1/fraggate/software") {
-    return "runtime_software";
-  }
-  if (path === "/v1/catalog.json") return "runtime_catalog";
-  if (path.startsWith("/v1/pull")) return "runtime_pull";
-  if (path.startsWith("/v1/session/")) return "runtime_session";
-  if (path.startsWith("/v1/memory/")) return `memory_${path.slice("/v1/memory/".length).split("/")[0] || "act"}`;
-  return "";
+function toolFromPath(path, extra = {}, method = "GET") {
+  const route = registeredReceiptRoute(method, path);
+  const mcpName = canonicalTool(extra.tool);
+  if (route && route.template === "/mcp" && mcpName) return mcpName;
+  if (route) return canonicalTool(route.tool, route.tool);
+  return canonicalTool(extra.tool);
 }
 
 export function requestSentence(meta) {
@@ -229,7 +303,7 @@ export function requestSentence(meta) {
     if (mcp === "tools/call" && tool) return `MCP tools/call invoked ${tool}.`;
     if (mcp === "tools/list") return "MCP tools/list requested the public FragGate roster.";
     if (mcp === "initialize") return "MCP initialize negotiated the FragGate door.";
-    return `MCP ${mcp || "request"} was posted.`;
+    return `MCP ${canonicalMcpMethod(mcp) || "request"} was posted.`;
   }
   if (meta.path === "/v1/fraggate/list") return "FragGate listed the hashed registry.";
   if (meta.path === "/v1/fraggate/call") {
@@ -239,6 +313,22 @@ export function requestSentence(meta) {
   return `${meta.method} ${meta.path} was accepted by the runtime.`;
 }
 
+/**
+ * A refused verdict, including any HTTP status of 400 or above, uses a neutral
+ * request sentence. 400, 401, and 503 still must not say the refusal was recorded.
+ */
+export function requestSentenceForStatus(meta, http, verdict) {
+  const n = Number(http) || 0;
+  const outcome = verdict && typeof verdict === "object" ? verdict.verdict : "";
+  if (outcome === "unconfirmed") {
+    return `${meta.method || "POST"} ${meta.path || "/runtime"} was not confirmed.`;
+  }
+  if (outcome === "refused" || n >= 400) {
+    return `${meta.method || "POST"} ${meta.path || "/runtime"} was refused.`;
+  }
+  return requestSentence(meta);
+}
+
 export function outputSentence(status) {
   const n = Number(status) || 0;
   if (n >= 200 && n < 300) return `Returned ${n} without breaking the engine path.`;
@@ -246,18 +336,284 @@ export function outputSentence(status) {
   return `Completed with HTTP ${n}.`;
 }
 
+const PUBLIC_SURFACES = new Set(["mcp", "fraggate", "mesh-vault", "http", "aziel-runtime", "mesh", "fed-mesh"]);
+const MESH_PUBLIC_OPS = new Set([
+  "sot-sync",
+  "sot-status",
+  "relay",
+  "join",
+  "leave",
+  "heartbeat",
+  "enable",
+  "disable",
+  "broadcast",
+  "status",
+  "nodes",
+  "site-presence",
+  "outlets",
+  "health",
+  "skill",
+]);
+const PUBLIC_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+const PUBLIC_VERDICTS = new Set(["accepted", "refused", "unknown", "unconfirmed"]);
+const SAFE_CODE = /^[A-Z0-9-]{1,64}$/;
+const TRANSPORT_REFUSAL_STATUS = new Set([400, 401, 503]);
+
+function safeCode(value) {
+  const raw = String(value || "");
+  if (!/^[A-Z][A-Z0-9-]{0,63}$/.test(raw)) return "";
+  return SAFE_CODE.test(raw) ? raw : "";
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+const REFUSAL_WORDS = new Set(["refused", "refuse", "error", "failed", "failure"]);
+const SUCCESS_WORDS = new Set(["accepted", "accept", "ok", "success", "succeeded", "completed"]);
+
+function refusalWord(value) {
+  return typeof value === "string" && REFUSAL_WORDS.has(value.trim().toLowerCase());
+}
+
+function successWord(value) {
+  return typeof value === "string" && SUCCESS_WORDS.has(value.trim().toLowerCase());
+}
+
+const ACCEPTED_SLOT = { outcome: "accepted" };
+
+function refusedSlot(code) {
+  return { outcome: "refused", refused: true, code: code || "" };
+}
+
+function unconfirmedSlot(reason) {
+  return { outcome: "unconfirmed", unconfirmed: true, code: "", reason: reason || "shape" };
+}
+
+function refusalCode(node) {
+  const err = isPlainObject(node.error) ? node.error : null;
+  const errData = err && isPlainObject(err.data) ? err.data : null;
+  const fromErrorList = Array.isArray(node.error) && isPlainObject(node.error[0]) ? node.error[0].code : "";
+  const fromErrors = Array.isArray(node.errors) && isPlainObject(node.errors[0]) ? node.errors[0].code : "";
+  return (
+    safeCode(errData && errData.code) ||
+    safeCode(node.code) ||
+    safeCode(err && err.code) ||
+    safeCode(fromErrorList) ||
+    safeCode(fromErrors)
+  );
+}
+
+/** Explicit refusal fields. A code with no other field is a refusal, not a success. */
+function explicitRefusalNode(node) {
+  if (!isPlainObject(node)) return false;
+  if (node.ok === false || node.refused === true || node.isError === true) return true;
+  if (node.allowed === false || node.success === false) return true;
+  if (refusalWord(node.status) || refusalWord(node.verdict)) return true;
+  if (typeof node.error === "string" && node.error.trim()) return true;
+  if (Array.isArray(node.error) || isPlainObject(node.error)) return true;
+  if (Array.isArray(node.errors) && node.errors.length > 0) return true;
+  return false;
+}
+
+function explicitSuccessNode(node) {
+  if (!isPlainObject(node) || explicitRefusalNode(node)) return false;
+  if (node.ok === true) return true;
+  return successWord(node.status) || successWord(node.verdict);
+}
+
+const NEST_KEYS = ["result", "structuredContent", "data", "output"];
+const VERDICT_DEPTH = 8;
+
+function codeOnlyNode(node) {
+  if (!isPlainObject(node)) return false;
+  const keys = Object.keys(node);
+  return keys.length === 1 && keys[0] === "code";
+}
+
+/**
+ * Walk result and structuredContent (and data / output) at every depth.
+ * A refusal under ok:true, when that parent is not the FG-OK door slot, is
+ * unconfirmed. Past depth 8 the slot is unconfirmed. Empty payloads under a
+ * success are accepted.
+ */
+function classifyEngineSlot(value, depth, ctx) {
+  const underSuccess = Boolean(ctx && ctx.underSuccess);
+  const doorEngine = Boolean(ctx && ctx.doorEngine);
+  if (depth > VERDICT_DEPTH) return unconfirmedSlot("limit");
+  if (value == null || Array.isArray(value)) {
+    if (underSuccess || doorEngine) return ACCEPTED_SLOT;
+    return unconfirmedSlot("shape");
+  }
+  if (typeof value !== "object") {
+    if (typeof value === "string" && refusalWord(value)) {
+      return underSuccess && !doorEngine ? unconfirmedSlot("nested") : refusedSlot("");
+    }
+    return underSuccess || doorEngine ? ACCEPTED_SLOT : unconfirmedSlot("shape");
+  }
+  const success = explicitSuccessNode(value);
+  const refusal = explicitRefusalNode(value);
+  if (codeOnlyNode(value) || (refusal && !success)) {
+    if (underSuccess && !doorEngine) return unconfirmedSlot("nested");
+    return refusedSlot(refusalCode(value) || safeCode(value.code));
+  }
+  if (refusal && success) return refusedSlot(refusalCode(value));
+  if (Object.keys(value).length === 0) return ACCEPTED_SLOT;
+  let acceptedChild = false;
+  for (const key of NEST_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    const childCtx = value.code === "FG-OK" && key === "result"
+      ? { underSuccess: false, doorEngine: true }
+      : { underSuccess: underSuccess || success, doorEngine: false };
+    const child = classifyEngineSlot(value[key], depth + 1, childCtx);
+    if (child.outcome === "refused" && childCtx.doorEngine) return child;
+    if (child.outcome === "refused") {
+      if (success || underSuccess) return unconfirmedSlot("nested");
+      return child;
+    }
+    if (child.outcome === "unconfirmed" && (child.reason === "nested" || child.reason === "limit")) {
+      if (success || underSuccess || doorEngine) return unconfirmedSlot(child.reason);
+      return child;
+    }
+    if (child.outcome === "accepted" || child.outcome === "unconfirmed") acceptedChild = true;
+  }
+  if (success || acceptedChild || doorEngine) return ACCEPTED_SLOT;
+  return unconfirmedSlot();
+}
+
+/** Any envelope, not only code FG-OK. MCP still enters through structuredContent. */
+function engineVerdict(node) {
+  if (!isPlainObject(node)) return null;
+  return classifyEngineSlot(node, 0, { underSuccess: false, doorEngine: false });
+}
+
+function refusalFromRpcItem(item) {
+  if (!isPlainObject(item)) return null;
+  const data = isPlainObject(item.data) ? item.data : null;
+  const rpcError = isPlainObject(item.error) ? item.error : null;
+  const errorData = rpcError && isPlainObject(rpcError.data) ? rpcError.data : null;
+  const structured = item.result && isPlainObject(item.result.structuredContent) ? item.result.structuredContent : null;
+  const nested = structured && isPlainObject(structured.result) ? structured.result : null;
+  const restInner = engineVerdict(item);
+  const mcpInner = structured ? engineVerdict(structured) : null;
+  const innerHit = [restInner, mcpInner].find((hit) => hit && (hit.refused || hit.unconfirmed)) || restInner || mcpInner;
+  const code =
+    safeCode(innerHit && innerHit.code) ||
+    safeCode(errorData && errorData.code) ||
+    safeCode(data && data.code) ||
+    safeCode(structured && structured.code) ||
+    safeCode(nested && nested.code) ||
+    safeCode(item.code === "FG-OK" ? "" : item.code);
+  const refused =
+    item.error != null ||
+    (item.result && item.result.isError === true) ||
+    (data && data.ok === false) ||
+    (errorData && errorData.ok === false) ||
+    item.ok === false ||
+    item.isError === true ||
+    (structured && structured.ok === false) ||
+    (innerHit && innerHit.refused);
+  if (refused) return { refused: true, unconfirmed: false, code };
+  if (innerHit && innerHit.unconfirmed) return { refused: false, unconfirmed: true, code: "" };
+  return null;
+}
+
+export function applicationVerdict(httpStatus, body) {
+  const http = Number(httpStatus) || 0;
+  const shapeless =
+    body == null ||
+    typeof body === "string" ||
+    typeof body === "number" ||
+    typeof body === "boolean" ||
+    (isPlainObject(body) && Object.keys(body).length === 0) ||
+    (Array.isArray(body) && (body.length === 0 || body.some((item) => !isPlainObject(item))));
+  if (shapeless) {
+    if (http >= 400) return { outcome: "refused", verdict: "refused", http, code: "" };
+    if (http >= 200 && http < 300) return { outcome: "unconfirmed", verdict: "unconfirmed", http, code: "" };
+    return { outcome: "unknown", verdict: "unknown", http, code: "" };
+  }
+  const items = Array.isArray(body) ? body : [body];
+  let refused = http >= 400;
+  let unconfirmed = false;
+  let code = "";
+  for (const item of items) {
+    const hit = refusalFromRpcItem(item);
+    if (!hit) continue;
+    if (hit.unconfirmed) unconfirmed = true;
+    if (!hit.refused) continue;
+    refused = true;
+    if (!code && hit.code) code = hit.code;
+  }
+  if (refused) return { outcome: "refused", verdict: "refused", http, code };
+  if (unconfirmed) return { outcome: "unconfirmed", verdict: "unconfirmed", http, code: "" };
+  if (http >= 200 && http < 300) return { outcome: "accepted", verdict: "accepted", http, code };
+  return { outcome: "unknown", verdict: "unknown", http, code };
+}
+
+export async function readApplicationVerdict(response) {
+  const http = response && typeof response.status === "number" ? response.status : 0;
+  if (!response || typeof response.clone !== "function") return applicationVerdict(http, null);
+  let text = "";
+  try {
+    text = await response.clone().text();
+  } catch {
+    text = "";
+  }
+  if (!String(text || "").trim()) return applicationVerdict(http, null);
+  try {
+    return applicationVerdict(http, JSON.parse(text));
+  } catch {
+    return applicationVerdict(http, null);
+  }
+}
+
+export function outputSentenceFromVerdict(verdict) {
+  const row = verdict && typeof verdict === "object" ? verdict : { verdict: "unknown", http: 0, code: "" };
+  const http = Number(row.http) || 0;
+  const code = row.code && SAFE_CODE.test(row.code) ? ` ${row.code}` : "";
+  if (row.verdict === "refused") return `Refused${code}. Transport status was ${http}.`;
+  if (row.verdict === "accepted") return `Accepted. Transport status was ${http}.`;
+  if (row.verdict === "unconfirmed") return `Completed with outcome unconfirmed at transport status ${http}.`;
+  return `Completed with outcome unknown. Transport status was ${http}.`;
+}
+
+function publicSentence(text, fallback) {
+  const sentence = oneSentence(text);
+  if (!sentence || SENSITIVE_PUBLIC_TEXT.test(sentence)) return fallback;
+  return sentence;
+}
+
+function scrubAttempt(attempt) {
+  if (!attempt || attempt.error) return null;
+  const out = { ...attempt };
+  for (const key of ["request_id", "correlation_id", "parent_receipt_id"]) {
+    if (out[key] != null && SENSITIVE_PUBLIC_TEXT.test(String(out[key]))) delete out[key];
+  }
+  if (out.outcome && !["retry", "failed", "completed"].includes(out.outcome)) delete out.outcome;
+  return out;
+}
+
 export function eventMetadata(meta) {
+  const src = meta && typeof meta === "object" ? meta : {};
+  const method = PUBLIC_METHODS.has(String(src.method || "GET").toUpperCase())
+    ? String(src.method || "GET").toUpperCase()
+    : "GET";
+  const surface = PUBLIC_SURFACES.has(src.surface) ? src.surface : "http";
+  const path = publicReceiptPath(src.path || "/runtime", method) || "/runtime";
+  const statusNum = Number(src.status);
+  const status = Number.isFinite(statusNum) && statusNum >= 0 && statusNum <= 599 ? Math.floor(statusNum) : 0;
   const event = {
-    surface: meta.surface || "http",
-    path: meta.path || "/",
-    method: meta.method || "GET",
-    status: Number(meta.status) || 0,
-    tool: meta.tool || "",
+    surface,
+    path,
+    method,
+    status,
+    tool: canonicalTool(src.tool),
     spec: RECEIPTS_SPEC,
-    runtime_version: meta.runtime_version || RUNTIME_VERSION,
+    runtime_version: RUNTIME_VERSION,
   };
-  const attempt = actEventAttempt(meta);
-  if (attempt && !attempt.error) Object.assign(event, attempt);
+  if (PUBLIC_VERDICTS.has(src.verdict)) event.verdict = src.verdict;
+  const attempt = scrubAttempt(actEventAttempt(src));
+  if (attempt) Object.assign(event, attempt);
   return event;
 }
 
@@ -318,10 +674,135 @@ export async function fetchCorpusTip(env, fetchImpl = fetch) {
   }
 }
 
+/** Corpus canonical JSON. Same key sort as aziel-corpus ledger.canonicalJson. */
+export function corpusCanonical(value) {
+  if (value === null || value === undefined) return "null";
+  const t = typeof value;
+  if (t === "number") {
+    if (!Number.isFinite(value)) return "null";
+    return JSON.stringify(value);
+  }
+  if (t === "boolean") return value ? "true" : "false";
+  if (t === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map((item) => corpusCanonical(item)).join(",") + "]";
+  if (t === "object") {
+    const keys = Object.keys(value).sort();
+    return "{" + keys.map((k) => JSON.stringify(k) + ":" + corpusCanonical(value[k])).join(",") + "}";
+  }
+  return JSON.stringify(String(value));
+}
+
+/** Metadata the corpus receiver keeps. Status is a string. Spec is the receipt spec. */
+export function corpusMetadataFromEvent(event) {
+  const src = event && typeof event === "object" ? event : {};
+  const meta = {
+    spec: RECEIPTS_SPEC,
+    runtime_version: String(src.runtime_version || RUNTIME_VERSION),
+  };
+  if (src.surface) meta.surface = String(src.surface);
+  if (src.path) meta.path = String(src.path);
+  if (src.method) meta.method = String(src.method).toUpperCase();
+  if (src.status != null && src.status !== "") meta.status = String(src.status);
+  if (src.tool) meta.tool = String(src.tool);
+  return meta;
+}
+
+export async function hashCorpusReceipt(fields) {
+  return sha256Hex(
+    corpusCanonical({
+      action: fields.action,
+      output: fields.output,
+      metadata: fields.metadata,
+      previous_hash: fields.previous_hash,
+    }),
+  );
+}
+
+export function classifyCorpusAppend(status, json, corpusHash) {
+  const http = Number(status) || 0;
+  const body = json && typeof json === "object" ? json : {};
+  const isolated = body.isolated === true || (body.receipt && body.receipt.isolated === true);
+  const returned = peekJsonHash(body);
+  const hashMatch = Boolean(returned) && returned === corpusHash;
+  const base = {
+    status: http,
+    hash: corpusHash,
+    hash_match: hashMatch,
+    isolated: isolated === true,
+    principal_chain: false,
+    published: false,
+    verified: false,
+    refused: false,
+    skipped: false,
+    schema_refused: false,
+    unconfirmed: false,
+    receipt: body.receipt || null,
+    refuse: body.refuse || body.error || null,
+  };
+  if (returned && returned !== corpusHash) {
+    return { ...base, ok: false, refused: true, schema_refused: true, refuse: "schema-hash-mismatch" };
+  }
+  if (isolated) {
+    return { ...base, ok: false, verified: hashMatch, refuse: body.refuse || "isolated" };
+  }
+  if (body.ok === true && (http === 200 || http === 201) && !returned) {
+    return {
+      ...base,
+      ok: false,
+      published: false,
+      verified: false,
+      principal_chain: false,
+      unconfirmed: true,
+      hash_match: false,
+      refuse: "hash-unconfirmed",
+    };
+  }
+  if (body.ok === true && (http === 200 || http === 201) && hashMatch) {
+    return { ...base, ok: true, published: true, verified: true, principal_chain: true, refuse: null };
+  }
+  return { ...base, ok: false, refused: true };
+}
+
 export async function appendActReceipt(env, receipt, fetchImpl = fetch) {
   fetchImpl = receiptFetch(fetchImpl);
   const token = receiptAppendToken(env);
   if (!token) return { ok: false, refuse: "no-token", published: false };
+  const httpStatus = Number(receipt.event && receipt.event.status) || 0;
+  const transportRefusal = TRANSPORT_REFUSAL_STATUS.has(httpStatus);
+  const action = publicSentence(
+    receipt.request || receipt.action,
+    transportRefusal ? `The call was refused. Transport status was ${httpStatus}.` : "A runtime action was recorded.",
+  );
+  const output = publicSentence(
+    receipt.output,
+    transportRefusal ? `Refused. Transport status was ${httpStatus}.` : "The runtime recorded an outcome.",
+  );
+  const actionText = transportRefusal && /\brecorded\b/i.test(action)
+    ? `The call was refused. Transport status was ${httpStatus}.`
+    : action;
+  const outputText = transportRefusal && /\brecorded\b/i.test(output)
+    ? `Refused. Transport status was ${httpStatus}.`
+    : output;
+  const metadata = corpusMetadataFromEvent(receipt.event || {});
+  const previous_hash = HEX64.test(String(receipt.previous_hash || "")) ? String(receipt.previous_hash) : ZERO_HASH;
+  const corpusHash = await hashCorpusReceipt({ action: actionText, output: outputText, metadata, previous_hash });
+  const wire = {
+    spec: RECEIPTS_SPEC,
+    schema: RECEIPTS_SPEC,
+    hash: corpusHash,
+    previous_hash,
+    action: actionText,
+    request: actionText,
+    output: outputText,
+    surface: metadata.surface,
+    path: metadata.path,
+    method: metadata.method,
+    status: metadata.status,
+    tool: metadata.tool,
+    runtime_version: metadata.runtime_version,
+    metadata,
+    event: receipt.event,
+  };
   try {
     const res = await fetchImpl(LIBRARY_RECEIPTS, {
       method: "POST",
@@ -330,32 +811,21 @@ export async function appendActReceipt(env, receipt, fetchImpl = fetch) {
         "User-Agent": DEFAULT_UA,
         [RECEIPTS_HEADER]: token,
       },
-      body: JSON.stringify({
-        spec: RECEIPTS_SPEC,
-        hash: receipt.hash,
-        previous_hash: receipt.previous_hash,
-        request: receipt.request,
-        output: receipt.output,
-        event: receipt.event,
-        action: receipt.request,
-      }),
+      body: JSON.stringify(wire),
       signal: AbortSignal.timeout(2500),
     });
     const json = await res.json().catch(() => ({}));
-    return {
-      ok: !!json.ok || res.status === 200 || res.status === 201,
-      published: res.status === 200 || res.status === 201,
-      status: res.status,
-      receipt: json.receipt || receipt,
-      refuse: json.refuse,
-    };
+    return classifyCorpusAppend(res.status, json, corpusHash);
   } catch (err) {
     return {
       ok: false,
       refuse: "corpus-unreachable",
       published: false,
+      principal_chain: false,
+      verified: false,
+      isolated: false,
       fail_open: true,
-      detail: String(err && err.message ? err.message : err),
+      detail: "corpus-unreachable",
     };
   }
 }
@@ -379,8 +849,8 @@ export async function publishLibraryReceipt(env, input = {}, fetchImpl = fetch) 
   }
   const receipt = await mintActReceipt({
     previous_hash: tip.hash,
-    request,
-    output,
+    request: publicSentence(request, "A runtime action was recorded."),
+    output: publicSentence(output, "The runtime recorded an outcome."),
     event: {
       surface: input.surface || "aziel-runtime",
       path: input.path || "/runtime",
@@ -388,7 +858,8 @@ export async function publishLibraryReceipt(env, input = {}, fetchImpl = fetch) 
       status: Number(input.status) || 200,
       tool: input.tool || "",
       spec: RECEIPTS_SPEC,
-      runtime_version: input.runtime || RUNTIME_VERSION,
+      runtime_version: RUNTIME_VERSION,
+      verdict: input.verdict,
       ...(input.request_id !== undefined ? { request_id: input.request_id } : {}),
       ...(input.attempt_n !== undefined ? { attempt_n: input.attempt_n } : {}),
       ...(input.parent_receipt_id !== undefined ? { parent_receipt_id: input.parent_receipt_id } : {}),
@@ -405,13 +876,11 @@ async function parseMintHints(request) {
   try {
     const body = await request.clone().json();
     if (!body || typeof body !== "object") return hints;
-    if (body.method) hints.mcp_method = String(body.method).slice(0, 80);
+    if (String(body.method || "") === "interface/orchestrate") hints.skip = "interface-orchestrator-owns-append";
+    hints.mcp_method = canonicalMcpMethod(body.method);
     const params = body.params || {};
-    const name = params.name || body.name || body.slug;
-    const op = (params.arguments && params.arguments.op) || body.op;
-    if (name && op) hints.tool = `${name}:${op}`.slice(0, 80);
-    else if (name) hints.tool = String(name).slice(0, 80);
-    else     if (body.slug && body.op) hints.tool = `${body.slug}:${body.op}`.slice(0, 80);
+    const name = canonicalTool(params.name || body.name);
+    if (name) hints.tool = name;
     const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
     const payload = body.payload && typeof body.payload === "object" ? body.payload : args.payload;
     for (const key of ["request_id", "attempt_n", "parent_receipt_id", "correlation_id", "outcome"]) {
@@ -427,21 +896,24 @@ async function parseMintHints(request) {
 
 export async function mintFromHttp(request, response, extra = {}) {
   const url = new URL(request.url);
-  const path = normalizeReceiptPath(url.pathname);
   const method = String(request.method || "GET").toUpperCase();
-  const surface = classifyActSurface(method, path);
-  const status = response && typeof response.status === "number" ? response.status : 0;
-  const tool = toolFromPath(path, extra);
+  const route = registeredReceiptRoute(method, url.pathname);
+  const path = route ? route.template : "/runtime";
+  const surface = route ? route.surface : "http";
+  const verdict = await readApplicationVerdict(response);
+  const tool = canonicalTool(extra.tool, route ? route.tool : "");
+  const mcp_method = canonicalMcpMethod(extra.mcp_method);
   return mintActReceipt({
     previous_hash: extra.previous_hash,
-    request: requestSentence({ surface, path, method, tool, mcp_method: extra.mcp_method }),
-    output: outputSentence(status),
+    request: requestSentenceForStatus({ surface, path, method, tool, mcp_method }, verdict.http, verdict),
+    output: outputSentenceFromVerdict(verdict),
     event: {
       surface,
       path,
       method,
-      status,
+      status: verdict.http,
       tool,
+      verdict: verdict.verdict,
       spec: RECEIPTS_SPEC,
       runtime_version: RUNTIME_VERSION,
       ...(extra.request_id !== undefined ? { request_id: extra.request_id } : {}),
@@ -460,7 +932,7 @@ export async function recordActReceipt(env, request, response, fetchImpl = fetch
   if (!shouldMintActReceipt(request.method, path)) return { ok: true, skipped: true };
   try {
     const hints = await parseMintHints(request);
-    if (hints.mcp_method === "interface/orchestrate") {
+    if (hints.skip === "interface-orchestrator-owns-append") {
       return { ok: true, skipped: true, refuse: "interface-orchestrator-owns-append" };
     }
     const tip = await fetchCorpusTip(env, fetchImpl);
@@ -481,7 +953,7 @@ export async function recordActReceipt(env, request, response, fetchImpl = fetch
       refuse: "fail-open",
       published: false,
       fail_open: true,
-      detail: String(err && err.message ? err.message : err),
+      detail: "act-receipt-failed",
     };
   }
 }
@@ -489,11 +961,11 @@ export async function recordActReceipt(env, request, response, fetchImpl = fetch
 export async function finishWithActReceipt(request, env, ctx, response, fetchImpl = fetch) {
   const work = Promise.resolve()
     .then(() => recordActReceipt(env, request, response, fetchImpl))
-    .catch((err) => {
+    .catch(() => {
       console.log(
         JSON.stringify({
           msg: "act_receipt_failed",
-          detail: String(err && err.message ? err.message : err),
+          detail: "act-receipt-failed",
         }),
       );
     });

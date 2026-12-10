@@ -26,7 +26,9 @@ const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
 const png = await readFile(join(root, "public/sigil.png"));
 
+const OPERATOR = "runtime-test-operator-token";
 const env = {
+  RUNTIME_TOKEN: OPERATOR,
   SESSION: memorySessionNamespace({}),
   ASSETS: {
     fetch: async (request) => {
@@ -399,7 +401,7 @@ async function mcpCall(name, args) {
   const res = await handler(
     new Request(origin + "/mcp", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", Authorization: "Bearer " + OPERATOR },
       body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name, arguments: args } }),
     }),
     env,

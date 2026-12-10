@@ -194,9 +194,9 @@ const elsewhere = await call("/v1/lattice/wrap", env, {
 check(elsewhere.status === 409 && elsewhere.body.code === "LATTICE-SECONDARY-ELSEWHERE", "secondary is not this worker");
 
 const inside = { ...first, position: 1 };
-const insideWrap = await call("/v1/lattice/wrap", { LATTICE_REMOTE: "1" }, {
+const insideWrap = await call("/v1/lattice/wrap", env, {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers,
   body: JSON.stringify({ entry_hash: A, lattice: inside, position: 1 }),
 });
 check(insideWrap.status === 400 && insideWrap.body.code === "LATTICE-POSITION-INSIDE" && insideWrap.body.ok === false, "position stays outside");
@@ -271,6 +271,7 @@ check(incomplete.status === 503 && incomplete.body.ok === false && incomplete.bo
 const map = new Map();
 const durableEnv = {
   LATTICE_REMOTE: "1",
+  RUNTIME_TOKEN: "operator-secret",
   LATTICE: {
     async get(key) { return map.has(key) ? map.get(key) : null; },
     async put(key, value) { map.set(key, String(value)); },
@@ -279,7 +280,7 @@ const durableEnv = {
 const durableBlock = await blockFor(A, []);
 const durableWrap = await call("/v1/lattice/wrap", durableEnv, {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", Authorization: "Bearer operator-secret" },
   body: JSON.stringify({ entry_hash: A, lattice: durableBlock, position: 1, target: PRIMARY_TARGET }),
 });
 check(durableWrap.status === 201 && durableWrap.body.durable === true, "durable append");
@@ -296,6 +297,7 @@ check(durablePull.status === 200 && durablePull.body.entry_hash === A && durable
 let raced = "";
 const raceEnv = {
   LATTICE_REMOTE: "1",
+  RUNTIME_TOKEN: "operator-secret",
   LATTICE: {
     async get() { return raced; },
     async put() { throw new Error("put is not the writer"); },
@@ -309,7 +311,7 @@ const raceEnv = {
 const raceBlock = await blockFor(A, []);
 const race = await call("/v1/lattice/wrap", raceEnv, {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", Authorization: "Bearer operator-secret" },
   body: JSON.stringify({ entry_hash: A, lattice: raceBlock, position: 1, target: PRIMARY_TARGET }),
 });
 check(race.status === 503 && race.body.ok === false && race.body.code === "LATTICE-CONFLICT" && race.body.written === false, "cas conflict writes nothing");
@@ -321,7 +323,7 @@ const doEnv = { LATTICE_REMOTE: "1", RUNTIME_KV: ns, RUNTIME_TOKEN: "operator-se
 const doBlock = await blockFor(B, []);
 const doWrap = await call("/v1/lattice/wrap", doEnv, {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", Authorization: "Bearer operator-secret" },
   body: JSON.stringify({ entry_hash: B, lattice: doBlock, position: 1, target: PRIMARY_TARGET }),
 });
 check(doWrap.status === 201 && doWrap.body.durable === true && doWrap.body.live === false, "runtime kv append");

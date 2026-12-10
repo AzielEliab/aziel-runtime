@@ -108,8 +108,8 @@ for (const [name, fn, body] of [["stale", applyStale, { new_world_version: "w-2"
 // HTTP: open returns the key once; wrong/missing key 403; issuer revoke works; GET /spec is read-only; exec refuses.
 {
   const handler = (await import("../src/index.js")).default.fetch;
-  const env = { SESSION: memorySessionNamespace({}) };
-  const req = (m, p, body, key) => handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json", ...(key ? { "x-azrt-issuer-key": key } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
+  const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
+  const req = (m, p, body, key) => handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json", authorization: "Bearer local-operator-token", ...(key ? { "x-azrt-issuer-key": key } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
   const open = await (await req("POST", "/v1/session/open", { expect: { spec: "s", verdict_criteria: "c" } })).json();
   const id = open.session.id;
   assert.match(open.issuer_key, /^isk_[a-f0-9]{64}$/);

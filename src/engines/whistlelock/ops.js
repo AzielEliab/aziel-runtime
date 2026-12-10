@@ -43,14 +43,14 @@ export function whistlelockDoctor() {
   });
 }
 
-export async function runWhistlelock(op, payload, scratch) {
+export async function runWhistlelock(op, payload, scratch, env) {
   if (op === "health") return whistlelockHealth();
   if (op === "skill") return whistlelockSkill();
   if (op === "doctor") return whistlelockDoctor();
   if (op === "hash-preview") return hashPreview(payload, scratch);
   if (op === "canon-preview") return canonPreview(payload);
-  if (op === "hash_put") return { ...hashStoreEnvelope(), ...(await hashPut("whistlelock", payload)), limitation: LIMITATION };
-  if (op === "hash_get") return { ...hashStoreEnvelope(), ...hashGet("whistlelock", payload), limitation: LIMITATION };
-  if (op === "hash_stat") return { ...hashStoreEnvelope(), ...hashStat("whistlelock", payload), limitation: LIMITATION };
+  if (op === "hash_put") return { ...hashStoreEnvelope(), ...(await hashPut("whistlelock", payload, env)), limitation: LIMITATION };
+  if (op === "hash_get") return { ...hashStoreEnvelope(), ...hashGet("whistlelock", payload, env), limitation: LIMITATION };
+  if (op === "hash_stat") return { ...hashStoreEnvelope(), ...hashStat("whistlelock", payload, env), limitation: LIMITATION };
   return { unsupported: true };
 }

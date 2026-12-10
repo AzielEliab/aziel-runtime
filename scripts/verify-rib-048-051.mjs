@@ -491,7 +491,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     const o = await opened(env);
     const id = o.session.id;
     const ik = o.issuer_key;
-    const len0 = (await (await call(env, "GET", `/v1/session/${id}/receipts`)).json()).receipts.length;
+    const len0 = (await (await call(env, "GET", `/v1/session/${id}/receipts`, undefined, auth)).json()).receipts.length;
     let r = await call(env, "POST", `/v1/session/${id}/stop`, { reason: "no token" }, { "x-azrt-issuer-key": ik });
     assert.equal(r.status, 401);
     assert.equal((await r.json()).code, "token_required");
@@ -504,7 +504,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     r = await call(env, "POST", `/v1/session/${id}/stop`, { reason: "no issuer" }, auth);
     assert.equal(r.status, 403);
     assert.equal((await r.json()).code, "CL-NOT-ISSUER");
-    assert.equal((await (await call(env, "GET", `/v1/session/${id}/receipts`)).json()).receipts.length, len0);
+    assert.equal((await (await call(env, "GET", `/v1/session/${id}/receipts`, undefined, auth)).json()).receipts.length, len0);
     const bare = { SESSION: memorySessionNamespace({}), REQUIRE_TOKEN: "1" };
     r = await call(bare, "POST", `/v1/session/${id}/stop`, { reason: "no secret" }, { authorization: "Bearer " + TOKEN, "x-azrt-issuer-key": ik });
     assert.equal(r.status, 503);
@@ -520,7 +520,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     assert.equal(r.status, 409, JSON.stringify(mismatch));
     assert.equal(mismatch.code, "BUILD-ATTEST-MISMATCH");
     assert.equal(mismatch.executed, false);
-    const refused = (await (await call(env, "GET", `/v1/session/${id}/receipts`)).json()).receipts.at(-1);
+    const refused = (await (await call(env, "GET", `/v1/session/${id}/receipts`, undefined, auth)).json()).receipts.at(-1);
     assert.equal(refused.event, "refused");
     assert.equal(refused.issuer_kind, "harness");
     assert.equal(refused.payload.refusal.code, "BUILD-ATTEST-MISMATCH");
@@ -555,7 +555,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     assert.equal(body.receipt.build_attest.ok, null);
     assert.equal(body.receipt.build_attest.signed, false);
     assert.equal(body.receipt.build_attest.builder_identity.run_id, "4");
-    const chain = await verifyChainStrict((await (await call(env, "GET", `/v1/session/${id}/receipts`)).json()).receipts);
+    const chain = await verifyChainStrict((await (await call(env, "GET", `/v1/session/${id}/receipts`, undefined, auth)).json()).receipts);
     assert.equal(chain.ok, true, JSON.stringify(chain.errors));
     assert.equal(chain.harness_seal.trusted_exec, 1);
     n++;
@@ -586,7 +586,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     assert.equal(r.status, 409, JSON.stringify(after));
     assert.equal(after.code, "SESSION-STOPPED");
     assert.equal(after.executed, false);
-    const chain = await verifyChainStrict((await (await call(env, "GET", `/v1/session/${id}/receipts`)).json()).receipts);
+    const chain = await verifyChainStrict((await (await call(env, "GET", `/v1/session/${id}/receipts`, undefined, auth)).json()).receipts);
     assert.equal(chain.ok, true, JSON.stringify(chain.errors));
     n++;
   }

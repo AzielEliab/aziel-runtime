@@ -10,7 +10,7 @@ import { digestText, newSessionId, SESSION_ID_RE } from "./session-core.js";
 import { RUNTIME_VERSION } from "./runtime-api.js";
 import { executeLocal, proxyFallbackMeta } from "./engines/runner.js";
 import { attachExecDisplay } from "./display.js";
-import { confirmConsentHonesty, isTruthyFlag } from "./mcp-safeguard.js";
+import { confirmConsentHonesty, isExplicitConfirm, isTruthyFlag } from "./mcp-safeguard.js";
 import { meshQuestionOf, routeMesh } from "./mesh-router.js";
 import { listSoftwareEntries } from "./software-catalog.js";
 import { ledgerInfra } from "./auto-gate.js";
@@ -24,11 +24,12 @@ import {
 import {
   copyTokenHeaders,
   isSessionMutatePath,
-  rateLimitDecision,
+  operationAuthClass,
   rateLimitFailBody,
   rateLimitFailHeaders,
   sessionMutateAuth,
 } from "./production.js";
+import { privilegedRateLimitDecision } from "./rate-quota.js";
 import { attachWorkspace, sessionWorkspaceView } from "./workspace.js";
 
 function sessionStub(env, id) {
@@ -96,13 +97,14 @@ function bodyHasOperatorToken(body) {
   return Boolean(body.runtime_token || body.RUNTIME_TOKEN || body.operator_token || body.aziel_runtime_token);
 }
 
-function gateSessionMutate(request, env, json) {
+async function gateSessionMutate(request, env, json) {
   const url = new URL(request.url);
-  if (!isSessionMutatePath(url.pathname, request.method)) return null;
+  if (operationAuthClass(url.pathname, request.method) !== "privileged") return null;
+  if (!url.pathname.startsWith("/v1/session/")) return null;
   const auth = sessionMutateAuth(request, env);
   if (!auth.ok) {
     if (auth.body && auth.body.code === "token_required") {
-      const decision = rateLimitDecision(env, request, "anon_mutate");
+      const decision = await privilegedRateLimitDecision(env, request, "anon_mutate");
       if (!decision.ok) {
         return json(rateLimitFailBody(decision), 429, rateLimitFailHeaders(decision));
       }
@@ -110,9 +112,15 @@ function gateSessionMutate(request, env, json) {
     const authBody = auth.body && typeof auth.body === "object" ? { ...auth.body, ...confirmConsentHonesty() } : auth.body;
     return json(authBody, auth.status);
   }
-  const kind = url.pathname === "/v1/session/open" ? "open" : url.pathname.endsWith("/exec") ? "exec" : null;
+  const kind = isSessionMutatePath(url.pathname, request.method)
+    ? url.pathname === "/v1/session/open"
+      ? "open"
+      : url.pathname.endsWith("/exec")
+        ? "exec"
+        : null
+    : null;
   if (kind) {
-    const decision = rateLimitDecision(env, request, kind);
+    const decision = await privilegedRateLimitDecision(env, request, kind);
     if (!decision.ok) {
       return json(rateLimitFailBody(decision), 429, rateLimitFailHeaders(decision));
     }
@@ -136,7 +144,7 @@ export async function handleSessionRequest(request, env, deps) {
   const url = new URL(request.url);
   const path = url.pathname;
 
-  const gated = gateSessionMutate(request, env, json);
+  const gated = await gateSessionMutate(request, env, json);
   if (gated) return gated;
 
   if (path === "/v1/session/open" && request.method === "POST") {
@@ -511,11 +519,11 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
     const decision = routeMesh({
       question: routeQuestion,
       catalog: listSoftwareEntries(PRODUCTS, ""),
-      confirm: isTruthyFlag(body.confirm),
+      confirm: isExplicitConfirm(body.confirm),
       dry_run: isTruthyFlag(body.dry_run),
       payload: payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null,
     });
-    const mayExec = decision.dispatch === true && isTruthyFlag(body.confirm) && !isTruthyFlag(body.dry_run);
+    const mayExec = decision.dispatch === true && isExplicitConfirm(body.confirm) && !isTruthyFlag(body.dry_run);
     if (!mayExec) {
       return json({ ...decision, executed: false, mutated: false }, decision.ok === false || decision.needs_confirm ? 400 : 200);
     }

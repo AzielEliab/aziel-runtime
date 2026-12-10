@@ -28,15 +28,15 @@ for (const a of ["stale", "revoke"]) {
 }
 assert.equal(isSessionMutatePath(`/v1/session/${SID}/spec`, "GET"), false); n++;
 
-function harness(env) {
+function harness(env, readToken) {
   const req = (m, p, body, { token, issuer } = {}) =>
     handler(new Request("https://rt.example" + p, {
       method: m,
       headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}), ...(issuer ? { "x-azrt-issuer-key": issuer } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     }), env);
-  const receipts = async (id) => (await (await req("GET", `/v1/session/${id}/receipts`)).json()).receipts;
-  const spec = async (id) => (await (await req("GET", `/v1/session/${id}/spec`)).json()).state;
+  const receipts = async (id) => (await (await req("GET", `/v1/session/${id}/receipts`, undefined, { token: readToken })).json()).receipts;
+  const spec = async (id) => (await (await req("GET", `/v1/session/${id}/spec`, undefined, { token: readToken })).json()).state;
   const open = async (token) => (await (await req("POST", "/v1/session/open", { expect: { spec: "s", verdict_criteria: "c", world_version: "w-1" } }, { token })).json());
   return { req, receipts, spec, open };
 }
@@ -45,7 +45,7 @@ const BODY = { stale: { new_world_version: "w-2", reason: "world moved" }, revok
 // 2) REQUIRE_TOKEN=1: the issuer key alone is 401, never 200. Nothing is written; the spec is not revoked or stale.
 {
   const env = { SESSION: memorySessionNamespace({}), REQUIRE_TOKEN: "1", RUNTIME_TOKEN: TOKEN };
-  const { req, receipts, spec, open } = harness(env);
+  const { req, receipts, spec, open } = harness(env, TOKEN);
   const o = await open(TOKEN);
   const id = o.session.id; const ik = o.issuer_key;
   assert.match(ik, /^isk_[a-f0-9]{64}$/);
@@ -79,9 +79,11 @@ const BODY = { stale: { new_world_version: "w-2", reason: "world moved" }, revok
 // 3) REQUIRE_TOKEN=1 with no RUNTIME_TOKEN configured: 503 token_not_configured (fail closed), nothing written.
 {
   const mem = memorySessionNamespace({});
-  const pub = harness({ SESSION: mem });
-  const o = await pub.open();
-  const { req, receipts } = harness({ SESSION: mem, REQUIRE_TOKEN: "1" });
+  const pub = harness({ SESSION: mem, RUNTIME_TOKEN: TOKEN }, TOKEN);
+  const o = await pub.open(TOKEN);
+  const locked = harness({ SESSION: mem, REQUIRE_TOKEN: "1" });
+  const { req } = locked;
+  const { receipts } = harness({ SESSION: mem, RUNTIME_TOKEN: TOKEN }, TOKEN);
   for (const action of ["stale", "revoke"]) {
     const r = await req("POST", `/v1/session/${o.session.id}/${action}`, BODY[action], { issuer: o.issuer_key });
     assert.equal(r.status, 503, action); assert.equal((await r.json()).code, "token_not_configured");
@@ -92,7 +94,7 @@ const BODY = { stale: { new_world_version: "w-2", reason: "world moved" }, revok
 // 4) Pause -> revoke/stale while paused is 409 SESSION-PAUSED (no row, still paused) -> resume succeeds -> stamp succeeds.
 for (const action of ["revoke", "stale"]) {
   const env = { SESSION: memorySessionNamespace({}), REQUIRE_TOKEN: "1", RUNTIME_TOKEN: TOKEN };
-  const { req, receipts, spec, open } = harness(env);
+  const { req, receipts, spec, open } = harness(env, TOKEN);
   const o = await open(TOKEN);
   const id = o.session.id; const auth = { token: TOKEN, issuer: o.issuer_key };
   let r = await req("POST", `/v1/session/${id}/pause`, {}, auth);

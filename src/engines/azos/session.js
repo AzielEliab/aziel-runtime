@@ -7,6 +7,7 @@
  */
 
 import { sha256Hex } from "../../session-core.js";
+import { storeKeyOf } from "../../workspace.js";
 import { AUTHOR, GATES, INVITE, LIMITATION, MOTTO, PRINCIPLES, PRODUCT, VERSION } from "./engine.js";
 
 export const SESSION_ID_RE = /^azos_[a-f0-9]{32}$/;
@@ -50,8 +51,16 @@ function kvOf(env) {
   return null;
 }
 
-function sessionKey(id) {
-  return `azos|ethics-session|${id}`;
+function scopeOf(env) {
+  return storeKeyOf(env);
+}
+
+function memKey(id, env) {
+  return scopeOf(env) + "|" + id;
+}
+
+function sessionKey(id, env) {
+  return `azos|ethics-session|${scopeOf(env)}|${id}`;
 }
 
 function publicSession(session) {
@@ -132,15 +141,17 @@ function prune(now = Date.now()) {
 async function loadSession(id, env) {
   if (!SESSION_ID_RE.test(id)) return null;
   prune();
-  if (memory.has(id)) return memory.get(id);
+  const key = memKey(id, env);
+  if (memory.has(key)) return memory.get(key);
   const kv = kvOf(env);
   if (!kv) return null;
   try {
-    const raw = await kv.get(sessionKey(id));
+    const raw = await kv.get(sessionKey(id, env));
     if (!raw) return null;
     const session = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!session || session.id !== id) return null;
-    memory.set(id, session);
+    if (session.principal_scope && session.principal_scope !== scopeOf(env)) return null;
+    memory.set(key, session);
     return session;
   } catch {
     return null;
@@ -148,14 +159,15 @@ async function loadSession(id, env) {
 }
 
 async function saveSession(session, env) {
-  memory.set(session.id, session);
+  session.principal_scope = scopeOf(env);
+  memory.set(memKey(session.id, env), session);
   const kv = kvOf(env);
   if (!kv) {
     session.persist = "isolate-memory";
     return;
   }
   try {
-    await kv.put(sessionKey(session.id), JSON.stringify(session), { expirationTtl: Math.ceil(SESSION_TTL_MS / 1000) });
+    await kv.put(sessionKey(session.id, env), JSON.stringify(session), { expirationTtl: Math.ceil(SESSION_TTL_MS / 1000) });
     session.persist = "isolate-memory+kv";
   } catch {
     session.persist = "isolate-memory";
