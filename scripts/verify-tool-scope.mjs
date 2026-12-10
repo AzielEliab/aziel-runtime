@@ -25,6 +25,7 @@ import {
   RISK_LOW,
   RISK_READ,
   RISK_TIERS,
+  TARGET_CONFLICT,
   TOOL_OUT_OF_SCOPE,
   TOOL_SCOPE_LIVE,
   TOOL_SCOPE_SPEC,
@@ -39,6 +40,8 @@ import { sha256Hex } from "../src/session-core.js";
 import { boundRequestedTool, sealRefusal } from "../src/receipt-guard.js";
 import { isSessionMutatePath } from "../src/production.js";
 import { resolveCallerWorkspace } from "../src/workspace.js";
+import { uiDomainForSlug } from "../src/ui-domains.js";
+import { LIVE_OPS } from "../src/fraggate/registry.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const READ = "read-scope-token";
@@ -449,6 +452,59 @@ assert.equal((await http(gated, "POST", "/v1/fraggate/call", unknownBody, readHe
 assert.equal((await http(gated, "POST", "/v1/fraggate/call", unknownBody, writeHeaders)).data.code, TOOL_OUT_OF_SCOPE);
 assert.notEqual((await http(gated, "POST", "/v1/fraggate/call", unknownBody, opHeaders)).data.code, TOOL_OUT_OF_SCOPE);
 console.log(`dispatch checks ${dispatchChecked}`);
+
+const clash = { name: "azos", slug: "foldlock", op: "session_open", confirm: true };
+assert.equal(fraggateCallTier(clash).conflict, true);
+assert.equal((await http(gated, "POST", "/v1/fraggate/call", clash, readHeaders)).data.code, TARGET_CONFLICT);
+assert.equal(sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: clash }, readHeaders)).code, TARGET_CONFLICT);
+const verbClash = { slug: "foldlock", op: "health", verb: "invite", confirm: true };
+assert.equal((await http(gated, "POST", "/v1/fraggate/call", verbClash, writeHeaders)).data.code, TARGET_CONFLICT);
+assert.equal(JSON.stringify((await http(gated, "POST", "/v1/fraggate/call", clash, readHeaders)).data).includes("FG-OK"), false);
+const parsedLeave = { name: "mesh_leave", confirm: true, payload: { node_id: "parsed-leave" } };
+assert.equal(fraggateCallTier(parsedLeave).tool, "mesh_leave");
+assert.equal((await http(gated, "POST", "/v1/fraggate/call", parsedLeave, readHeaders)).data.code, TOOL_OUT_OF_SCOPE);
+
+gated.INTERFACE_LEDGER_CAP = 1000000;
+const interfaceOps = dispatchableSlugOps().filter((pair) => pair.live && uiDomainForSlug(pair.slug) && (LIVE_OPS[pair.slug] || []).includes(pair.op));
+for (let i = 0; i < interfaceOps.length; i += 8) {
+  const steps = interfaceOps.slice(i, i + 8).map((pair) => ({ slug: pair.slug, op: pair.op }));
+  const planned = await http(gated, "POST", "/v1/interface", { call: "worker_plan", steps });
+  assert.equal(planned.data.ok, true, JSON.stringify(planned.data).slice(0, 240));
+}
+function ifaceCode(data) {
+  if (data && data.door && data.door.code) return data.door.code;
+  return data && data.code;
+}
+let interfaceChecked = 0;
+for (const pair of interfaceOps) {
+  const tier = fraggateCallTier({ slug: pair.slug, op: pair.op, confirm: true });
+  const body = {
+    call: "seal",
+    confirm: true,
+    slug: pair.slug,
+    op: pair.op,
+    payload: { node_id: "scope-iface", product: "foldlock", subject: "scope", fact: "scope", text: "scope" },
+  };
+  for (const [who, headers] of callers) {
+    const allowed = who === "admin" || (!tier.unknown && (who === "read" ? tier.tier === RISK_READ : tier.tier === RISK_READ || tier.tier === RISK_LOW));
+    const httpRes = await http(gated, "POST", "/v1/interface", body, headers);
+    const mcpRaw = await mcp(gated, "interface/orchestrate", body, headers);
+    const mcpBody = mcpRaw.result || {};
+    const httpCode = ifaceCode(httpRes.data);
+    const mcpCode = ifaceCode(mcpBody);
+    if (allowed) {
+      assert.notEqual(httpCode, TOOL_OUT_OF_SCOPE, `iface http ${who} ${pair.slug}/${pair.op}`);
+      assert.notEqual(mcpCode, TOOL_OUT_OF_SCOPE, `iface mcp ${who} ${pair.slug}/${pair.op}`);
+    } else {
+      assert.equal(httpCode, TOOL_OUT_OF_SCOPE, `iface http ${who} ${pair.slug}/${pair.op} ${httpCode}`);
+      assert.equal(mcpCode, TOOL_OUT_OF_SCOPE, `iface mcp ${who} ${pair.slug}/${pair.op} ${mcpCode}`);
+      assert.notEqual(httpRes.data.executed, true, pair.slug + "/" + pair.op);
+      assert.notEqual(mcpBody.executed, true, pair.slug + "/" + pair.op);
+    }
+    interfaceChecked += 1;
+  }
+}
+console.log(`interface checks ${interfaceChecked}`);
 
 const learnBefore = (await storeFor(gated).loadRecords("learn")).length;
 for (const path of ["/v1/memory/calibrate", "/v1/memory/resolve", "/v1/memory/rebuild-index"]) {

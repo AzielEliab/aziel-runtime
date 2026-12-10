@@ -3975,6 +3975,29 @@ async function workspaceBlock(request, env, args) {
   return workspaceRefuseEnvelope(resolved);
 }
 
+/** Same scope verdict as MCP tools/call and POST /v1/fraggate/call. */
+async function scopedFragGateDispatch(env, request, args) {
+  const guard = await import("./receipt-guard.js");
+  const out = await guard.guardToolCall({
+    store: env && env.CHAINLOCK ? storeFor(env) : null,
+    request,
+    name: "fraggate_call",
+    args,
+    schemaHash: await toolsSchemaHash(),
+    runtimeEnv: env,
+    call: async () => {
+      const envelope = await fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request);
+      return {
+        status: envelope && envelope.ok === false ? 400 : 200,
+        envelope,
+        text: JSON.stringify(envelope),
+      };
+    },
+  });
+  if (out && out.envelope && typeof out.envelope === "object") return out.envelope;
+  return { ok: false, code: "IF-DISPATCH-ERROR", executed: false };
+}
+
 async function callTool(env, name, args, origin, request, ctx) {
   name = resolvePublicToolName(name);
   if (name === "fraggate_preview") {
@@ -4186,7 +4209,7 @@ async function handleMcp(request, env, origin, ctx) {
     const out = await orchestrate(params, {
       env,
       products: PRODUCTS,
-      dispatch: (args) => fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request),
+      dispatch: (args) => scopedFragGateDispatch(env, request, args),
     });
     return rpcResult(id, out.body, wire);
   }
@@ -5318,7 +5341,7 @@ async function handleRequest(request, env, ctx) {
       const out = await orchestrate(payload, {
         env,
         products: PRODUCTS,
-        dispatch: (args) => fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request),
+        dispatch: (args) => scopedFragGateDispatch(env, request, args),
       });
       return json(out.body, out.status, extraHeaders);
     }

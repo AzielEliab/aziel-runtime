@@ -243,3 +243,5 @@ Rollup rows spend their own reserved `rollup` share (9/min) of the writer's refu
 | `COST-HELD` | A cost-incurring declaration with confirm. No paid provider path is enabled. Paid satellite stays HELD. Nothing ran. |
 
 In-scope read calls are unchanged. Unauthenticated and operator `tools/list` stay 36. A read-only token's listing has no write tools. Cap-7 is not ICANN. Remain-OFF stays untouched. Receipts are hash-linked, sealed, and tamper-evident.
+
+Correction 2026-12-10: unauthenticated and operator `tools/list` are 37. Main added `fraggate_preview`. The sentence above that says 36 is the earlier contract text and is not rewritten. `TARGET-CONFLICT` refuses a `fraggate_call` whose `name`, `slug`, `product`, and `tool` do not name one target, or whose `op` and `verb` do not name one op. Nothing ran.

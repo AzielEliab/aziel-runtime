@@ -18,7 +18,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 import { PUBLIC_MCP_TOOLS, isListedMcpTool, resolvePublicToolName } from "./fraggate/codes.js";
-import { LIVE_OPS, STUB_OPS, resolveOpAlias } from "./fraggate/registry.js";
+import { LIVE_OPS, STUB_OPS, parseTarget, resolveOpAlias } from "./fraggate/registry.js";
 import { fraggateOpAccess, isMutatingMcpTool, isTruthyFlag } from "./mcp-safeguard.js";
 import { extractRuntimeToken, scopeMutantSkips, timingSafeEqualString, tokenSecret } from "./production.js";
 import { PAID_SATELLITE_HELD } from "./qnm-honesty.js";
@@ -36,6 +36,7 @@ export const RISK_TIERS = Object.freeze([RISK_READ, RISK_LOW, RISK_HIGH]);
 export const CONFIRM_REQUIRED = "CONFIRM-REQUIRED";
 export const TOOL_OUT_OF_SCOPE = "TOOL-OUT-OF-SCOPE";
 export const COST_HELD = "COST-HELD";
+export const TARGET_CONFLICT = "TARGET-CONFLICT";
 
 export const SCOPE_PUBLIC = "public";
 export const SCOPE_OPERATOR = "operator";
@@ -132,27 +133,58 @@ export function catalogPairKnown(slug, op) {
   return ops.includes(raw) || ops.includes(resolved);
 }
 
+let scopeRegistryCache = null;
+function scopeRegistry() {
+  if (scopeRegistryCache) return scopeRegistryCache;
+  const bySlug = {};
+  for (const slug of new Set([...Object.keys(LIVE_OPS), ...Object.keys(STUB_OPS)])) {
+    bySlug[slug] = { slug, name: slug, status: LIVE_OPS[slug] ? "live" : "stub" };
+  }
+  scopeRegistryCache = { bySlug, byName: {} };
+  return scopeRegistryCache;
+}
+
+/** name, slug, product, and tool must name one target. op and verb must name one op. */
+export function conflictingTargetKeys(args) {
+  const src = args && typeof args === "object" ? args : {};
+  const names = ["name", "slug", "product", "tool"]
+    .map((key) => src[key])
+    .filter((value) => value != null && String(value).trim() !== "")
+    .map((value) => String(value).trim().toLowerCase());
+  const ops = ["op", "verb"]
+    .map((key) => src[key])
+    .filter((value) => value != null && String(value).trim() !== "")
+    .map((value) => String(value).trim().toLowerCase());
+  return new Set(names).size > 1 || new Set(ops).size > 1;
+}
+
 /**
- * Tier of one fraggate_call. A slug/op that names a listed tool uses that
- * tool's tier. A known catalog pair uses read_only or low_risk_write.
- * Anything else is unknown and high_risk so a scoped caller fails closed.
+ * Tier of one fraggate_call. The slug and op are parseTarget's output, the
+ * same parse the door uses. A listed tool uses that tool's tier. A known
+ * catalog pair uses read_only or low_risk_write. Anything else is unknown.
+ * Conflicting target keys are TARGET-CONFLICT and do not run.
  */
 export function fraggateCallTier(args) {
   const src = args && typeof args === "object" ? args : {};
-  const slug = src.slug || src.name || src.product;
+  if (conflictingTargetKeys(src)) {
+    return { tier: RISK_HIGH, tool: null, unknown: false, conflict: true, code: TARGET_CONFLICT, slug: "", op: "" };
+  }
+  const parsed = parseTarget(src, scopeRegistry(), null);
+  const slug = parsed.slug;
+  const op = parsed.op;
   const background = isTruthyFlag(src.background) || Boolean(src.job_id);
-  const tool = targetToolFor(slug, src.op);
+  const tool = targetToolFor(slug, op);
   if (tool) {
     const tier = riskTierFor(tool);
-    if (background && tier === RISK_READ) return { tier: RISK_LOW, tool, unknown: false };
-    return { tier, tool, unknown: false };
+    if (background && tier === RISK_READ) return { tier: RISK_LOW, tool, unknown: false, conflict: false, slug, op };
+    return { tier, tool, unknown: false, conflict: false, slug, op };
   }
-  if (catalogPairKnown(slug, src.op)) {
-    const access = fraggateOpAccess(src.op);
-    if (!access.mutating && !background) return { tier: RISK_READ, tool: null, unknown: false };
-    return { tier: RISK_LOW, tool: null, unknown: false };
+  if (catalogPairKnown(slug, op)) {
+    const access = fraggateOpAccess(op);
+    if (!access.mutating && !background) return { tier: RISK_READ, tool: null, unknown: false, conflict: false, slug, op };
+    return { tier: RISK_LOW, tool: null, unknown: false, conflict: false, slug, op };
   }
-  return { tier: RISK_HIGH, tool: null, unknown: true };
+  return { tier: RISK_HIGH, tool: null, unknown: true, conflict: false, slug, op };
 }
 
 export function dispatchableSlugOps() {
@@ -348,6 +380,17 @@ export function assessCall({ name, args, request, env }) {
   const who = effectiveScope(request, env);
   const callArgs = args && typeof args === "object" ? args : {};
   const opTier = resolvePublicToolName(requested) === "fraggate_call" ? fraggateCallTier(callArgs) : null;
+  if (opTier && opTier.conflict) {
+    return {
+      ok: false,
+      code: TARGET_CONFLICT,
+      requested_tool: requested,
+      risk_tier: declared,
+      cost_incurring: false,
+      slug: "",
+      op: "",
+    };
+  }
   const skipOpTier = scopeMutantSkips("fraggate-op-tier");
   const effective_risk = effectiveRisk(requested, callArgs);
   const scoped = who.scope === SCOPE_READ || who.scope === SCOPE_WRITE;
@@ -377,8 +420,10 @@ export function scopeRefuseEnvelope(decision) {
     message = "This call is high_risk or cost_incurring. Retry the same call with confirm:true. Nothing ran.";
   } else if (code === TOOL_OUT_OF_SCOPE) {
     message = "That tool is outside this caller's scope. Nothing ran.";
-  } else if (code === COST_HELD) {
+  } else   if (code === COST_HELD) {
     message = "Cost-incurring calls stay refused. No paid provider path is enabled. Paid satellite stays HELD. Nothing ran.";
+  } else if (code === TARGET_CONFLICT) {
+    message = "name, slug, product, and tool must name one target, and op and verb must name one op. Nothing ran.";
   }
   return {
     ok: false,
