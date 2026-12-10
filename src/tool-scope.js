@@ -17,9 +17,10 @@
  * Receipts are hash-linked, sealed, and tamper-evident.
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
-import { isListedMcpTool, resolvePublicToolName } from "./fraggate/codes.js";
+import { PUBLIC_MCP_TOOLS, isListedMcpTool, resolvePublicToolName } from "./fraggate/codes.js";
+import { LIVE_OPS, STUB_OPS, resolveOpAlias } from "./fraggate/registry.js";
 import { fraggateOpAccess, isMutatingMcpTool, isTruthyFlag } from "./mcp-safeguard.js";
-import { extractRuntimeToken, timingSafeEqualString, tokenSecret } from "./production.js";
+import { extractRuntimeToken, scopeMutantSkips, timingSafeEqualString, tokenSecret } from "./production.js";
 import { PAID_SATELLITE_HELD } from "./qnm-honesty.js";
 
 export const TOOL_SCOPE_SPEC = "AZRT-TOOL-SCOPE-1.0";
@@ -95,28 +96,93 @@ export function riskTierFor(name) {
   return RISK_READ;
 }
 
-/** Test hook. Not a catalog tool and not a paid provider. Unset in production. */
-let testCostTool = null;
-export function setTestCostTool(name) {
-  testCostTool = name ? resolvePublicToolName(name) : null;
-}
-
 export function costIncurringFor(name) {
   const n = resolvePublicToolName(name);
-  if (testCostTool && n === testCostTool) return true;
+  const hooked = globalThis[Symbol.for("aziel.testCostTool")] || null;
+  if (hooked && n === hooked) return true;
   return COST_INCURRING_TOOLS.includes(n);
 }
 
-/** Declared ceiling. A read-only fraggate_call op is not a high_risk call. */
+const KERNEL_SLUGS = new Set(["mesh", "memory", "chainlock", "decisiongate"]);
+const SLUG_OP_TOOL = new Map();
+for (const name of PUBLIC_MCP_TOOLS) {
+  const cut = name.indexOf("_");
+  if (cut < 1) continue;
+  const slug = name.slice(0, cut);
+  const op = name.slice(cut + 1);
+  if (!KERNEL_SLUGS.has(slug)) continue;
+  SLUG_OP_TOOL.set(`${slug}/${op}`, name);
+}
+
+/** Listed tool a slug/op pair dispatches to, when one exists. */
+export function targetToolFor(slug, op) {
+  const s = String(slug || "").trim().toLowerCase();
+  const raw = String(op || "").trim().toLowerCase();
+  if (!s) return null;
+  const resolved = String(resolveOpAlias(s, raw).op || raw).trim().toLowerCase();
+  return SLUG_OP_TOOL.get(`${s}/${resolved}`) || SLUG_OP_TOOL.get(`${s}/${raw}`) || null;
+}
+
+export function catalogPairKnown(slug, op) {
+  const s = String(slug || "").trim().toLowerCase();
+  const raw = String(op || "").trim().toLowerCase();
+  const ops = [...(LIVE_OPS[s] || []), ...(STUB_OPS[s] || [])];
+  if (!ops.length) return false;
+  const resolved = String(resolveOpAlias(s, raw).op || raw).trim().toLowerCase();
+  return ops.includes(raw) || ops.includes(resolved);
+}
+
+/**
+ * Tier of one fraggate_call. A slug/op that names a listed tool uses that
+ * tool's tier. A known catalog pair uses read_only or low_risk_write.
+ * Anything else is unknown and high_risk so a scoped caller fails closed.
+ */
+export function fraggateCallTier(args) {
+  const src = args && typeof args === "object" ? args : {};
+  const slug = src.slug || src.name || src.product;
+  const background = isTruthyFlag(src.background) || Boolean(src.job_id);
+  const tool = targetToolFor(slug, src.op);
+  if (tool) {
+    const tier = riskTierFor(tool);
+    if (background && tier === RISK_READ) return { tier: RISK_LOW, tool, unknown: false };
+    return { tier, tool, unknown: false };
+  }
+  if (catalogPairKnown(slug, src.op)) {
+    const access = fraggateOpAccess(src.op);
+    if (!access.mutating && !background) return { tier: RISK_READ, tool: null, unknown: false };
+    return { tier: RISK_LOW, tool: null, unknown: false };
+  }
+  return { tier: RISK_HIGH, tool: null, unknown: true };
+}
+
+export function dispatchableSlugOps() {
+  const out = [];
+  for (const [slug, ops] of Object.entries(LIVE_OPS)) {
+    for (const op of ops) out.push({ slug, op, live: true });
+  }
+  for (const [slug, ops] of Object.entries(STUB_OPS)) {
+    for (const op of ops) out.push({ slug, op, live: false });
+  }
+  return out;
+}
+
+/** Declared ceiling. fraggate_call uses the target slug/op tier. */
 export function effectiveRisk(name, args) {
   const declared = riskTierFor(name);
   if (!declared) return null;
   if (resolvePublicToolName(name) !== "fraggate_call") return declared;
   const src = args && typeof args === "object" ? args : {};
-  const access = fraggateOpAccess(src.op);
-  const background = isTruthyFlag(src.background) || Boolean(src.job_id);
-  if (!access.mutating && !background) return RISK_READ;
-  return declared;
+  if (scopeMutantSkips("fraggate-op-tier")) {
+    const access = fraggateOpAccess(src.op);
+    const background = isTruthyFlag(src.background) || Boolean(src.job_id);
+    if (!access.mutating && !background) return RISK_READ;
+    return declared;
+  }
+  const info = fraggateCallTier(src);
+  // Unknown stays the door's own refusal for a public caller. Scoped callers
+  // are denied in assessCall.
+  if (info.unknown) return declared;
+  return info.tier;
 }
 
 export function declareToolScope(tool) {
@@ -269,20 +335,36 @@ export function assessDeclared({
   };
 }
 
+function tierInScope(tier, scope) {
+  if (scope === SCOPE_READ) return tier === RISK_READ;
+  if (scope === SCOPE_WRITE) return tier === RISK_READ || tier === RISK_LOW;
+  return true;
+}
+
 export function assessCall({ name, args, request, env }) {
   const requested = typeof name === "string" ? name : "";
-  const risk_tier = riskTierFor(requested);
-  if (!risk_tier) return { ok: true, unknown: true, requested_tool: requested };
+  const declared = riskTierFor(requested);
+  if (!declared) return { ok: true, unknown: true, requested_tool: requested };
   const who = effectiveScope(request, env);
+  const callArgs = args && typeof args === "object" ? args : {};
+  const opTier = resolvePublicToolName(requested) === "fraggate_call" ? fraggateCallTier(callArgs) : null;
+  const skipOpTier = scopeMutantSkips("fraggate-op-tier");
+  const effective_risk = effectiveRisk(requested, callArgs);
+  const scoped = who.scope === SCOPE_READ || who.scope === SCOPE_WRITE;
+  const denyUnknown = Boolean(opTier && opTier.unknown && scoped && !skipOpTier);
+  const shown = denyUnknown ? RISK_HIGH : (opTier && !opTier.unknown && !skipOpTier ? opTier.tier : declared);
+  const in_scope = opTier && !skipOpTier && scoped
+    ? (denyUnknown ? false : tierInScope(opTier.tier, who.scope))
+    : toolInScope(requested, who.scope);
   return assessDeclared({
     requested_tool: requested,
-    risk_tier,
+    risk_tier: shown,
     cost_incurring: costIncurringFor(requested),
-    effective_risk: effectiveRisk(requested, args),
-    in_scope: toolInScope(requested, who.scope),
+    effective_risk,
+    in_scope,
     // Scope confirm is boolean true only. "true", "yes", 1, and "1" do not confirm.
-    confirm: !!(args && args.confirm === true),
-    dry_run: !!(args && args.dry_run === true),
+    confirm: !!(callArgs.confirm === true),
+    dry_run: !!(callArgs.dry_run === true),
   });
 }
 

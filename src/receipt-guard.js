@@ -286,7 +286,7 @@ export async function boundedSlugOp(slug, op) {
  */
 /** Cap a caller-supplied tool name before it is sealed. The hash is of the full value. */
 export async function boundRequestedTool(value) {
-  if (typeof value !== "string" || value.length === 0) return null;
+  if (typeof value !== "string" || value.trim().length === 0) return null;
   return {
     requested_tool: value.slice(0, 128),
     requested_tool_sha256: await sha256Hex(value),
@@ -301,6 +301,10 @@ export async function sealRefusal(store, { code, tool, slug, op, args, goal, pri
   if (extras && typeof extras.requested_tool === "string") {
     boundTool = await boundRequestedTool(extras.requested_tool);
     if (boundTool) extras = { ...extras, ...boundTool };
+    else {
+      extras = { ...extras };
+      delete extras.requested_tool;
+    }
   }
   // Addendum (RIB-018 gaps, src/refusal-doors.js): additive kind/surface/door/reason/status/route.
   const refusal = { spec: REFUSAL_SPEC, code, tool: tool || null, slug: b.slug, op: b.op, args_digest: digest, ...(b.slug_sha256 ? { slug_sha256: b.slug_sha256 } : {}), ...(b.op_sha256 ? { op_sha256: b.op_sha256 } : {}), ...(extras || {}) };
@@ -843,6 +847,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       ? scopeDecision.requested_tool
       : (env && typeof env.requested_tool === "string" ? env.requested_tool : null);
     const receipt = alreadySealed || await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...scopeExtra, ...(requestedTool ? { requested_tool: requestedTool } : {}), ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
+    if (receipt && receipt.requested_tool_sha256) {
+      attachToResult(out, "requested_tool_sha256", receipt.requested_tool_sha256);
+    }
     const policyReceipt = env && env.refusal_receipt && env.refusal_receipt.hash ? env.refusal_receipt : null;
     if (policyReceipt && (!receipt || receipt.sealed !== true)) {
       attachToResult(out, "refusal_receipt", { ...receipt, policy_receipt: policyReceipt, h: policyReceipt.hash, hash: policyReceipt.hash });

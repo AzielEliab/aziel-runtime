@@ -5,7 +5,9 @@
  * Cap-7 is not ICANN. Paid satellite stays HELD. No paid provider path.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { memorySessionNamespace } from "../src/session-do.js";
 import { memoryChainWriterNamespace } from "../src/chainlock/writer-do.js";
 import { storeFor } from "../src/chainlock/store.js";
@@ -29,11 +31,13 @@ import {
   assessDeclared,
   boundary,
   declareToolScope,
-  setTestCostTool,
+  dispatchableSlugOps,
+  fraggateCallTier,
 } from "../src/tool-scope.js";
+import { setScopeMutant, setTestCostTool } from "../src/scope-test-hooks.js";
 import { sha256Hex } from "../src/session-core.js";
 import { boundRequestedTool, sealRefusal } from "../src/receipt-guard.js";
-import { isSessionMutatePath, setScopeMutant } from "../src/production.js";
+import { isSessionMutatePath } from "../src/production.js";
 import { resolveCallerWorkspace } from "../src/workspace.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
@@ -384,10 +388,89 @@ const writeMem = await http(gated, "POST", "/v1/memory/observe", { subject: "sco
 assert.notEqual(writeMem.status, 401);
 assert.notEqual(writeMem.data.code, "token_mismatch");
 for (const headers of [readHeaders]) {
-  assert.equal((await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true }, headers)).data.code, TOOL_OUT_OF_SCOPE);
+  const readHealth = await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true }, headers);
+  assert.notEqual(readHealth.data.code, TOOL_OUT_OF_SCOPE);
+  assert.notEqual(readHealth.data.code, "token_mismatch");
   assert.equal((await http(gated, "POST", "/v1/fraggate/call", { slug: "foldlock", op: "health", confirm: true, background: true }, headers)).data.code, TOOL_OUT_OF_SCOPE);
-  assert.equal(sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: { slug: "foldlock", op: "health", confirm: true } }, headers)).code, TOOL_OUT_OF_SCOPE);
+  assert.notEqual(sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: { slug: "foldlock", op: "health", confirm: true } }, headers)).code, TOOL_OUT_OF_SCOPE);
   assert.equal((await http(gated, "POST", "/v1/memory/observe", { subject: "scope", fact: "read cannot observe", confirm: true }, headers)).data.code, TOOL_OUT_OF_SCOPE);
+}
+
+const leaveBody = { slug: "mesh", op: "leave", confirm: true, payload: { node_id: "scope-leave-1" } };
+const writeLeaveCall = await http(gated, "POST", "/v1/fraggate/call", leaveBody, writeHeaders);
+assert.equal(writeLeaveCall.data.code, TOOL_OUT_OF_SCOPE);
+assert.equal(JSON.stringify(writeLeaveCall.data).includes("MESH-OK"), false);
+const writeLeaveMcp = sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: leaveBody }, writeHeaders));
+assert.equal(writeLeaveMcp.code, TOOL_OUT_OF_SCOPE);
+assert.equal(writeLeaveMcp.requested_tool_sha256, await sha256Hex("fraggate_call"));
+const adminLeave = await http(gated, "POST", "/v1/fraggate/call", leaveBody, opHeaders);
+assert.notEqual(adminLeave.data.code, TOOL_OUT_OF_SCOPE);
+
+gated.__aziel_rate_limits = {
+  fraggate_call: 1000000,
+  mcp: 1000000,
+  memory_mutate: 1000000,
+  mesh_mutate: 1000000,
+  anon_mutate: 1000000,
+  exec: 1000000,
+  open: 1000000,
+};
+const callers = [
+  ["read", readHeaders],
+  ["write", writeHeaders],
+  ["admin", opHeaders],
+];
+let dispatchChecked = 0;
+for (const pair of dispatchableSlugOps()) {
+  const tier = fraggateCallTier({ slug: pair.slug, op: pair.op, confirm: true });
+  const body = {
+    slug: pair.slug,
+    op: pair.op,
+    confirm: true,
+    payload: { node_id: "scope-dispatch-1", product: "foldlock", subject: "scope", fact: "scope" },
+  };
+  for (const [who, headers] of callers) {
+    const allowed = who === "admin" || (!tier.unknown && (who === "read" ? tier.tier === RISK_READ : tier.tier === RISK_READ || tier.tier === RISK_LOW));
+    const httpRes = await http(gated, "POST", "/v1/fraggate/call", body, headers);
+    const mcpRes = sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: body }, headers));
+    if (allowed) {
+      assert.notEqual(httpRes.data.code, TOOL_OUT_OF_SCOPE, `http ${who} ${pair.slug}/${pair.op}`);
+      assert.notEqual(mcpRes.code, TOOL_OUT_OF_SCOPE, `mcp ${who} ${pair.slug}/${pair.op}`);
+    } else {
+      assert.equal(httpRes.data.code, TOOL_OUT_OF_SCOPE, `http ${who} ${pair.slug}/${pair.op} ${httpRes.data.code}`);
+      assert.equal(mcpRes.code, TOOL_OUT_OF_SCOPE, `mcp ${who} ${pair.slug}/${pair.op} ${mcpRes.code}`);
+    }
+    dispatchChecked += 1;
+  }
+}
+const unknownBody = { slug: "not-a-slug", op: "not-an-op", confirm: true };
+assert.equal(fraggateCallTier(unknownBody).unknown, true);
+assert.equal((await http(gated, "POST", "/v1/fraggate/call", unknownBody, readHeaders)).data.code, TOOL_OUT_OF_SCOPE);
+assert.equal((await http(gated, "POST", "/v1/fraggate/call", unknownBody, writeHeaders)).data.code, TOOL_OUT_OF_SCOPE);
+assert.notEqual((await http(gated, "POST", "/v1/fraggate/call", unknownBody, opHeaders)).data.code, TOOL_OUT_OF_SCOPE);
+console.log(`dispatch checks ${dispatchChecked}`);
+
+const learnBefore = (await storeFor(gated).loadRecords("learn")).length;
+for (const path of ["/v1/memory/calibrate", "/v1/memory/resolve", "/v1/memory/rebuild-index"]) {
+  const readMem = await http(gated, "POST", path, { subject: "scope", fact: "no write" }, readHeaders);
+  assert.equal(readMem.data.code, TOOL_OUT_OF_SCOPE, path);
+}
+assert.equal((await storeFor(gated).loadRecords("learn")).length, learnBefore);
+for (const path of ["/v1/memory/calibrate", "/v1/memory/resolve"]) {
+  const writeMem = await http(gated, "POST", path, { subject: "scope", fact: "write may try" }, writeHeaders);
+  assert.notEqual(writeMem.data.code, TOOL_OUT_OF_SCOPE, path);
+  assert.notEqual(writeMem.status, 401, path);
+}
+const writeRebuild = await http(gated, "POST", "/v1/memory/rebuild-index", {}, writeHeaders);
+assert.equal(writeRebuild.data.code, TOOL_OUT_OF_SCOPE);
+const adminRebuild = await http(gated, "POST", "/v1/memory/rebuild-index", {}, opHeaders);
+assert.notEqual(adminRebuild.data.code, TOOL_OUT_OF_SCOPE);
+for (const path of ["/v1/mesh/heartbeat", "/v1/mesh/broadcast"]) {
+  const readMesh = await http(gated, "POST", path, { node_id: "scope-beat-1", hash: "ab".repeat(32) }, readHeaders);
+  assert.equal(readMesh.data.code, TOOL_OUT_OF_SCOPE, path);
+  const writeMesh = await http(gated, "POST", path, { node_id: "scope-beat-1", hash: "ab".repeat(32), confirm: true }, writeHeaders);
+  assert.notEqual(writeMesh.data.code, TOOL_OUT_OF_SCOPE, path);
+  assert.notEqual(writeMesh.data.code, CONFIRM_REQUIRED, path);
 }
 
 const readJoin = await http(gated, "POST", "/v1/mesh/join", { product: "foldlock", node_id: "read-scope-join" }, readHeaders);
@@ -427,8 +510,12 @@ const mutants = [
     assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
   }],
   ["mcp-call", async () => {
-    const res = sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: { slug: "foldlock", op: "health", confirm: true } }, readHeaders));
+    const res = sc(await mcp(gated, "tools/call", { name: "fraggate_call", arguments: { slug: "mesh", op: "leave", confirm: true, payload: { node_id: "mcp-mut" } } }, readHeaders));
     assert.equal(res.code, TOOL_OUT_OF_SCOPE);
+  }],
+  ["fraggate-op-tier", async () => {
+    const res = await http(gated, "POST", "/v1/fraggate/call", { slug: "mesh", op: "leave", confirm: true, payload: { node_id: "tier-mut" } }, writeHeaders);
+    assert.equal(res.data.code, TOOL_OUT_OF_SCOPE);
   }],
   ["mesh:mesh_join", async () => {
     const res = await http(gated, "POST", "/v1/mesh/join", { product: "foldlock", node_id: "mutant-join" }, readHeaders);
@@ -481,6 +568,16 @@ const longRow = (await storeFor(anonEnv).loadRecords("refusals")).find((row) => 
 assert.ok(longRow);
 assert.equal(longRow.refusal.requested_tool.length, 128);
 assert.equal(JSON.stringify(longRow).includes(longName), false);
+assert.equal(await boundRequestedTool("   \n\t"), null);
+const blankReceipt = await sealRefusal(storeFor(anonEnv), {
+  code: CONFIRM_REQUIRED,
+  tool: "fraggate_call",
+  args: {},
+  minuteBucket: 10,
+  extra: { requested_tool: "   ", risk_tier: RISK_LOW },
+});
+assert.equal(blankReceipt.requested_tool, undefined);
+assert.equal(JSON.stringify(blankReceipt).includes("requested_tool"), false);
 
 const fixture = JSON.parse(readFileSync(new URL("../fixtures/session-receipt-chain.json", import.meta.url), "utf8"));
 assert.equal((await verifyChainStrict(fixture.receipts)).ok, true, "older receipts stay valid");
@@ -498,5 +595,26 @@ assert.match(paper, /not live/);
 assert.match(paper, /Paid satellite stays HELD/);
 assert.match(paper, /Cap-7 is not ICANN/);
 assert.equal(paper.includes("LIVE"), false);
+
+const here = dirname(fileURLToPath(import.meta.url));
+const bundled = [];
+const seen = new Set();
+function walkProduction(abs) {
+  if (seen.has(abs) || !abs.endsWith(".js") || !existsSync(abs)) return;
+  seen.add(abs);
+  const text = readFileSync(abs, "utf8");
+  bundled.push(text);
+  const spec = /(?:from\s+|import\s*\(\s*)["'](\.[^"']+)["']/g;
+  let match;
+  while ((match = spec.exec(text))) {
+    const next = match[1].endsWith(".js") ? match[1] : `${match[1]}.js`;
+    walkProduction(resolve(dirname(abs), next));
+  }
+}
+walkProduction(resolve(here, "../src/index.js"));
+const bundleText = bundled.join("\n");
+assert.equal(bundleText.includes("setScopeMutant"), false);
+assert.equal(bundleText.includes("setTestCostTool"), false);
+assert.ok(bundleText.includes("scopeMutantSkips"));
 
 console.log("verify-tool-scope: ok");

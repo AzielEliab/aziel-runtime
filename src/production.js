@@ -232,14 +232,11 @@ function trimmedSecret(raw) {
 }
 
 /**
- * Test-only. A set id skips that one scope door so a probe can prove the
- * door's check is what makes the refusal. Unset in production.
+ * A probe id skips that one scope door. The setter lives in a test module
+ * the worker entry does not import. Unset, every door stays closed.
  */
-let scopeMutant = null;
-export function setScopeMutant(id) {
-  scopeMutant = id || null;
-}
 export function scopeMutantSkips(id) {
+  const scopeMutant = globalThis[Symbol.for("aziel.scopeMutant")] || null;
   return scopeMutant != null && (scopeMutant === id || scopeMutant === "*");
 }
 

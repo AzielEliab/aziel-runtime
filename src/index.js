@@ -5048,11 +5048,14 @@ async function handleRequest(request, env, ctx) {
         }
       }
       let meshRole = "";
-      if (
-        request.method === "POST" &&
-        (url.pathname === "/v1/mesh/join" || url.pathname === "/v1/mesh/leave")
-      ) {
-        const meshTool = url.pathname.endsWith("/join") ? "mesh_join" : "mesh_leave";
+      const meshScoped = {
+        "/v1/mesh/join": "mesh_join",
+        "/v1/mesh/leave": "mesh_leave",
+        "/v1/mesh/heartbeat": "mesh_heartbeat",
+        "/v1/mesh/broadcast": "mesh_broadcast",
+      }[url.pathname];
+      if (request.method === "POST" && meshScoped) {
+        const meshTool = meshScoped;
         const { extractRuntimeToken, scopeMutantSkips } = await import("./production.js");
         const presented = extractRuntimeToken(request);
         const authHeader = request.headers.get("authorization") || request.headers.get("x-aziel-runtime-token") || "";
@@ -5072,13 +5075,13 @@ async function handleRequest(request, env, ctx) {
               json({ ...blocked.body, ...confirmConsentHonesty() }, blocked.status, authorityLinkHeaders(origin, url.pathname)),
             );
           }
-          const { effectiveScope, SCOPE_OPERATOR, scopeRefuseEnvelope, CONFIRM_REQUIRED } = await import("./tool-scope.js");
+          const { effectiveScope, SCOPE_OPERATOR, scopeRefuseEnvelope, CONFIRM_REQUIRED, riskTierFor, RISK_HIGH } = await import("./tool-scope.js");
           const who = effectiveScope(request, env);
           if (who.scope !== SCOPE_OPERATOR && payload.confirm !== true) {
             const body = scopeRefuseEnvelope({
               code: CONFIRM_REQUIRED,
               requested_tool: meshTool,
-              risk_tier: meshTool === "mesh_leave" ? "high_risk" : "low_risk_write",
+              risk_tier: riskTierFor(meshTool) || RISK_HIGH,
               cost_incurring: false,
             });
             return asHead(request, json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)));
@@ -5158,12 +5161,19 @@ async function handleRequest(request, env, ctx) {
         "/v1/memory/rebuild-index": "rebuild-index",
       };
       if (memPost[memPath] && request.method === "POST") {
-        if (memPath === "/v1/memory/observe" && !(await import("./production.js")).scopeMutantSkips("memory-observe")) {
+        const memTool = {
+          "/v1/memory/observe": "memory_observe",
+          "/v1/memory/resolve": "memory_resolve",
+          "/v1/memory/calibrate": "memory_calibrate",
+          "/v1/memory/recall": "memory_recall",
+        }[memPath];
+        const skipMem = memPath === "/v1/memory/observe" && (await import("./production.js")).scopeMutantSkips("memory-observe");
+        if (!skipMem && memTool) {
           const scopeGuard = await import("./receipt-guard.js");
           const blocked = await scopeGuard.refuseIfOutOfScope({
             store: env && env.CHAINLOCK ? storeFor(env) : null,
             request,
-            name: "memory_observe",
+            name: memTool,
             args: payload,
             schemaHash: await toolsSchemaHash(),
             env,
@@ -5172,6 +5182,23 @@ async function handleRequest(request, env, ctx) {
             return asHead(
               request,
               json({ ...blocked.body, ...confirmConsentHonesty() }, blocked.status, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+        }
+        if (!skipMem && memPath === "/v1/memory/rebuild-index") {
+          const { effectiveScope, SCOPE_OPERATOR, scopeRefuseEnvelope, TOOL_OUT_OF_SCOPE } = await import("./tool-scope.js");
+          const presented = (await import("./production.js")).extractRuntimeToken(request);
+          const authHeader = request.headers.get("authorization") || request.headers.get("x-aziel-runtime-token") || "";
+          if ((presented || String(authHeader).trim()) && effectiveScope(request, env).scope !== SCOPE_OPERATOR) {
+            const body = scopeRefuseEnvelope({
+              code: TOOL_OUT_OF_SCOPE,
+              requested_tool: "memory_rebuild_index",
+              risk_tier: "high_risk",
+              cost_incurring: false,
+            });
+            return asHead(
+              request,
+              json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)),
             );
           }
         }
