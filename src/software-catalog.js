@@ -644,7 +644,7 @@ export function softwareCatalog(origin, products, extra = {}) {
     author: "Aziel Eliab",
     identity: "Aziel Eliab",
     author_id: AUTHOR_ID,
-    search_association: searchAssociationField(base),
+    search_association: searchAssociationField(base, extra.env),
     version: extra.runtimeVersion || extra.version || null,
     suite_calling_name: extra.calling_name || "Aziel Runtime",
     suite_calling_slug: extra.calling_slug || "aziel-runtime",
