@@ -40,6 +40,7 @@ import { newIssuerKey } from "../src/issuer-append.js";
 import { applyPause, applyResume } from "../src/resume-anchor.js";
 import { RUNTIME_VERSION } from "../src/runtime-api.js";
 import {
+  appendReceipt,
   applyAer,
   applyArtifactChange,
   applyAuditHealth,
@@ -287,7 +288,11 @@ const badAnomaly = {
   finding_hash: "ab".repeat(32),
 };
 ok(redactRecord({ payload: { intent: { credential_anomaly: badAnomaly } } }).payload.intent.credential_anomaly == null, "anomaly class list is closed");
-ok(hasTokenText(jwt) && hasTokenText("ghp_abcdefghijklmnopqrst") && hasTokenText("github_pat_11AAAAAAA") && hasTokenText("gho_aaaaaaaa") && hasTokenText("glpat-aaaaaaaa") && hasTokenText("sk_live_aaaaaaaa") && hasTokenText("-----BEGIN PRIVATE KEY-----"), "token text covers the extra prefixes");
+ok(hasTokenText(jwt) && hasTokenText("ghp_abcdefghijklmnopqrst") && hasTokenText("github_pat_11AAAAAAA") && hasTokenText("gho_aaaaaaaa") && hasTokenText("glpat-aaaaaaaa") && hasTokenText("sk_live_ab") && hasTokenText("SK_LIVE_ab") && hasTokenText("-----BEGIN PRIVATE KEY-----") && hasTokenText("----BEGIN RSA PRIVATE KEY----"), "token text covers the extra prefixes");
+ok(hasTokenText("bearer aaaaaaaa") && hasTokenText("BEARER aaaaaaaa") && hasTokenText("Basic dG9rZW4=") && hasTokenText("ghp_\u200babcdefghijklmnopqrst") && hasTokenText("\uFF47hp_abcdefghijklmnopqrst"), "token text folds case and format characters");
+ok(hasTokenText("-----BEGIN PUBLIC KEY-----") === false && hasTokenText("----BEGIN PUBLIC KEY----") === false, "public key headers stay");
+ok(isTaintedKey("tokens_used") === false && isTaintedKey("max_tokens") === false, "token counters stay");
+ok(isTaintedKey("api_keys") && isTaintedKey("private_keys") && isTaintedKey("passphrases") && isTaintedKey("seeds") && isTaintedKey("jwts"), "plural secret stems are tainted");
 ok(isTaintedKey("authorization") === true && isTaintedKey("authorizationHeader") === true, "authorization itself stays tainted");
 ok(isTaintedKey("tr\u2066ust") === false || isTaintedKey("secret\u2066Key"), "format characters do not hide a secret name");
 ok(normalizeTaintKey("secret\u2066Key") === "secretkey" && normalizeTaintKey("a\u061Cc") === "ac" && isTaintedKey("email\u{E0020}address"), "bidi and tag characters fold away");
@@ -788,6 +793,26 @@ async function commitPlain(session, when, payload) {
   const writers = [...new Set([...read("src/session-core.js").matchAll(/appendReceipt\(\s*session,\s*"([a-z_]+)"/g), ...read("src/resume-anchor.js").matchAll(/appendReceipt\(\s*session,\s*"([a-z_]+)"/g)].map((m) => m[1]))].sort();
   const missing = writers.filter((event) => !seen.has(event));
   ok(missing.length === 0, "every writer exported: " + missing.join(","));
+}
+
+{
+  const token = "ghp_abcdefghijklmnopqrst";
+  const labeled = openSession({ id: newSessionId(), now: "2026-12-02T22:00:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(labeled, "2026-12-02T22:00:00.000Z");
+  await appendReceipt(labeled, "policy", { before: null, after: labeled.policy, labels: [token] }, "2026-12-02T22:00:01.000Z");
+  await applyClose(labeled, "2026-12-02T22:00:02.000Z");
+  const labeledTip = { chain: "session:" + labeled.id, seq: labeled.receipts.length, hash: labeled.receipts.at(-1).hash };
+  const labeledExport = await buildReceiptProof({ receipts: labeled.receipts, seq: "2", sealed: true, tip: labeledTip, anchor: ANCHOR });
+  ok(labeledExport.ok === false && labeledExport.code === "PROOF-REDACT", "array token refuses export " + (labeledExport.code || ""));
+  ok(!JSON.stringify(labeledExport).includes(token), "array token is not in the export response");
+  const keyed = openSession({ id: newSessionId(), now: "2026-12-02T22:10:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(keyed, "2026-12-02T22:10:00.000Z");
+  await appendReceipt(keyed, "policy", { before: null, after: keyed.policy, [token]: "desk" }, "2026-12-02T22:10:01.000Z");
+  await applyClose(keyed, "2026-12-02T22:10:02.000Z");
+  const keyedTip = { chain: "session:" + keyed.id, seq: keyed.receipts.length, hash: keyed.receipts.at(-1).hash };
+  const keyedExport = await buildReceiptProof({ receipts: keyed.receipts, seq: "2", sealed: true, tip: keyedTip, anchor: ANCHOR });
+  ok(keyedExport.ok === false && keyedExport.code === "PROOF-REDACT", "token key name refuses export");
+  ok(!JSON.stringify(keyedExport).includes(token), "token key name is not in the export response");
 }
 
 async function stampFacts(facts) {

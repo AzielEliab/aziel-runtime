@@ -41,9 +41,17 @@ const EXACT = new Set([
   "signingkey",
   "pkcs8",
   "apikey",
+  "apikeys",
+  "privatekey",
+  "privatekeys",
+  "passphrase",
+  "passphrases",
+  "seed",
+  "seeds",
   "cookie",
   "setcookie",
   "jwt",
+  "jwts",
   "email",
   "emailaddress",
   "hmac",
@@ -88,6 +96,11 @@ const SEGMENT = new Set([
   "token",
   "tokens",
   "jwt",
+  "jwts",
+  "apikeys",
+  "privatekeys",
+  "passphrases",
+  "seeds",
   "cookie",
   "seed",
   "bearer",
@@ -126,6 +139,12 @@ const DIGIT_STEMS = new Set([
   "pwd",
   "token",
   "tokens",
+  "jwt",
+  "jwts",
+  "apikeys",
+  "privatekeys",
+  "passphrases",
+  "seeds",
   "secret",
   "jwt",
   "pem",
@@ -193,6 +212,11 @@ const SUFFIX = [
   "email",
   "emails",
   "phones",
+  "jwts",
+  "apikeys",
+  "privatekeys",
+  "passphrases",
+  "seeds",
   "hmac",
   "mnemonic",
   "seed",
@@ -217,17 +241,18 @@ const SUFFIX = [
 ];
 
 const TOKEN_TEXT = Object.freeze([
-  /Bearer\s+[A-Za-z0-9\-._~+/]{8,}/,
-  /\bsk-[A-Za-z0-9]{8,}\b/,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
-  /\bghp_[A-Za-z0-9]{8,}\b/,
-  /\bgithub_pat_[A-Za-z0-9_]{8,}/,
-  /\bgho_[A-Za-z0-9_]{8,}/,
-  /\bglpat-[A-Za-z0-9_-]{8,}/,
-  /\bsk_live_[A-Za-z0-9]{8,}/,
-  /-----BEGIN [A-Z0-9 ]+-----/,
-  /\bAKIA[0-9A-Z]{16}\b/,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}/,
+  /bearer\s+[a-z0-9\-._~+/]{8,}/,
+  /basic\s+[a-z0-9+/=]{4,}/,
+  /\bsk-[a-z0-9]{8,}\b/,
+  /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/,
+  /\bghp_[a-z0-9]{8,}\b/,
+  /\bgithub_pat_[a-z0-9_]{8,}/,
+  /\bgho_[a-z0-9_]{8,}/,
+  /\bglpat-[a-z0-9_-]{8,}/,
+  /\bsk_live_[a-z0-9]{1,}/,
+  /-{4,5}begin (?!public key\b)[a-z0-9 ]+-{4,5}/,
+  /\bakia[0-9a-z]{16}\b/,
+  /\bxox[baprs]-[a-z0-9-]{10,}/,
 ]);
 
 function folded(key) {
@@ -273,6 +298,7 @@ export function isTaintedKey(key) {
   const parts = segmentsOf(key);
   if (!parts.length) return false;
   const name = parts.join("");
+  if (name === "tokensused" || name === "maxtokens") return false;
   if (parts.length > 1 && ["hash", "sha256", "digest", "present", "len", "bytes", "count", "mode"].includes(parts[parts.length - 1])) return false;
   for (const part of parts) {
     const stem = withoutTrailingDigits(part);
@@ -296,6 +322,12 @@ export function isTaintedKey(key) {
 
 /** True when text still carries a secret-shaped token. */
 export function hasTokenText(text) {
-  const s = String(text || "");
+  const s = String(text || "")
+    .normalize("NFKC")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "")
+    .toLowerCase();
   return TOKEN_TEXT.some((re) => re.test(s));
 }

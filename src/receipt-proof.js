@@ -169,19 +169,23 @@ export function redactRecord(value) {
 function collectTaint(value) {
   const bag = { username: null, secret: null, overflow: false };
   const result = limited(value, (node, depth, rec, path) => {
+    if (typeof node === "string") {
+      if (hasTokenText(node)) bag.secret = "value";
+      return null;
+    }
     if (Array.isArray(node)) {
       for (const item of node) rec(item, depth + 1, path);
       return null;
     }
     if (!node || typeof node !== "object") return null;
     for (const key of Object.keys(node)) {
+      if (hasTokenText(key)) bag.secret = key;
       const next = path.concat(normalizeTaintKey(key));
       if (node[key] != null) {
         const norm = next[next.length - 1];
         const kept = schemaKept(next, node[key]);
         if (norm === "username" || norm === "submittinguser" || norm === "offlineusername") bag.username = key;
         else if (isTaintedKey(key) && !kept) bag.secret = key;
-        if (!kept && typeof node[key] === "string" && hasTokenText(node[key])) bag.secret = key;
       }
       rec(node[key], depth + 1, next);
     }

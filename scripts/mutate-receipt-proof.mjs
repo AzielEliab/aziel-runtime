@@ -22,7 +22,6 @@ const mutants = [
   ["proof", "(hextets[0] & 0xffc0) === 0xfe80", "false"],
   ["proof", "a === 100 && b >= 64 && b <= 127", "false"],
   ["taint", "return SUFFIX.some((suffix) => name.endsWith(suffix));", "return false;"],
-  ["proof", 'typeof node[key] === "string" && hasTokenText(node[key])', "false"],
   ["proof", "a === 0 || a === 10 || a === 127", "false"],
   ["proof", "a === 169 && b === 254", "false"],
   ["proof", "a === 172 && b >= 16 && b <= 31", "false"],
@@ -60,8 +59,11 @@ const mutants = [
   ["proof", "row.paths.includes(full)", "full.endsWith(row.name)"],
   ["proof", "&& value.established === true", ""],
   ["proof", "&& classList(value.out_of_baseline)", ""],
-  ["taint", "/\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}/,", "/(?!)/,"],
-  ["taint", "/\\bghp_[A-Za-z0-9]{8,}\\b/,", "/(?!)/,"],
+  ["taint", "/\\beyj[a-z0-9_-]{8,}\\.[a-z0-9_-]{8,}\\.[a-z0-9_-]{8,}/,", "/(?!)/,"],
+  ["taint", "/\\bghp_[a-z0-9]{8,}\\b/,", "/(?!)/,"],
+  ["taint", ".toLowerCase();\n  return TOKEN_TEXT", ";\n  return TOKEN_TEXT"],
+  ["proof", "if (hasTokenText(node)) bag.secret = \"value\";", ""],
+  ["proof", "if (hasTokenText(key)) bag.secret = key;", ""],
   ["taint", '"email",\n  "emails",\n  "password",', '"email",\n  "password",'],
 ];
 
