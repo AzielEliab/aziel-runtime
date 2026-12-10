@@ -313,10 +313,14 @@ export function requestSentence(meta) {
   return `${meta.method} ${meta.path} was accepted by the runtime.`;
 }
 
-/** 400, 401, and 503 are refusals. Their public sentence does not say they were recorded. */
-export function requestSentenceForStatus(meta, http) {
+/**
+ * A refused verdict, including any HTTP status of 400 or above, uses a neutral
+ * request sentence. 400, 401, and 503 still must not say the refusal was recorded.
+ */
+export function requestSentenceForStatus(meta, http, verdict) {
   const n = Number(http) || 0;
-  if (TRANSPORT_REFUSAL_STATUS.has(n)) {
+  const outcome = verdict && typeof verdict === "object" ? verdict.verdict : "";
+  if (outcome === "refused" || n >= 400) {
     return `${meta.method || "POST"} ${meta.path || "/runtime"} was refused.`;
   }
   return requestSentence(meta);
@@ -357,16 +361,35 @@ function safeCode(value) {
   return SAFE_CODE.test(raw) ? raw : "";
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isEngineRefusal(node) {
+  return isPlainObject(node) && (node.ok === false || node.refused === true);
+}
+
+/** REST door: result.ok / result.refused. MCP door: structuredContent.result.result. */
+function nestedEngineRefusal(node) {
+  if (!isPlainObject(node)) return null;
+  const inner = node.result;
+  if (isEngineRefusal(inner)) return inner;
+  if (isPlainObject(inner) && isEngineRefusal(inner.result)) return inner.result;
+  return null;
+}
+
 function refusalFromRpcItem(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
-  const data = item.data && typeof item.data === "object" && !Array.isArray(item.data) ? item.data : null;
-  const rpcError = item.error && typeof item.error === "object" && !Array.isArray(item.error) ? item.error : null;
-  const errorData = rpcError && rpcError.data && typeof rpcError.data === "object" && !Array.isArray(rpcError.data) ? rpcError.data : null;
-  const structured = item.result && item.result.structuredContent && typeof item.result.structuredContent === "object"
-    ? item.result.structuredContent
-    : null;
-  const nested = structured && structured.result && typeof structured.result === "object" ? structured.result : null;
+  if (!isPlainObject(item)) return null;
+  const data = isPlainObject(item.data) ? item.data : null;
+  const rpcError = isPlainObject(item.error) ? item.error : null;
+  const errorData = rpcError && isPlainObject(rpcError.data) ? rpcError.data : null;
+  const structured = item.result && isPlainObject(item.result.structuredContent) ? item.result.structuredContent : null;
+  const nested = structured && isPlainObject(structured.result) ? structured.result : null;
+  const restInner = nestedEngineRefusal(item);
+  const mcpInner = nestedEngineRefusal(structured);
   const code =
+    safeCode(restInner && restInner.code) ||
+    safeCode(mcpInner && mcpInner.code) ||
     safeCode(errorData && errorData.code) ||
     safeCode(data && data.code) ||
     safeCode(structured && structured.code) ||
@@ -380,7 +403,9 @@ function refusalFromRpcItem(item) {
     item.ok === false ||
     item.isError === true ||
     (structured && structured.ok === false) ||
-    (nested && nested.ok === false);
+    (nested && nested.ok === false) ||
+    restInner != null ||
+    mcpInner != null;
   if (!refused) return null;
   return { refused: true, code };
 }
@@ -570,7 +595,7 @@ export function classifyCorpusAppend(status, json, corpusHash) {
   const body = json && typeof json === "object" ? json : {};
   const isolated = body.isolated === true || (body.receipt && body.receipt.isolated === true);
   const returned = peekJsonHash(body);
-  const hashMatch = !returned || returned === corpusHash;
+  const hashMatch = Boolean(returned) && returned === corpusHash;
   const base = {
     status: http,
     hash: corpusHash,
@@ -582,6 +607,7 @@ export function classifyCorpusAppend(status, json, corpusHash) {
     refused: false,
     skipped: false,
     schema_refused: false,
+    unconfirmed: false,
     receipt: body.receipt || null,
     refuse: body.refuse || body.error || null,
   };
@@ -590,6 +616,18 @@ export function classifyCorpusAppend(status, json, corpusHash) {
   }
   if (isolated) {
     return { ...base, ok: false, verified: hashMatch, refuse: body.refuse || "isolated" };
+  }
+  if (body.ok === true && (http === 200 || http === 201) && !returned) {
+    return {
+      ...base,
+      ok: false,
+      published: false,
+      verified: false,
+      principal_chain: false,
+      unconfirmed: true,
+      hash_match: false,
+      refuse: "hash-unconfirmed",
+    };
   }
   if (body.ok === true && (http === 200 || http === 201) && hashMatch) {
     return { ...base, ok: true, published: true, verified: true, principal_chain: true, refuse: null };
@@ -739,7 +777,7 @@ export async function mintFromHttp(request, response, extra = {}) {
   const mcp_method = canonicalMcpMethod(extra.mcp_method);
   return mintActReceipt({
     previous_hash: extra.previous_hash,
-    request: requestSentenceForStatus({ surface, path, method, tool, mcp_method }, verdict.http),
+    request: requestSentenceForStatus({ surface, path, method, tool, mcp_method }, verdict.http, verdict),
     output: outputSentenceFromVerdict(verdict),
     event: {
       surface,

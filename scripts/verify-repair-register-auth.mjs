@@ -322,6 +322,145 @@ for (const http of [400, 401, 503]) {
 }
 assert.equal(requestSentenceForStatus({ method: "POST", path: "/v1/session/open", surface: "http" }, 401).includes("recorded"), false);
 
+const errorOnly = applicationVerdict(200, {
+  jsonrpc: "2.0",
+  id: 9,
+  error: { code: -32603, message: "Internal error" },
+});
+assert.equal(errorOnly.verdict, "refused");
+
+const isErrorOnly = applicationVerdict(200, {
+  jsonrpc: "2.0",
+  id: 10,
+  result: { isError: true, content: [{ type: "text", text: "no" }] },
+});
+assert.equal(isErrorOnly.verdict, "refused");
+
+const laterBatch = applicationVerdict(200, [
+  { jsonrpc: "2.0", id: 1, result: { ok: true } },
+  { jsonrpc: "2.0", id: 2, error: { code: -32602, message: "Unknown tool" } },
+]);
+assert.equal(laterBatch.verdict, "refused");
+
+const recordedPosts = [];
+await appendActReceipt(
+  { RECEIPT_APPEND_TOKEN: "append-token" },
+  {
+    request: "MESH-VAULT lite recorded POST /v1/mesh/join.",
+    output: "The runtime recorded an outcome.",
+    previous_hash: ZERO_HASH,
+    event: { surface: "http", path: "/v1/session/open", method: "POST", status: 401, tool: "" },
+  },
+  async (_url, init) => {
+    const posted = JSON.parse(init.body);
+    recordedPosts.push(posted);
+    return new Response(JSON.stringify({ ok: true, receipt: { hash: posted.hash } }), { status: 200 });
+  },
+);
+assert.equal(recordedPosts.length, 1);
+assert.equal(/\brecorded\b/i.test(recordedPosts[0].action), false);
+assert.equal(/\brecorded\b/i.test(recordedPosts[0].output), false);
+assert.match(recordedPosts[0].action, /was refused/);
+assert.match(recordedPosts[0].output, /^Refused/);
+
+const missingHash = await appendActReceipt(
+  { RECEIPT_APPEND_TOKEN: "append-token" },
+  {
+    request: action,
+    output,
+    previous_hash: ZERO_HASH,
+    event: { surface: "fraggate", path: "/v1/fraggate/call", method: "POST", status: 200, tool: "fraggate_call" },
+  },
+  async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+);
+assert.equal(missingHash.published, false);
+assert.equal(missingHash.unconfirmed, true);
+assert.equal(missingHash.principal_chain, false);
+assert.equal(missingHash.hash_match, false);
+assert.equal(missingHash.ok, false);
+
+const latticeMint = await mintFromHttp(
+  new Request(origin + "/v1/lattice/wrap", { method: "POST" }),
+  new Response(JSON.stringify({ ok: false, code: "LATTICE-REMOTE-OFF" }), { status: 403 }),
+);
+assert.match(latticeMint.request, /was refused/);
+assert.doesNotMatch(latticeMint.request, /accepted/);
+assert.match(latticeMint.output, /Refused LATTICE-REMOTE-OFF/);
+
+const rateMint = await mintFromHttp(
+  new Request(origin + "/v1/fraggate/call", { method: "POST" }),
+  new Response(JSON.stringify({ ok: false, code: "RATE-DEGRADED" }), { status: 429 }),
+);
+assert.match(rateMint.request, /was refused/);
+assert.doesNotMatch(rateMint.request, /executed/);
+assert.doesNotMatch(rateMint.request, /accepted/);
+assert.match(rateMint.output, /Refused RATE-DEGRADED/);
+
+async function mintedDoor(path, body) {
+  const raw = JSON.stringify(body);
+  const res = await handler(
+    new Request(origin + path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: raw,
+    }),
+    envWith({}),
+  );
+  const data = await res.clone().json();
+  const minted = await mintFromHttp(
+    new Request(origin + path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: raw,
+    }),
+    res,
+  );
+  return { status: res.status, data, minted };
+}
+
+const restDoor = await mintedDoor("/v1/fraggate/call", { slug: "azhub", op: "place_module", payload: {} });
+assert.equal(restDoor.status, 200);
+assert.equal(restDoor.data.ok, true);
+assert.equal(restDoor.data.code, "FG-OK");
+assert.equal(restDoor.data.result.ok, false);
+assert.equal(restDoor.data.result.refused, true);
+assert.equal(restDoor.data.result.code, "AIH-REGION-REQUIRED");
+assert.equal(restDoor.minted.event.verdict, "refused");
+assert.match(restDoor.minted.output, /Refused AIH-REGION-REQUIRED/);
+assert.doesNotMatch(restDoor.minted.output, /Accepted/);
+assert.match(restDoor.minted.request, /was refused/);
+assert.doesNotMatch(restDoor.minted.request, /executed/);
+assert.doesNotMatch(restDoor.minted.request, /accepted/);
+
+const mcpDoor = await mintedDoor("/mcp", {
+  jsonrpc: "2.0",
+  id: 7,
+  method: "tools/call",
+  params: {
+    name: "fraggate_call",
+    arguments: { slug: "azhub", op: "place_module", confirm: true, payload: {} },
+  },
+});
+assert.equal(mcpDoor.status, 200);
+const mcpInner = mcpDoor.data.result.structuredContent.result.result;
+assert.equal(mcpDoor.data.result.structuredContent.result.ok, true);
+assert.equal(mcpDoor.data.result.structuredContent.result.code, "FG-OK");
+assert.equal(mcpDoor.data.result.isError, false);
+assert.equal(mcpInner.ok, false);
+assert.equal(mcpInner.refused, true);
+assert.equal(mcpInner.code, "AIH-REGION-REQUIRED");
+assert.equal(mcpDoor.minted.event.verdict, "refused");
+assert.match(mcpDoor.minted.output, /Refused AIH-REGION-REQUIRED/);
+assert.doesNotMatch(mcpDoor.minted.output, /Accepted/);
+assert.match(mcpDoor.minted.request, /was refused/);
+
+const healthDoor = await mintedDoor("/v1/fraggate/call", { slug: "peacelock", op: "health", payload: {} });
+assert.equal(healthDoor.status, 200);
+assert.equal(healthDoor.data.ok, true);
+assert.equal(healthDoor.data.code, "FG-OK");
+assert.equal(healthDoor.minted.event.verdict, "accepted");
+assert.match(healthDoor.minted.output, /^Accepted/);
+
 // --- SEC-009, SEC-017 ---
 resetAzhubStore();
 const iso = envWith({ RUNTIME_TOKEN: TOKEN, USES: { get: async () => null, put: async () => {} } });
