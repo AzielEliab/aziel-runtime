@@ -50,6 +50,7 @@ const VERSION_RE = /^[A-Za-z0-9._:+-]{1,64}$/;
 const MODEL_ALLOW = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
 const KEY_SHAPED = /^(?:sk|pk|rk|ak|api|key|tok|bearer)[-_]/i;
 export const MAX_SCHEMA_DEPTH = 32;
+export const HARNESS_ADVISORY_CAP = 8;
 export const EXTRA_CANON = Object.freeze([
   "requested_alias",
   "model_id",
@@ -421,8 +422,9 @@ function storedOk(stored) {
 function reportNote(status, checked, recomputed, count) {
   if (status === "mismatch") return "Harness fingerprint mismatch. This spec is not LIVE.";
   if (status === "malformed") return "Harness fingerprint or harness_stored is not usable. This spec is not LIVE.";
-  if (status === "recomputed_match") return "recomputed_match means harness_stored matches the stamp. That is self-consistent only, not an outside check. " + recomputed + " receipt(s). This spec is not LIVE. Production receipts do not carry harness_stored. Production model_id is null.";
-  if (status === "not_recomputed") return "Shape-only. Stamp checked, nothing recomputed (not_recomputed). Not verified. Production retain is false and the MCP initialize instructions exceed " + STORED_MAX + " bytes, so prod receipts carry no harness_stored. This spec is not LIVE.";
+  if (status === "recomputed_match") return "recomputed_match means every receipt was recomputed and harness_stored matches the stamp. That is self-consistent only, not an outside check. " + recomputed + " receipt(s). This spec is not LIVE. Production receipts do not carry harness_stored. Production model_id is null.";
+  if (status === "partial") return "Some receipts were recomputed and later receipts have no stamp. That is partial, not recomputed_match. This spec is not LIVE.";
+  if (status === "not_recomputed") return "Shape-only. Stamp checked, nothing recomputed (not_recomputed). A mismatched stamp fails only when harness_stored is present. With no harness_stored the status stays not_recomputed. Production retain is false and the MCP initialize instructions exceed " + STORED_MAX + " bytes, so prod receipts carry no harness_stored. This spec is not LIVE.";
   return "Harness fingerprint not checked: no stamped receipts in this window (" + count + " receipt(s), checked " + checked + "). Receipts from before this spec are unchanged. This spec is not LIVE.";
 }
 
@@ -479,12 +481,15 @@ export async function checkHarnessFingerprints(receipts) {
     if (changed.length) errors.push({ seq, error: "HARNESS-FINGERPRINT-MISMATCH", changed });
   }
   const flagged = errors.length > 0;
+  const total = list.filter((rec) => rec && typeof rec === "object").length;
   let status = "not_checked";
   if (flagged) {
     status = errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH") ? "mismatch" : "malformed";
-  } else if (checked > 0 && recomputed === checked) status = "recomputed_match";
+  } else if (checked > 0 && recomputed === total && recomputed > 0 && advisory.length === 0) status = "recomputed_match";
+  else if (recomputed > 0) status = "partial";
   else if (checked > 0) status = "not_recomputed";
-  const ok = status === "recomputed_match" ? true : status === "not_checked" || status === "not_recomputed" ? null : false;
+  if (advisory.length > 0 && status === "recomputed_match") status = "partial";
+  const ok = status === "recomputed_match" ? true : status === "not_checked" || status === "not_recomputed" || status === "partial" ? null : false;
   return {
     spec: HARNESS_FINGERPRINT_SPEC,
     rib: "RIB-071",
@@ -500,6 +505,18 @@ export async function checkHarnessFingerprints(receipts) {
     receipts: list.length,
     errors,
     advisory,
-    note: reportNote(status, checked, recomputed, list.length) + (advisory.length ? " A receipt with no fingerprint after a stamped one is noted, not a verify failure. A cold isolate does not stamp." : ""),
+    note: reportNote(status, checked, recomputed, list.length) + (advisory.length ? " Later receipts with no fingerprint are listed in advisory. recomputed_match is withheld." : ""),
+  };
+}
+
+/** Top-level verify summary. The list is capped. The count is the full advisory length. */
+export function harnessAdvisorySummary(report) {
+  const all = report && Array.isArray(report.advisory) ? report.advisory : [];
+  return {
+    harness_status: report && report.status ? report.status : "not_checked",
+    harness_ok: report ? report.ok : null,
+    harness_advisory_count: all.length,
+    harness_advisory_cap: HARNESS_ADVISORY_CAP,
+    harness_advisory: all.slice(0, HARNESS_ADVISORY_CAP),
   };
 }

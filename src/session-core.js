@@ -144,6 +144,7 @@ export const ADDITIVE_RECEIPT_FIELDS = Object.freeze([
   "model_finding",
   "harness_fingerprint", // AZRT-HARNESS-FINGERPRINT-1.0 (RIB-071). Runtime-stamped. Hashes only.
   "harness_stored",
+  "harness_label", // labels for that stamp. Small. Caller extras are stripped before the runtime sets it.
 ]);
 
 export function additiveReceiptFields(src) {
@@ -329,6 +330,8 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { checkHarnessFingerprints } = await import("./harness-fingerprint.js");
   const harness_fingerprint = await checkHarnessFingerprints((receipts || []).filter(Boolean));
   for (const e of harness_fingerprint.errors) errors.push({ seq: e.seq, error: e.error });
+  const { harnessAdvisorySummary } = await import("./harness-fingerprint.js");
+  const harness_summary = harnessAdvisorySummary(harness_fingerprint);
   // RIB-013: the sealed expected-state spec (stamp #1) and every later spec_ref, fail closed.
   const { verifyExpectSpec } = await import("./expect-spec-verify.js");
   const expect_spec = await verifyExpectSpec((receipts || []).filter(Boolean), { hashOf: (r) => r.hash, requireRef: true });
@@ -404,6 +407,7 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     server_drift,
     model_provenance,
     harness_fingerprint,
+    ...harness_summary,
     expect_spec,
     spec_stale,
     issuer_append,

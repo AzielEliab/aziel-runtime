@@ -42,3 +42,5 @@ Verify walks `harness_stored` only to depth 32. Deeper input is `HARNESS-FINGERP
 Not a new MCP tool. `tools/list` is 37. Softwares stay 42. Version stays 2.0.0-rc1.
 
 Cap-7 and `.aziel` strings are names. They are not resolved. Cap-7 is not ICANN. Paid satellite stays HELD.
+
+2026-12-10: `session-do.js` does not register harness inputs, so production Durable Object session receipts are unstamped. `recomputed_match` requires every receipt in the window to have been recomputed. A later receipt with no stamp is `partial` when any receipt was recomputed, and `not_recomputed` when none were. Verify does not report ok true together with `recomputed_match` while an advisory is present. A mismatched stamp fails only when `harness_stored` is present. With no `harness_stored` the status stays `not_recomputed`.

@@ -334,8 +334,9 @@ export async function verifyLedger(ledger = isolateLedger) {
   // RIB-068: version change under one requested alias. Rows with no model fields are skipped.
   const model_provenance = await checkModelVersion(rows);
   // RIB-071: recomputes the harness fingerprint when the prompt or schema was stored.
-  const { checkHarnessFingerprints } = await import("../harness-fingerprint.js");
+  const { checkHarnessFingerprints, harnessAdvisorySummary } = await import("../harness-fingerprint.js");
   const harness_fingerprint = await checkHarnessFingerprints(rows);
+  const harness_summary = harnessAdvisorySummary(harness_fingerprint);
   return {
     ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && harness_fingerprint.ok !== false,
     server_drift_status: server_drift.status,
@@ -347,5 +348,6 @@ export async function verifyLedger(ledger = isolateLedger) {
     model_provenance_note: model_provenance.note,
     model_provenance,
     harness_fingerprint,
+    ...harness_summary,
   };
 }
