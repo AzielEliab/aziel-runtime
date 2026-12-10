@@ -30,13 +30,14 @@ Caps are `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, an
 Every row has `rollout: "canary"`. `canaryGate` holds (`canary` true, `promote` false) unless every one of these is true:
 
 - The ledger verifies by recomputing every body hash. A stored hash field is not enough. `readBudget`, `sealBudgetReport`, and `canaryGate` do not use a verify cache.
-- The tip is the one stored on the ledger when a receipt was sealed (`ledger.tip` and `ledger.sealed_length`). A caller tip is checked only against that stored tip. With no stored tip the gate holds (`tip_unanchored`). A dropped tail still hash-links and does not promote.
+- The caller passes `expected_tip` and `expected_length`. They must match the stored anchor and a fresh verify. Omitting either one holds (`BUDGET-TIP-REQUIRED`). A wrong tip or a wrong length holds (`BUDGET-TIP-MISMATCH`). `ledger.tip` is a same-object record. An append is refused unless that stored tip and `sealed_length` already equal the verified chain, so a dropped tail is not repaired by a later seal. `ledger.tip` is not an external shelf. The caller keeps the external tip and passes it back.
 - The report rows recompute from the chain. A caller-supplied report, including `{ ok: true, rows: [] }`, does not promote.
 - The budget has at least one rate cap. A missing or empty budget is `BUDGET-BAD-BUDGET`. The caps are validated and remain caller-asserted: this module does not seal the caller's budget into the gate.
 - `now` is the caller's evaluation clock. It is validated (safe integer, or a string with `Z` or a numeric offset). A string with no zone is refused, because it would be parsed as local time. The clock stays caller-asserted. This module does not read a wall clock.
 - The version has sealed decisions in the window that contains `now`.
 - No window at or before that clock is over budget, and no later window is over budget either. A later clean window does not clear an earlier breach.
-- The chain is under `DECISION_CHAIN_CAP`, and no minute in the sealed receipts has spent `DECISION_SEAL_CAP`. Past either cap, promotion holds.
+- The chain is under `DECISION_CHAIN_CAP`. That hold applies to every version.
+- The evaluation minute has not spent `DECISION_SEAL_CAP.total`, and this version has not spent `per_version` in that minute. The next minute can promote. One version at its cap does not hold the others. A past minute does not hold promotion forever.
 
 A decision time more than `CLOCK_SKEW_MS` ahead of the seal clock is `BUDGET-BAD-TIME`. A time past the range `Date` can render, including `9e15` and `MAX_SAFE_INTEGER`, is the same code. `window_ms` is a safe integer of milliseconds up to `MAX_WINDOW_MS`. `true` and `"1e3"` are not windows. A malformed gate returns `BUDGET-GATE-HOLD` and does not throw.
 

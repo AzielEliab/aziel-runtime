@@ -154,8 +154,18 @@ export function createLedger() {
     hash_linked: true,
     sealed: true,
     tamper_evident: true,
+    tip: ZERO_HASH,
+    sealed_length: 0,
     receipts: [],
   };
+}
+
+/** Stored tip is a same-object record. An append is allowed only when it matches a fresh verify. */
+function anchorGap(ledger, verified) {
+  if (!verified || verified.ok !== true) return "BUDGET-CHAIN";
+  if (typeof ledger.tip !== "string" || !Number.isSafeInteger(ledger.sealed_length)) return "BUDGET-TIP-UNANCHORED";
+  if (ledger.tip !== verified.tip || ledger.sealed_length !== verified.length) return "BUDGET-TIP-MISMATCH";
+  return null;
 }
 
 function hasExplicitZone(text) {
@@ -545,7 +555,9 @@ export async function verifyDecisionChain(ledger) {
   };
 }
 
-async function append(ledger, fields) {
+async function append(ledger, fields, verified) {
+  const gap = anchorGap(ledger, verified);
+  if (gap) return fail(gap, "the stored tip does not match the verified chain", { chain_ok: gap === "BUDGET-CHAIN" ? false : true });
   const prev = ledger.receipts.length ? ledger.receipts[ledger.receipts.length - 1] : null;
   const body = {
     kind: DECISION_BUDGET_KIND,
@@ -569,7 +581,7 @@ async function append(ledger, fields) {
   ledger.receipts.push(rec);
   ledger.tip = rec.hash;
   ledger.sealed_length = ledger.receipts.length;
-  return rec;
+  return { ok: true, receipt: rec };
 }
 
 function decisionStamp(input) {
@@ -606,6 +618,8 @@ async function recordDecisionLocked(ledger, input) {
   if (!verified.ok) {
     return fail("BUDGET-CHAIN", "sealed chain does not verify", { chain_ok: false, errors: verified.errors });
   }
+  const gap = anchorGap(ledger, verified);
+  if (gap) return fail(gap, "the stored tip does not match the verified chain", { chain_ok: true });
   for (const rec of ledger.receipts) {
     if (!rec || rec.event !== "decision") continue;
     if (decision_id && rec.decision_id === decision_id) {
@@ -626,7 +640,9 @@ async function recordDecisionLocked(ledger, input) {
     policy_checkpoint: decision_class === "checkpoint_miss",
   };
   if (decision_id) fields.decision_id = decision_id;
-  const receipt = await append(ledger, fields);
+  const appended = await append(ledger, fields, verified);
+  if (appended.ok !== true) return appended;
+  const receipt = appended.receipt;
   return {
     ok: true,
     spec: DECISION_BUDGET_SPEC,
@@ -637,8 +653,13 @@ async function recordDecisionLocked(ledger, input) {
   };
 }
 
-export function recordDecision(ledger, input = {}) {
-  if (!ledger || !Array.isArray(ledger.receipts)) return Promise.resolve(fail("BUDGET-BAD-INPUT", "ledger is required"));
+export function recordDecision(ledger, input) {
+  if (input == null || typeof input !== "object" || Array.isArray(input)) {
+    return Promise.resolve(fail("BUDGET-BAD-INPUT", "input is required"));
+  }
+  if (!ledger || typeof ledger !== "object" || !Array.isArray(ledger.receipts)) {
+    return Promise.resolve(fail("BUDGET-BAD-INPUT", "ledger is required"));
+  }
   return serial(ledger, () => recordDecisionLocked(ledger, input));
 }
 
@@ -674,9 +695,7 @@ function requireBudget(input) {
 function promotionBlock(ledger, verified) {
   if (!verified || verified.ok !== true) return { code: "BUDGET-CHAIN" };
   if (verified.length >= DECISION_CHAIN_CAP) return { code: "BUDGET-CHAIN-CAP" };
-  const spent = capExhausted(ledger.receipts);
-  if (spent) return { code: "BUDGET-SEAL-CAP", cap: spent };
-  if (ledger.tip == null || ledger.sealed_length == null) return { tip_unanchored: true };
+  if (typeof ledger.tip !== "string" || !Number.isSafeInteger(ledger.sealed_length)) return { tip_unanchored: true, code: "BUDGET-TIP-UNANCHORED" };
   if (ledger.tip !== verified.tip || ledger.sealed_length !== verified.length) return { code: "BUDGET-TIP-MISMATCH" };
   return null;
 }
@@ -719,8 +738,13 @@ async function readBudgetLocked(ledger, input) {
   return view;
 }
 
-export function readBudget(ledger, input = {}) {
-  if (!ledger || !Array.isArray(ledger.receipts)) return Promise.resolve(fail("BUDGET-BAD-INPUT", "ledger is required"));
+export function readBudget(ledger, input) {
+  if (input == null || typeof input !== "object" || Array.isArray(input)) {
+    return Promise.resolve(fail("BUDGET-BAD-INPUT", "input is required"));
+  }
+  if (!ledger || typeof ledger !== "object" || !Array.isArray(ledger.receipts)) {
+    return Promise.resolve(fail("BUDGET-BAD-INPUT", "ledger is required"));
+  }
   return serial(ledger, () => readBudgetLocked(ledger, input));
 }
 
@@ -739,6 +763,8 @@ async function sealBudgetReportLocked(ledger, input) {
   if (!verified.ok) {
     return fail("BUDGET-CHAIN", "sealed chain does not verify", { chain_ok: false, errors: verified.errors, rows: [] });
   }
+  const gap = anchorGap(ledger, verified);
+  if (gap) return fail(gap, "the stored tip does not match the verified chain", { chain_ok: true, rows: [] });
   const rows = computeBudgetRows(ledger.receipts, windowMs, budget);
   const decisions = ledger.receipts.filter((rec) => rec && rec.event === "decision");
   const decisionTip = decisions.length ? decisions[decisions.length - 1].hash : ZERO_HASH;
@@ -756,7 +782,7 @@ async function sealBudgetReportLocked(ledger, input) {
   if (cap) {
     return fail("BUDGET-SEAL-CAP", "the seal cap for this minute is spent", { chain_ok: true, cap });
   }
-  const receipt = await append(ledger, {
+  const appended = await append(ledger, {
     event: "budget_report",
     ts: stamp.iso,
     ts_ms: stamp.ts,
@@ -767,7 +793,9 @@ async function sealBudgetReportLocked(ledger, input) {
     decision_count: decisions.length,
     decision_tip: decisionTip,
     rows,
-  });
+  }, verified);
+  if (appended.ok !== true) return appended;
+  const receipt = appended.receipt;
   const over = rows.some((row) => row.over_budget === true);
   const empty = rows.length === 0;
   return {
@@ -787,8 +815,13 @@ async function sealBudgetReportLocked(ledger, input) {
 }
 
 /** Seal the read-only report as a receipt. Rows are recomputed here. Caller rows are ignored. */
-export function sealBudgetReport(ledger, input = {}) {
-  if (!ledger || !Array.isArray(ledger.receipts)) return Promise.resolve(fail("BUDGET-BAD-INPUT", "ledger is required"));
+export function sealBudgetReport(ledger, input) {
+  if (input == null || typeof input !== "object" || Array.isArray(input)) {
+    return Promise.resolve(fail("BUDGET-BAD-INPUT", "input is required"));
+  }
+  if (!ledger || typeof ledger !== "object" || !Array.isArray(ledger.receipts)) {
+    return Promise.resolve(fail("BUDGET-BAD-INPUT", "ledger is required"));
+  }
   return serial(ledger, () => sealBudgetReportLocked(ledger, input));
 }
 
@@ -809,12 +842,15 @@ function gateHold(extra = {}) {
 }
 
 /**
- * Fail closed. Promotion needs a verified chain, a seal clock, a non-empty
- * budget, the window that contains that clock, no over-budget window at or
- * before that clock, and an expected tip + length that match the ledger.
- * A caller-supplied report is recomputed from the chain. An empty row list holds.
- * Without the expected tip, a dropped tail or a rewritten chain cannot be
- * ruled out, so the gate holds.
+ * Fail closed. The caller must pass expected_tip and expected_length.
+ * They have to match the stored anchor and a fresh verify of the chain.
+ * ledger.tip is a same-object record. It changes only after an append whose
+ * stored anchor already matched that verify. It is not an external shelf.
+ * Omitting the caller tip does not promote. A wrong caller tip or length holds.
+ * Budget caps and the evaluation clock are validated and stay caller-asserted.
+ * A version at its seal cap is held for that evaluation minute. The next minute
+ * can promote. One version at its cap does not hold every other version.
+ * The chain cap holds every version.
  */
 export async function canaryGate(report, agentVersion, options = {}) {
   try {
@@ -839,19 +875,23 @@ async function decideCanary(report, agentVersion, options = {}) {
   if (windowMs == null) return gateHold({ reason: "window", code: "BUDGET-BAD-WINDOW", agent_version: version });
   const budget = normalizeBudget(opts.budget != null ? opts.budget : report.budget);
   if (!budget) return gateHold({ reason: "budget", code: "BUDGET-BAD-BUDGET", agent_version: version });
-  if (ledger.tip == null || ledger.sealed_length == null) {
+  if (typeof opts.expected_tip !== "string" || !/^[0-9a-f]{64}$/.test(opts.expected_tip) || !Number.isSafeInteger(opts.expected_length)) {
     return gateHold({
-      reason: "tip_unanchored",
+      reason: "tip_required",
+      code: "BUDGET-TIP-REQUIRED",
       tip_unanchored: true,
       agent_version: version,
-      note: "The gate uses the tip stored when the ledger was sealed. A caller tip alone does not promote.",
+      note: "expected_tip and expected_length are required. ledger.tip is not an external shelf.",
     });
   }
-  if (opts.expected_tip != null && opts.expected_tip !== ledger.tip) {
+  if (typeof ledger.tip !== "string" || !Number.isSafeInteger(ledger.sealed_length)) {
+    return gateHold({ reason: "tip_unanchored", code: "BUDGET-TIP-UNANCHORED", tip_unanchored: true, agent_version: version });
+  }
+  if (opts.expected_tip !== ledger.tip) {
     return gateHold({ reason: "caller_tip", code: "BUDGET-TIP-MISMATCH", agent_version: version });
   }
-  if (opts.expected_length != null && opts.expected_length !== ledger.sealed_length) {
-    return gateHold({ reason: "caller_tip", code: "BUDGET-TIP-MISMATCH", agent_version: version });
+  if (opts.expected_length !== ledger.sealed_length) {
+    return gateHold({ reason: "caller_length", code: "BUDGET-TIP-MISMATCH", agent_version: version });
   }
   const verified = await verifyDecisionChain(ledger);
   if (!verified.ok) {
@@ -870,9 +910,19 @@ async function decideCanary(report, agentVersion, options = {}) {
   if (verified.length >= DECISION_CHAIN_CAP) {
     return gateHold({ reason: "chain_cap", code: "BUDGET-CHAIN-CAP", agent_version: version, tip: verified.tip, length: verified.length });
   }
-  const spent = capExhausted(ledger.receipts);
-  if (spent) {
-    return gateHold({ reason: "seal_cap", code: "BUDGET-SEAL-CAP", cap: spent, agent_version: version, tip: verified.tip, length: verified.length });
+  const minuteBucket = sealMinuteCounts(ledger.receipts).get(minuteOf(now));
+  const versionSpent = minuteBucket && (minuteBucket.version.get(version) || 0) >= DECISION_SEAL_CAP.per_version;
+  const totalSpent = minuteBucket && minuteBucket.total >= DECISION_SEAL_CAP.total;
+  if (versionSpent || totalSpent) {
+    return gateHold({
+      reason: "seal_cap",
+      code: "BUDGET-SEAL-CAP",
+      cap: totalSpent ? "total" : "version",
+      agent_version: version,
+      tip: verified.tip,
+      length: verified.length,
+      note: "This hold is the evaluation minute. The next minute can promote. Another version is not held by this version's cap.",
+    });
   }
   const rows = computeBudgetRows(ledger.receipts, windowMs, budget);
   if (canonicalize(rows) !== canonicalize(report.rows)) {
