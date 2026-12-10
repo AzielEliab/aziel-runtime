@@ -273,11 +273,9 @@ export async function appendLedger(record, second = isolateLedger) {
     // AZRT-GOAL-LINK-1.0 / AZRT-CONTEXT-HASH-1.0 / AZRT-SCHEMA-PIN-1.0: current call's additive fields.
     const meta = callMetaLedgerFields();
     for (const [k, v] of Object.entries(meta)) if (record[k] == null) record = { ...record, [k]: v };
-    const modelCore = ["requested_alias", "model_id", "model_version"].filter((key) => record[key] != null && record[key] !== "");
-    if (modelCore.length > 0 && modelCore.length < 3) {
-      record = { ...record };
-      for (const key of ["requested_alias", "model_id", "model_version", "model_basis", "model_finding"]) delete record[key];
-    }
+    record = { ...record };
+    const { stripCaseVariantExtras } = await import("../harness-fingerprint.js");
+    stripCaseVariantExtras(record);
     // RIB-071: stamp only when this isolate has registered inputs. A caller field is dropped.
     // composeLedgerEntry stays additive: a record without the field keeps its old hash.
     // model_id on the fingerprint is the harness self-report, not this record's model_id.

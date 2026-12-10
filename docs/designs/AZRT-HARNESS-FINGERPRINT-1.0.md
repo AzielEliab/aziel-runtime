@@ -27,11 +27,17 @@ Verify:
 |---|---|
 | `not_checked` | no fingerprint in the window |
 | `not_recomputed` | shape-only. Nothing was recomputed. Not verified. |
-| `verified` | every stamped receipt was recomputed from `harness_stored` and matched |
-| `mismatch` | a hash does not match, or a later receipt dropped the fingerprint |
+| `recomputed_match` | every stamped receipt was recomputed from `harness_stored` and matched. Self-consistent with that copy only. Not an outside check. |
+| `mismatch` | a stamp that is present does not match `harness_stored` |
 | `malformed` | the fingerprint shape is bad, or `harness_stored` is not both fields |
 
-`verified` is not used when `recomputed` is 0. Once any receipt in a chain has a fingerprint, a later receipt without one is `HARNESS-FINGERPRINT-MISSING`.
+`recomputed_match` is not used when `recomputed` is 0. A later receipt with no fingerprint is `HARNESS-FINGERPRINT-ABSENT` in `advisory`. Verify stays ok. A cold isolate, including `session-do.js` (it does not register inputs) and `POST /v1/memory/observe` before `tools/list`, does not stamp. Arming is per isolate, not a chain rule.
+
+`schema_hash` (AZRT-SCHEMA-PIN-1.0) is sha256 of `{ spec: "AZRT-SCHEMA-PIN-1.0", tools }`. Callers pin it. `tool_schema_hash` is sha256 of the tools array alone. The pin wraps a spec name around the same tools, so the two digests differ. A tool-text change moves both. Key order moves neither.
+
+Production `model_id` on the fingerprint is null. The harness registration does not name a model. A full provider triple (`requested_alias`, `model_id`, `model_version`) may still sit on the receipt for RIB-068. A partial triple is stored and verify reports `MODEL-PROVENANCE-PARTIAL`. Case-variant extras (`Model_Id`, `modelId`) are dropped. The fingerprint `model_id` is not copied from those extras.
+
+Verify walks `harness_stored` only to depth 32. Deeper input is `HARNESS-FINGERPRINT-TOO-DEEP` and is not hashed. A whitespace-only prompt, `[null]`, or `[[]]` does not arm a stamp.
 
 Not a new MCP tool. `tools/list` is 37. Softwares stay 42. Version stays 2.0.0-rc1.
 

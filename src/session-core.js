@@ -197,11 +197,8 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     delete rest[key];
   }
   for (const key of Object.keys(rest)) rest[key] = redactValue(rest[key]);
-  // A session extra may not plant a lone model_id. The provider triple arrives together.
-  const modelCore = ["requested_alias", "model_id", "model_version"].filter((key) => rest[key] != null && rest[key] !== "");
-  if (modelCore.length > 0 && modelCore.length < 3) {
-    for (const key of ["requested_alias", "model_id", "model_version", "model_basis", "model_finding"]) delete rest[key];
-  }
+  const { stripCaseVariantExtras } = await import("./harness-fingerprint.js");
+  stripCaseVariantExtras(rest);
   // RIB-051: the harness mints issuer_kind. A caller field cannot.
   const { harnessFieldsFor } = await import("./harness-seal.js");
   const harness = harnessFieldsFor(event);

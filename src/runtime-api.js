@@ -1028,7 +1028,7 @@ export function attemptOpenApiSchemas() {
         harness_fingerprint: {
           type: "object",
           description:
-            "RIB-071. Hashes only. system_prompt_hash is the MCP initialize instructions, not an LLM prompt. tool_schema_hash is the canonical tools/list. model_id is self-reported. Not LIVE. Production receipts do not carry harness_stored. Verify says not_recomputed until a stored copy is recomputed.",
+            "RIB-071. Hashes only. system_prompt_hash is the MCP initialize instructions, not an LLM prompt. tool_schema_hash is sha256 of the tools array. schema_hash is sha256 of { spec: AZRT-SCHEMA-PIN-1.0, tools }, so the two digests differ. model_id is self-reported and is null in production. Not LIVE. Production receipts do not carry harness_stored. not_recomputed is shape-only. recomputed_match means the stored copy matches the stamp (self-consistent only).",
           properties: {
             system_prompt_hash: { type: "string" },
             tool_schema_hash: { type: "string" },

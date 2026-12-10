@@ -14,7 +14,8 @@
  * retain is false on the public path. The MCP instructions are larger than
  * STORED_MAX (2048 bytes), so production receipts do not carry harness_stored.
  * Verify says not_recomputed (shape-only) until a stored copy is recomputed.
- * It says verified only after that recompute matches. This spec is not LIVE.
+ * It says recomputed_match only after that recompute matches. That is self-consistent
+ * with the stored copy, not an outside check. This spec is not LIVE.
  *
  * Cap-7 and .aziel values that appear here are names only. They are not resolved.
  * Cap-7 is not ICANN. Paid satellite stays HELD.
@@ -37,13 +38,29 @@ export const HARNESS_FIELD_LABELS = Object.freeze({
   model_id: "self-reported",
   prod_retain: false,
   prod_harness_stored: false,
+  prod_model_id: null,
   stored_max: STORED_MAX,
+  schema_hash: "sha256 of { spec: AZRT-SCHEMA-PIN-1.0, tools }. Callers pin this. SCHEMA-DRIFT compares it.",
+  tool_schema_hash: "sha256 of the tools array alone. The fingerprint uses this. The pin hash wraps a spec name around the same tools, so the two digests differ.",
+  recomputed_match: "self-consistent with harness_stored only. Not an outside check.",
 });
 
 const HASH = /^[a-f0-9]{64}$/;
 const VERSION_RE = /^[A-Za-z0-9._:+-]{1,64}$/;
-const MODEL_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+const MODEL_ALLOW = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
 const KEY_SHAPED = /^(?:sk|pk|rk|ak|api|key|tok|bearer)[-_]/i;
+export const MAX_SCHEMA_DEPTH = 32;
+export const EXTRA_CANON = Object.freeze([
+  "requested_alias",
+  "model_id",
+  "model_version",
+  "model_basis",
+  "model_finding",
+  "harness_fingerprint",
+  "harness_stored",
+  "harness_label",
+  "harness_material",
+]);
 
 const UNARMED = Object.freeze({
   armed: false,
@@ -63,15 +80,48 @@ function cleanVersion(value) {
   return VERSION_RE.test(text) ? text : null;
 }
 
-/** Self-reported model id. Non-strings and key-shaped strings are rejected. */
+/** Self-reported model id. Allowlist of characters. Non-strings and key-shaped strings are rejected. */
 export function cleanModel(value) {
   if (typeof value !== "string") return null;
-  if (value !== value.trim()) return null;
-  if (!MODEL_RE.test(value)) return null;
+  if (value.length < 1 || value.length > 64) return null;
+  if (!/[A-Za-z]/.test(value[0])) return null;
+  for (const ch of value) {
+    if (!MODEL_ALLOW.includes(ch)) return null;
+  }
   if (KEY_SHAPED.test(value)) return null;
   if (/^[a-f0-9]{16,}$/i.test(value)) return null;
   if (value.includes("..")) return null;
   return value;
+}
+
+function foldKey(key) {
+  return String(key).replace(/[_-]/g, "").toLowerCase();
+}
+
+/** Drop Model_Id / modelId / harness-fingerprint style extras. Exact canonical keys stay. */
+export function stripCaseVariantExtras(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return obj;
+  const folded = new Map(EXTRA_CANON.map((key) => [foldKey(key), key]));
+  for (const key of Object.keys(obj)) {
+    const canon = folded.get(foldKey(key));
+    if (canon && key !== canon) delete obj[key];
+  }
+  return obj;
+}
+
+export function nestingDepth(value, depth = 0, seen = new Set()) {
+  if (depth > MAX_SCHEMA_DEPTH) return depth;
+  if (!value || typeof value !== "object") return depth;
+  if (seen.has(value)) return depth;
+  seen.add(value);
+  let max = depth;
+  const kids = Array.isArray(value) ? value : Object.values(value);
+  for (const kid of kids) {
+    const next = nestingDepth(kid, depth + 1, seen);
+    if (next > max) max = next;
+    if (max > MAX_SCHEMA_DEPTH) return max;
+  }
+  return max;
 }
 
 /** Parsed tool schema. JSON text is parsed so key order cannot change the hash. */
@@ -94,21 +144,28 @@ export function toolSchemaValue(schema) {
   return schema;
 }
 
-function schemaReady(schema) {
-  const value = toolSchemaValue(schema);
+function meaningful(value, depth) {
+  if (value == null || depth > 8) return false;
   if (typeof value === "string") return value.trim().length > 0;
-  if (Array.isArray(value)) return value.length > 0;
-  if (value && typeof value === "object") {
-    if (Array.isArray(value.tools)) return value.tools.length > 0;
-    return Object.keys(value).length > 0;
+  if (typeof value === "number" || typeof value === "boolean") return true;
+  if (Array.isArray(value)) return value.some((item) => meaningful(item, depth + 1));
+  if (typeof value === "object") {
+    const keys = Object.keys(value).filter((key) => key !== "spec");
+    if (!keys.length) return false;
+    if (keys.length === 1 && keys[0] === "tools") return meaningful(value.tools, depth + 1);
+    return keys.some((key) => meaningful(value[key], depth + 1));
   }
   return false;
+}
+
+function schemaReady(schema) {
+  return meaningful(toolSchemaValue(schema), 0);
 }
 
 function asReady(next) {
   const system_prompt = typeof next.system_prompt === "string" ? next.system_prompt : "";
   const tool_schema = next.tool_schema === undefined ? null : next.tool_schema;
-  const armed = system_prompt.length > 0 && schemaReady(tool_schema);
+  const armed = system_prompt.trim().length > 0 && schemaReady(tool_schema);
   if (!armed) return { ...UNARMED };
   return {
     armed: true,
@@ -364,17 +421,20 @@ function storedOk(stored) {
 function reportNote(status, checked, recomputed, count) {
   if (status === "mismatch") return "Harness fingerprint mismatch. This spec is not LIVE.";
   if (status === "malformed") return "Harness fingerprint or harness_stored is not usable. This spec is not LIVE.";
-  if (status === "verified") return "Harness fingerprint recomputed from harness_stored over " + recomputed + " receipt(s). This spec is not LIVE. Production receipts do not carry harness_stored.";
+  if (status === "recomputed_match") return "recomputed_match means harness_stored matches the stamp. That is self-consistent only, not an outside check. " + recomputed + " receipt(s). This spec is not LIVE. Production receipts do not carry harness_stored. Production model_id is null.";
   if (status === "not_recomputed") return "Shape-only. Stamp checked, nothing recomputed (not_recomputed). Not verified. Production retain is false and the MCP initialize instructions exceed " + STORED_MAX + " bytes, so prod receipts carry no harness_stored. This spec is not LIVE.";
   return "Harness fingerprint not checked: no stamped receipts in this window (" + count + " receipt(s), checked " + checked + "). Receipts from before this spec are unchanged. This spec is not LIVE.";
 }
 
 /**
  * Shape-check stamped receipts. Recompute only when harness_stored has both fields.
- * verified is used only after a matching recompute. Otherwise not_recomputed.
+ * recomputed_match is used only after a matching recompute. It means self-consistent
+ * with harness_stored, not an outside check. A missing stamp is advisory: a cold
+ * isolate does not stamp, and that does not fail verify.
  */
 export async function checkHarnessFingerprints(receipts) {
   const errors = [];
+  const advisory = [];
   let checked = 0;
   let recomputed = 0;
   let seen = false;
@@ -384,7 +444,9 @@ export async function checkHarnessFingerprints(receipts) {
     const fp = rec.harness_fingerprint;
     const hasFp = fp != null;
     const seq = rec.seq ?? null;
-    if (seen && !hasFp) errors.push({ seq, error: "HARNESS-FINGERPRINT-MISSING" });
+    if (seen && !hasFp) {
+      advisory.push({ seq, code: "HARNESS-FINGERPRINT-ABSENT", advisory: true });
+    }
     if (!hasFp && (rec.harness_stored == null || rec.harness_stored === undefined)) {
       continue;
     }
@@ -398,6 +460,10 @@ export async function checkHarnessFingerprints(receipts) {
     if (rec.harness_stored == null || rec.harness_stored === undefined) continue;
     if (!storedOk(rec.harness_stored)) {
       errors.push({ seq, error: "HARNESS-FINGERPRINT-STORED-BAD" });
+      continue;
+    }
+    if (nestingDepth(rec.harness_stored) > MAX_SCHEMA_DEPTH) {
+      errors.push({ seq, error: "HARNESS-FINGERPRINT-TOO-DEEP" });
       continue;
     }
     recomputed++;
@@ -415,12 +481,10 @@ export async function checkHarnessFingerprints(receipts) {
   const flagged = errors.length > 0;
   let status = "not_checked";
   if (flagged) {
-    status = errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH" || e.error === "HARNESS-FINGERPRINT-MISSING")
-      ? "mismatch"
-      : "malformed";
-  } else if (checked > 0 && recomputed === checked) status = "verified";
+    status = errors.some((e) => e.error === "HARNESS-FINGERPRINT-MISMATCH") ? "mismatch" : "malformed";
+  } else if (checked > 0 && recomputed === checked) status = "recomputed_match";
   else if (checked > 0) status = "not_recomputed";
-  const ok = status === "verified" ? true : status === "not_checked" || status === "not_recomputed" ? null : false;
+  const ok = status === "recomputed_match" ? true : status === "not_checked" || status === "not_recomputed" ? null : false;
   return {
     spec: HARNESS_FINGERPRINT_SPEC,
     rib: "RIB-071",
@@ -428,12 +492,14 @@ export async function checkHarnessFingerprints(receipts) {
     system_prompt_hash_of: HARNESS_FIELD_LABELS.system_prompt_hash_of,
     model_id_label: HARNESS_FIELD_LABELS.model_id,
     prod_harness_stored: false,
+    prod_model_id: null,
     ok,
     status,
     checked,
     recomputed,
     receipts: list.length,
     errors,
-    note: reportNote(status, checked, recomputed, list.length),
+    advisory,
+    note: reportNote(status, checked, recomputed, list.length) + (advisory.length ? " A receipt with no fingerprint after a stamped one is noted, not a verify failure. A cold isolate does not stamp." : ""),
   };
 }
