@@ -2,7 +2,9 @@
 
 Status: **not LIVE**. The check runs. It is not an AZBot CLEAR and it is not a LIVE law.
 
-Side-effecting tool calls seal two hash-linked receipts. The intent receipt is sealed before dispatch. The outcome receipt is sealed after, with `outcome` of `ok`, `failed`, or `sent_no_ack`, and `intent_hash` set to the intent receipt hash. Both receipts carry the same `idempotency_key`. A missing key is generated. It is not a secret.
+2026-12-10 correction. Production does not ask a downstream system, and these rows are not a seal. The hash is unkeyed. The log is in memory, per isolate, and lost on restart.
+
+Side-effecting tool calls record two hash-linked receipts. The intent receipt is recorded before dispatch. The outcome receipt is recorded after, with `outcome` of `ok`, `failed`, or `sent_no_ack`, and `intent_hash` set to the intent receipt hash. Both receipts carry the same `idempotency_key` and `binding_hash`. A missing key is generated and returned to the caller. It is not a secret.
 
 | field | meaning |
 |---|---|
@@ -12,12 +14,14 @@ Side-effecting tool calls seal two hash-linked receipts. The intent receipt is s
 | `intent_hash` | the intent receipt this outcome or refusal is linked to |
 | `code` | `DUPLICATE-INTENT` on a repeat that must not dispatch |
 
-A retry after `sent_no_ack` reconciles first. Downstream success does not dispatch again. Any other repeat is refused `DUPLICATE-INTENT` and that refusal is sealed. Verify flags `INTENT-NO-OUTCOME` when the timeout window passes with no linked outcome. A tampered receipt does not recompute.
+Production refuses a retry after `sent_no_ack` with `RECONCILE-UNCONFIRMED` and does not dispatch again. A supplied reconcile report of success records `ok` without dispatch. Any other repeat is refused `DUPLICATE-INTENT`. A different binding is refused `IDEMPOTENCY-BINDING`. Verify reports `BINDING-MISMATCH` when the outcome's tool, slug, or op does not match the intent. `INTENT-NO-OUTCOME` does not fire while this isolate is still dispatching that key. A `sent_no_ack` outcome is already linked. The cap is 64 rows.
+
+`POST /v1/memory/recall` is not on this chain. `observe`, `resolve`, `calibrate`, and `rebuild-index` are, including when `confirm` is absent.
 
 Calls that are not side-effecting omit the chain. Old session receipts, ledger rows, and ChainLock stamps verify as before.
 
 The runtime does not dial a network from this path. Cap-7 and `.aziel` stay names. Cap-7 is not ICANN. Paid satellite stays HELD.
 
-Receipts are hash-linked, sealed, and tamper-evident.
+Rows are hash-linked. The hash is unkeyed. They are not a seal.
 
 The mark stays the everblooming sigil at `public/sigil.png`.

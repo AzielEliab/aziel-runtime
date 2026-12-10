@@ -3964,12 +3964,14 @@ async function meshAdaptMcp(env, name, args, origin, request) {
   return out;
 }
 
-async function dispatchSideEffect(tool, args, dispatch) {
-  const { encloseSideEffect, reconcileEnvelope, refusalEnvelope } = await import("./intent-outcome.js");
+async function dispatchSideEffect(tool, args, dispatch, extra = {}) {
+  const { encloseSideEffect, productionReconcile, reconcileEnvelope, refusalEnvelope } = await import("./intent-outcome.js");
   const shot = await encloseSideEffect({
     tool,
     args,
     resolveOp: (slug, op) => resolveOpAlias(slug, op).op,
+    admitWithoutConfirm: extra.admitWithoutConfirm === true,
+    reconcile: productionReconcile,
     dispatch,
   });
   if (shot.refused) return { special: true, body: refusalEnvelope(shot.ran) };
@@ -5153,17 +5155,26 @@ async function handleRequest(request, env, ctx) {
         }
         const registry = registryFor(PRODUCTS);
         const fgArgs = { slug: "memory", name: "memory", op: memPost[memPath], payload };
-        const memTool = { observe: "memory_observe", resolve: "memory_resolve", calibrate: "memory_calibrate" }[memPost[memPath]] || "memory_recall";
-        const shot = await dispatchSideEffect(
-          memTool,
-          { ...fgArgs, confirm: payload && payload.confirm, idempotency_key: payload && payload.idempotency_key },
-          () => fraggateCall(fgArgs, registry, BY_SLUG, env, request),
-        );
-        const envelope = shot.special ? shot.body : shot.result;
+        const memTool = { observe: "memory_observe", resolve: "memory_resolve", calibrate: "memory_calibrate", "rebuild-index": "memory_rebuild_index" }[memPost[memPath]];
+        let envelope;
+        if (memTool) {
+          const shot = await dispatchSideEffect(
+            memTool,
+            { ...fgArgs, idempotency_key: payload && payload.idempotency_key },
+            () => fraggateCall(fgArgs, registry, BY_SLUG, env, request),
+            { admitWithoutConfirm: true },
+          );
+          envelope = shot.special ? shot.body : shot.result;
+        } else {
+          envelope = await fraggateCall(fgArgs, registry, BY_SLUG, env, request);
+        }
         if (envelope.ok === false) {
           return asHead(request, json(envelope, 400, authorityLinkHeaders(origin, url.pathname)));
         }
-        const body = envelope.result && typeof envelope.result === "object" ? envelope.result : envelope;
+        const inner = envelope && envelope.result && typeof envelope.result === "object" && !Array.isArray(envelope.result) ? envelope.result : null;
+        const body = inner
+          ? (envelope.idempotency_key ? { ...inner, idempotency_key: envelope.idempotency_key } : inner)
+          : envelope;
         return asHead(
           request,
           json(body, body && body.ok === false ? 400 : 200, authorityLinkHeaders(origin, url.pathname)),

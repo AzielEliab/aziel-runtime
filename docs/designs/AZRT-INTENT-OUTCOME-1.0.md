@@ -4,13 +4,19 @@ Author: Aziel Eliab only. Status: **not LIVE** (awaits AZBot CLEAR).
 
 Sources: RIB-070 (@vishwanath_tns, 2026-12-10). Code: `src/intent-outcome.js`. Tests: `scripts/verify-intent-outcome.mjs`.
 
-A side-effecting tool call carries one idempotency key. The runtime seals an intent receipt before dispatch and an outcome receipt after it. The outcome is `ok`, `failed`, or `sent_no_ack`. The outcome receipt's `intent_hash` is the intent receipt hash, and `prev_hash` links the chain. Both receipts carry the same key. When the caller omits the key, the runtime generates one.
+2026-12-10 correction. An earlier draft of this paper said production asked a downstream system before a retry and that the receipts were a seal. Production does not. `src/index.js` `dispatchSideEffect` calls `productionReconcile` (`downstream: "none"`) and does not pass `dispatch_timeout_ms`.
 
-A retry with that key after `sent_no_ack` asks the downstream report first. If the report says the call succeeded, nothing is dispatched again and a reconciled `ok` outcome is sealed on the same intent. Any other repeat, including a second dispatch while an intent is still open or after `ok` or `failed`, is refused `DUPLICATE-INTENT`. That refusal is a sealed receipt on the same chain. The call does not run.
+A side-effecting tool call carries one idempotency key. The runtime records an intent receipt before dispatch and an outcome receipt after it. The outcome is `ok`, `failed`, or `sent_no_ack`. The outcome receipt's `intent_hash` is the intent receipt hash, and `prev_hash` links the chain. Both receipts carry the same key and the same `binding_hash` (sha256 of canonical tool, slug, op, and payload). When the caller omits the key, the runtime generates an `idem_` key and returns it on the result.
 
-Verify recomputes each receipt. A changed intent or a changed outcome breaks verify. An intent with no linked outcome is flagged `INTENT-NO-OUTCOME` once the timeout window (30 seconds) has elapsed. Inside the window, an open intent is not yet a failure.
+The log is in memory in this isolate. It is lost on restart. It holds 64 rows. The hash is unkeyed. Rewriting a row and re-hashing it, then rewriting later links to match, still verifies. That is not a seal. `tamper_evident` is false.
 
-Side-effecting tools declare `side_effecting: true`. Read-only tools, dry runs, and unconfirmed calls do not enter this chain and do not change behavior. This module does not dial out. A test supplies the dispatch and the reconcile step. No bearer token is minted.
+A retry after `sent_no_ack` on the production path is refused `RECONCILE-UNCONFIRMED`. Nothing is dispatched again. A test may pass a reconcile report; success records `ok` and does not dispatch. Any other repeat is refused `DUPLICATE-INTENT`. A different tool, slug, op, or payload under the same key is refused `IDEMPOTENCY-BINDING`. Verify reports `BINDING-MISMATCH` when an outcome's tool, slug, or op does not match its intent.
+
+`INTENT-NO-OUTCOME` is for an intent with no linked outcome that this isolate is not currently dispatching, once 30 seconds have passed since `at`. A call that is still running is not flagged. A `sent_no_ack` row is a linked outcome. There is no hung redispatch, because production does not redispatch.
+
+`POST /v1/memory/observe`, `/resolve`, `/calibrate`, and `/rebuild-index` enter this chain without `confirm`. `POST /v1/memory/recall` does not. It is a read.
+
+Side-effecting tools declare `side_effecting: true`. Read-only tools and dry runs do not enter this chain. This module does not dial out. No bearer token is minted.
 
 Names only. Cap-7 and `.aziel` are not resolved. Cap-7 is not ICANN. Paid satellite stays HELD.
 
