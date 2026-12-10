@@ -22,6 +22,7 @@ export const UPDATE_CODES = Object.freeze({
   carrier: "UPDATE-CARRIER-ABSENT", state: "UPDATE-STATE", health: "UPDATE-HEALTH", ok: "UPDATE-OK",
   noRelease: "UPDATE-NO-RELEASE",
   predecessor: "UPDATE-PREDECESSOR",
+  servedUnsigned: "UPDATE-SERVED-UNSIGNED",
 });
 /** Safe artifact filename: no slashes, no "..", no leading or trailing dot, no Windows reserved device name. */
 export const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -86,7 +87,9 @@ export async function predecessorContinuity(manifest, state, { recoverPredecesso
         Number.isSafeInteger(state.floor_seq) ? state.floor_seq : 0,
       );
       const servedSig = typeof servedWrap.signature === "string" ? servedWrap.signature : "";
-      if (!(await sigOk(publicKey || RELEASE_PUBLIC_KEY, served, servedSig))) return { ok: false, code: UPDATE_CODES.sig };
+      if (!servedSig || !(await sigOk(publicKey || RELEASE_PUBLIC_KEY, served, servedSig))) {
+        return { ok: false, code: UPDATE_CODES.servedUnsigned };
+      }
       if (served.version_seq !== floorSeq) return { ok: false, code: UPDATE_CODES.predecessor };
       trusted = recomputed;
     }

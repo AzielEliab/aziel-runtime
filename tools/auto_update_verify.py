@@ -87,8 +87,8 @@ def predecessor(m, state, recover=False, public_key=RELEASE_PUBLIC_KEY):
         if not trusted:
             floor = max(state.get("installed_seq") or 0, state.get("floor_seq") or 0)
             sig = served.get("signature")
-            if not isinstance(sig, str) or not sig_ok(public_key or RELEASE_PUBLIC_KEY, sm, sig):
-                return {"ok": False, "code": "UPDATE-SIG"}
+            if not isinstance(sig, str) or not sig or not sig_ok(public_key or RELEASE_PUBLIC_KEY, sm, sig):
+                return {"ok": False, "code": "UPDATE-SERVED-UNSIGNED"}
             if sm.get("version_seq") != floor:
                 return {"ok": False, "code": "UPDATE-PREDECESSOR"}
             trusted = recomputed

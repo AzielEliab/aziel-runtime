@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Refuse to continue a deploy unless the CI provenance record is bound.
- * Does not deploy. Does not sign. Author: Aziel Eliab.
+ * Refuse unless the provenance file matched GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT,
+ * GITHUB_WORKFLOW_REF, and GITHUB_SHA. Does not deploy. Does not verify a signature.
+ * Author: Aziel Eliab.
  */
 import { readFileSync } from "node:fs";
 
@@ -12,13 +13,8 @@ if (!path) {
 }
 const doc = JSON.parse(readFileSync(path, "utf8"));
 const witness = doc && doc.deploy_witness;
-if (!witness || witness.ok !== true || witness.status !== "bound" || witness.ci_source !== "ci-artifact" || !witness.ci_run_id || witness.signed !== false || witness.live !== false) {
-  console.error("deploy provenance is not bound to an independent CI artifact");
-  process.exit(1);
-}
-const selfRun = String(process.env.GITHUB_RUN_ID || "").trim();
-if (selfRun && witness.ci_run_id === selfRun) {
-  console.error("a measurement from this run is not an independent CI artifact");
+if (!witness || witness.ok !== true || witness.code !== "DEPLOY-PROVENANCE-CI-MATCH" || witness.ci_source !== "actions-env" || witness.signed !== false || witness.live !== false) {
+  console.error("deploy provenance has no matching Actions run");
   process.exit(1);
 }
 const expect = String(process.env.GITHUB_SHA || "").trim().toLowerCase();

@@ -41,6 +41,16 @@ delete attestEnv.GITHUB_RUN_ID;
   for (const rel of ["glama.json", "package.json", "package-lock.json", "server.json", "wrangler.toml", "public/sigil.png", "qnm-node/bearers/radio.js", "qnm-node/bearers/photon.js"]) {
     ok(files.includes(rel), rel + " is outside the artifact digest");
   }
+  const { sha256File } = await import("./executable-source.mjs");
+  for (const rel of ["qnm-node/bearers/radio.js", "qnm-node/bearers/photon.js"]) {
+    const entry = body.artifact_entries.find((row) => row.path === rel);
+    assert.equal(entry.sha256, sha256File(root, rel), rel);
+    const flippedBearer = body.artifact_entries.map((row) => row.path === rel ? { ...row, sha256: "0".repeat(64) } : row);
+    assert.notEqual(await artifactDigestFromEntries(flippedBearer), body.artifact_digest, rel);
+  }
+  assert.match(body.note, /qnm-node\/bearers\/radio\.js/);
+  assert.match(body.note, /qnm-node\/bearers\/photon\.js/);
+  n += 2;
   ok(!files.includes("src/build-bundle-digest.js"), "emitted digest file is an input");
   ok(!files.includes("node_modules"), "node_modules bytes are hashed; the lockfile is the pin");
   ok(!body.manifest_files.includes("src/index.js"), "index.js must not be part of the manifest digest");
@@ -97,45 +107,65 @@ delete attestEnv.GITHUB_RUN_ID;
   const other = "b".repeat(40);
   const bundle = "c".repeat(64);
   const otherBundle = "d".repeat(64);
-  const ci = (git, dig, run = "17") => ({ source: "ci-artifact", run_id: run, git_sha: git, bundle_digest: dig });
+  const workflowRef = "AzielEliab/aziel-runtime/.github/workflows/test.yml@refs/heads/main";
+  const actions = { run_id: "17", run_attempt: "1", workflow_ref: workflowRef, git_sha: sha };
+  const ciRecord = (patch = {}) => ({
+    run_id: "17",
+    run_attempt: "1",
+    workflow_ref: workflowRef,
+    git_sha: sha,
+    bundle_digest: bundle,
+    ...patch,
+  });
   const copied = bindDeployProvenance({
     deployed: { git_sha: sha, bundle_digest: bundle },
-    ci: { git_sha: sha, bundle_digest: bundle },
+    ci: null,
   });
   assert.equal(copied.ok, null);
   assert.equal(copied.code, "DEPLOY-PROVENANCE-UNBOUND");
-  const bound = bindDeployProvenance({
+  const matched = bindDeployProvenance({
     deployed: { git_sha: sha, bundle_digest: bundle },
-    ci: ci(sha.toUpperCase(), bundle),
+    ci: ciRecord(),
+    actions,
     source_digest: BUILD_SOURCE_DIGEST,
     manifest_digest: BUILD_BUNDLE_DIGEST,
   });
-  assert.equal(bound.ok, true);
-  assert.equal(bound.code, "DEPLOY-PROVENANCE-BOUND");
-  assert.equal(bound.ci_source, "ci-artifact");
-  assert.equal(bound.ci_run_id, "17");
-  assert.equal(bound.signed, false);
-  assert.equal(bound.live, false);
-  assert.notEqual(bound.source_digest, bound.manifest_digest);
+  assert.equal(matched.ok, true);
+  assert.equal(matched.code, "DEPLOY-PROVENANCE-CI-MATCH");
+  assert.equal(matched.status, "matched");
+  assert.equal(matched.signed, false);
+  assert.equal(matched.live, false);
+  assert.notEqual(matched.source_digest, matched.manifest_digest);
   const stale = bindDeployProvenance({
     deployed: { git_sha: other, bundle_digest: bundle },
-    ci: ci(sha, bundle),
+    ci: ciRecord(),
+    actions,
   });
   assert.equal(stale.ok, false);
-  assert.equal(stale.code, "DEPLOY-PROVENANCE-MISMATCH");
-  assert.equal(stale.diffs[0].field, "git_sha");
+  assert.equal(stale.code, "DEPLOY-PROVENANCE-CI-MISMATCH");
   const wrongBundle = bindDeployProvenance({
     deployed: { git_sha: sha, bundle_digest: otherBundle },
-    ci: ci(sha, bundle),
+    ci: ciRecord(),
+    actions,
   });
-  assert.equal(wrongBundle.code, "DEPLOY-PROVENANCE-MISMATCH");
-  const gitOnly = bindDeployProvenance({ deployed: { git_sha: sha }, ci: ci(sha, bundle) });
-  assert.equal(gitOnly.ok, null);
-  assert.equal(gitOnly.code, "DEPLOY-PROVENANCE-UNBOUND");
-  const head = buildAttestHead({ git_sha: sha, bundle_digest: bundle, ci_provenance: ci(sha, bundle) });
-  assert.equal(head.deploy_provenance.ok, true);
-  const selfHead = buildAttestHead({ git_sha: sha, bundle_digest: bundle, ci_provenance: { git_sha: sha, bundle_digest: bundle } });
-  assert.equal(selfHead.deploy_provenance.ok, null);
+  assert.equal(wrongBundle.code, "DEPLOY-PROVENANCE-CI-MISMATCH");
+  const noEnv = bindDeployProvenance({
+    deployed: { git_sha: sha, bundle_digest: bundle },
+    ci: ciRecord(),
+    actions: {},
+  });
+  assert.equal(noEnv.ok, false);
+  assert.equal(noEnv.code, "DEPLOY-PROVENANCE-CI-ENV");
+  const selfFile = bindDeployProvenance({
+    deployed: { git_sha: sha, bundle_digest: bundle },
+    ci: { ...ciRecord(), producer: "scripts/bundle-provenance.mjs" },
+    actions,
+  });
+  assert.equal(selfFile.ok, false);
+  assert.equal(selfFile.code, "DEPLOY-PROVENANCE-CI-SELF");
+  const head = buildAttestHead({ git_sha: sha, bundle_digest: bundle, ci_provenance: ciRecord() });
+  assert.notEqual(head.deploy_provenance.ok, true);
+  assert.equal(head.deploy_provenance.code, "DEPLOY-PROVENANCE-CI-ENV");
   assert.equal(head.manifest_digest, BUILD_BUNDLE_DIGEST);
   assert.equal(head.artifact_digest, BUILD_SOURCE_DIGEST);
   const unboundHead = buildAttestHead({ git_sha: sha });
@@ -152,35 +182,58 @@ delete attestEnv.GITHUB_RUN_ID;
   assert.equal(measuredDoc.deploy_witness.ok, null);
   assert.equal(measuredDoc.deploy_witness.status, "unbound");
   assert.throws(() => execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", measuredPath], { cwd: root }));
+  const ciEnv = {
+    ...attestEnv,
+    GITHUB_RUN_ID: "99",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_WORKFLOW_REF: workflowRef,
+    GITHUB_SHA: measuredDoc.git_sha,
+  };
+  const localCi = join(scratch, "local-ci.json");
+  const localErr = (() => {
+    try {
+      execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, localCi, "--ci", measuredPath], { cwd: root, env: attestEnv, encoding: "utf8" });
+      return "";
+    } catch (err) {
+      return String(err.stderr || "");
+    }
+  })();
+  assert.match(localErr, /DEPLOY-PROVENANCE-CI-SELF|DEPLOY-PROVENANCE-CI-ENV/);
+  n++;
   const mismatchPath = join(scratch, "ci-mismatch.json");
-  writeFileSync(mismatchPath, JSON.stringify({ git_sha: measuredDoc.git_sha, bundle_sha256: "ab".repeat(32), github_run_id: "9001" }));
-  const mismatchOut = join(scratch, "mismatch.json");
-  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, mismatchOut, "--ci", mismatchPath], { cwd: root });
-  assert.equal(JSON.parse(readFileSync(mismatchOut, "utf8")).deploy_witness.code, "DEPLOY-PROVENANCE-MISMATCH");
-  assert.throws(() => execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", mismatchOut], { cwd: root }));
-  const barePath = join(scratch, "ci-bare.json");
-  writeFileSync(barePath, JSON.stringify({ git_sha: measuredDoc.git_sha, bundle_sha256: measuredDoc.bundle_sha256 }));
-  const bareOut = join(scratch, "bare.json");
-  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, bareOut, "--ci", barePath], { cwd: root });
-  assert.equal(JSON.parse(readFileSync(bareOut, "utf8")).deploy_witness.ok, null);
+  writeFileSync(mismatchPath, JSON.stringify({
+    git_sha: measuredDoc.git_sha,
+    bundle_sha256: measuredDoc.bundle_sha256,
+    github_run_id: "99",
+    github_run_attempt: "2",
+    github_workflow_ref: workflowRef,
+  }));
+  const mismatchErr = (() => {
+    try {
+      execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, join(scratch, "mismatch.json"), "--ci", mismatchPath], { cwd: root, env: ciEnv, encoding: "utf8" });
+      return "";
+    } catch (err) {
+      return String(err.stderr || "");
+    }
+  })();
+  assert.match(mismatchErr, /DEPLOY-PROVENANCE-CI-MISMATCH/);
+  n++;
   const matchPath = join(scratch, "ci-match.json");
-  writeFileSync(matchPath, JSON.stringify({ git_sha: measuredDoc.git_sha, bundle_sha256: measuredDoc.bundle_sha256, github_run_id: "9002" }));
+  writeFileSync(matchPath, JSON.stringify({
+    git_sha: measuredDoc.git_sha,
+    bundle_sha256: measuredDoc.bundle_sha256,
+    github_run_id: "99",
+    github_run_attempt: "1",
+    github_workflow_ref: workflowRef,
+  }));
   const matchOut = join(scratch, "match.json");
-  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, matchOut, "--ci", matchPath], { cwd: root });
+  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, matchOut, "--ci", matchPath], { cwd: root, env: ciEnv });
   const matchDoc = JSON.parse(readFileSync(matchOut, "utf8"));
   assert.equal(matchDoc.deploy_witness.ok, true);
-  assert.equal(matchDoc.deploy_witness.ci_run_id, "9002");
-  execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", matchOut], { cwd: root });
-  const sameRunEnv = { ...attestEnv, GITHUB_RUN_ID: "4242" };
-  const selfMeasured = join(scratch, "m.json");
-  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, selfMeasured], { cwd: root, env: sameRunEnv });
-  const selfOut = join(scratch, "m2.json");
-  assert.throws(() => execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, selfOut, "--ci", selfMeasured, "--require-bind"], { cwd: root, env: sameRunEnv }));
-  assert.equal(bindDeployProvenance({
-    deployed: { git_sha: measuredDoc.git_sha, bundle_digest: measuredDoc.bundle_sha256 },
-    ci: { source: "ci-artifact", run_id: "4242", producer: "scripts/bundle-provenance.mjs", git_sha: measuredDoc.git_sha, bundle_digest: measuredDoc.bundle_sha256 },
-    self_run_id: "4242",
-  }).ok, null);
+  assert.equal(matchDoc.deploy_witness.code, "DEPLOY-PROVENANCE-CI-MATCH");
+  assert.equal(matchDoc.deploy_witness.status, "matched");
+  execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", matchOut], { cwd: root, env: ciEnv });
+  n++;
   rmSync(scratch, { recursive: true, force: true });
   n++;
 }
@@ -284,7 +337,9 @@ async function manifest(seq, prev) {
   const signedFloor = { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: onFloor, signature: onFloorSig } };
   assert.equal((await verifyManifest(follow, await sign(follow), signedFloor, { publicKey: pub })).code, C.ok);
   const unsignedFloor = { ...signedFloor, served_manifest: { manifest: onFloor, signature: "not-a-signature" } };
-  assert.equal((await verifyManifest(follow, await sign(follow), unsignedFloor, { publicKey: pub })).code, C.sig);
+  assert.equal((await verifyManifest(follow, await sign(follow), unsignedFloor, { publicKey: pub })).code, C.servedUnsigned);
+  const omittedSig = { ...signedFloor, served_manifest: { manifest: onFloor } };
+  assert.equal((await verifyManifest(follow, await sign(follow), omittedSig, { publicKey: pub })).code, C.servedUnsigned);
   rmSync(hostDir, { recursive: true, force: true });
   n++;
 }

@@ -61,9 +61,15 @@ const cases = [
   ["pinned-forged", m, sig, st, PINNED, C.sig],
   ["pinned-other-build", { ...m, product: "azos" }, await sign({ ...m, product: "azos" }), { ...st, product: "azos" }, PINNED, C.noKey],
   ["pinned-other-build-rc", { ...m, product: "azos", channel: "rc" }, sig, { ...st, product: "azos" }, PINNED, C.noKey],
+  // Mutants these four kill, in order: drop the no-hash floor return (would be UPDATE-OK);
+  // drop the served-hash mismatch return (would be UPDATE-OK); drop `version_seq <= floor`
+  // (a lower version becomes UPDATE-PREDECESSOR); change `<=` to `<` (an equal version becomes UPDATE-PREDECESSOR).
   ["py-floor-without-hash", { ...m, version_seq: 4, prev_manifest_hash: null }, await sign({ ...m, version_seq: 4, prev_manifest_hash: null }), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3 }, pub, C.predecessor],
   ["py-served-hash-mismatch", stepOnTrusted, await sign(stepOnTrusted), { product: "aziel-runtime", installed_seq: 6, floor_seq: 6, manifest_hash: trustedOther, served_manifest: { manifest: servedOnFloor, signature: await sign(servedOnFloor) } }, pub, C.state],
-  ["py-served-bad-sig", stepFromFloor, await sign(stepFromFloor), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOnFloor, signature: "not-a-signature" } }, pub, C.sig],
+  ["py-served-bad-sig", stepFromFloor, await sign(stepFromFloor), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOnFloor, signature: "not-a-signature" } }, pub, C.servedUnsigned],
+  ["py-served-missing-sig", stepFromFloor, await sign(stepFromFloor), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOnFloor } }, pub, C.servedUnsigned],
+  ["py-downgrade", { ...m, version_seq: 5, prev_manifest_hash: null }, await sign({ ...m, version_seq: 5, prev_manifest_hash: null }), { product: "aziel-runtime", installed_seq: 6, floor_seq: 6 }, pub, C.downgrade],
+  ["py-equal-version", { ...m, version_seq: 6, prev_manifest_hash: null }, await sign({ ...m, version_seq: 6, prev_manifest_hash: null }), { product: "aziel-runtime", installed_seq: 6, floor_seq: 6 }, pub, C.downgrade],
   ["py-served-off-floor", stepFromPlant, await sign(stepFromPlant), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOffFloor, signature: await sign(servedOffFloor) } }, pub, C.predecessor],
   ["py-served-matches-floor", stepFromFloor, await sign(stepFromFloor), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOnFloor, signature: await sign(servedOnFloor) } }, pub, C.ok],
 ];
