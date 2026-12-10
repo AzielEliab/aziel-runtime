@@ -16,6 +16,11 @@ if (!witness || witness.ok !== true || witness.status !== "bound" || witness.ci_
   console.error("deploy provenance is not bound to an independent CI artifact");
   process.exit(1);
 }
+const selfRun = String(process.env.GITHUB_RUN_ID || "").trim();
+if (selfRun && witness.ci_run_id === selfRun) {
+  console.error("a measurement from this run is not an independent CI artifact");
+  process.exit(1);
+}
 const expect = String(process.env.GITHUB_SHA || "").trim().toLowerCase();
 if (expect && witness.ci_git_sha !== expect) {
   console.error("CI git sha does not match GITHUB_SHA");

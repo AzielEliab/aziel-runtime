@@ -66,9 +66,10 @@ def sig_ok(pub, m, sig):
 def manifest_hash(m): return hashlib.sha256(canon(m).encode()).hexdigest()
 
 
-def predecessor(m, state, recover=False):
+def predecessor(m, state, recover=False, public_key=RELEASE_PUBLIC_KEY):
     """Same rule as predecessorContinuity in manifest.js.
     recover is a call argument. A recover_predecessor field on state is ignored.
+    An untrusted served manifest must verify under the key in force and sit on the floor seq.
     """
     if recover is True:
         return {"ok": True, "recovery": "explicit"}
@@ -84,6 +85,12 @@ def predecessor(m, state, recover=False):
         if trusted and trusted != recomputed:
             return {"ok": False, "code": "UPDATE-STATE"}
         if not trusted:
+            floor = max(state.get("installed_seq") or 0, state.get("floor_seq") or 0)
+            sig = served.get("signature")
+            if not isinstance(sig, str) or not sig_ok(public_key or RELEASE_PUBLIC_KEY, sm, sig):
+                return {"ok": False, "code": "UPDATE-SIG"}
+            if sm.get("version_seq") != floor:
+                return {"ok": False, "code": "UPDATE-PREDECESSOR"}
             trusted = recomputed
     prev = m.get("prev_manifest_hash")
     if not trusted:
@@ -105,9 +112,12 @@ def verify_manifest(m, sig, state, public_key=RELEASE_PUBLIC_KEY, recover=False)
     def seq_ok(x): return x is None or (sint(x) and x >= 0)
     if not seq_ok(state.get("installed_seq")) or not seq_ok(state.get("floor_seq")): return {"ok": False, "code": "UPDATE-STATE"}
     if state.get("installed_seq") is None and state.get("floor_seq") is None: return {"ok": False, "code": "UPDATE-STATE"}
-    if m["version_seq"] <= max(state.get("installed_seq") or 0, state.get("floor_seq") or 0):
+    floor = max(state.get("installed_seq") or 0, state.get("floor_seq") or 0)
+    if m["version_seq"] <= floor:
         return {"ok": False, "code": "UPDATE-DOWNGRADE"}
-    pred = predecessor(m, state, recover=recover)
+    if floor > 0 and m["version_seq"] != floor + 1:
+        return {"ok": False, "code": "UPDATE-PREDECESSOR"}
+    pred = predecessor(m, state, recover=recover, public_key=public_key)
     if not pred["ok"]: return {"ok": False, "code": pred["code"]}
     return {"ok": True, "code": "UPDATE-OK", "manifest_hash": manifest_hash(m)}
 

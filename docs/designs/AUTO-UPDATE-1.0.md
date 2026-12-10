@@ -57,7 +57,10 @@ Other hardening: node state `installed_seq`/`floor_seq` must be safe non-negativ
 without extension); both seqs missing is `UPDATE-STATE` (no implicit floor 0); raw manifest JSON with
 non-integer numbers (`5.0`, `1e0`) is refused in JS and Python alike. `prev_manifest_hash`
 must equal the trusted installed manifest hash (`manifest_hash`, or the hash of `served_manifest`
-when that is the only trusted record). Genesis (`prev_manifest_hash` null and no trusted hash)
+when that record was already trusted). A served manifest with no trusted hash is accepted only
+when the key in force (the pinned release key in production) verifies its signature and its
+`version_seq` equals the floor. A later seq must be exactly one step above a floor above 0.
+Genesis (`prev_manifest_hash` null and no trusted hash)
 is only for `installed_seq` 0 and `floor_seq` 0. A missing hash once either seq is above 0 is
 `UPDATE-PREDECESSOR`. `state.recover_predecessor` is ignored, including a value stored in the
 state file. Explicit recovery is the `recoverPredecessor: true` call argument. The node host

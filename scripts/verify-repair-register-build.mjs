@@ -38,7 +38,7 @@ delete attestEnv.GITHUB_RUN_ID;
   const files = executableSourceFiles(root);
   assert.deepEqual(body.artifact_files, files);
   ok(files.includes("src/index.js"), "src/index.js is outside the artifact digest");
-  for (const rel of ["glama.json", "package.json", "package-lock.json", "server.json"]) {
+  for (const rel of ["glama.json", "package.json", "package-lock.json", "server.json", "wrangler.toml", "public/sigil.png", "qnm-node/bearers/radio.js", "qnm-node/bearers/photon.js"]) {
     ok(files.includes(rel), rel + " is outside the artifact digest");
   }
   ok(!files.includes("src/build-bundle-digest.js"), "emitted digest file is an input");
@@ -171,6 +171,16 @@ delete attestEnv.GITHUB_RUN_ID;
   assert.equal(matchDoc.deploy_witness.ok, true);
   assert.equal(matchDoc.deploy_witness.ci_run_id, "9002");
   execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", matchOut], { cwd: root });
+  const sameRunEnv = { ...attestEnv, GITHUB_RUN_ID: "4242" };
+  const selfMeasured = join(scratch, "m.json");
+  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, selfMeasured], { cwd: root, env: sameRunEnv });
+  const selfOut = join(scratch, "m2.json");
+  assert.throws(() => execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, selfOut, "--ci", selfMeasured, "--require-bind"], { cwd: root, env: sameRunEnv }));
+  assert.equal(bindDeployProvenance({
+    deployed: { git_sha: measuredDoc.git_sha, bundle_digest: measuredDoc.bundle_sha256 },
+    ci: { source: "ci-artifact", run_id: "4242", producer: "scripts/bundle-provenance.mjs", git_sha: measuredDoc.git_sha, bundle_digest: measuredDoc.bundle_sha256 },
+    self_run_id: "4242",
+  }).ok, null);
   rmSync(scratch, { recursive: true, force: true });
   n++;
 }
@@ -259,6 +269,22 @@ async function manifest(seq, prev) {
   assert.equal((await verifyManifest(skipped, await sign(skipped), loaded, { publicKey: pub })).code, C.predecessor);
   assert.equal((await verifyManifest(bad, await sign(bad), loaded, { publicKey: pub })).code, C.predecessor);
   assert.equal((await verifyManifest(good, await sign(good), loaded, { publicKey: pub })).code, C.ok);
+  const planted = await manifest(4, null);
+  const plantedSig = await sign(planted);
+  const plantedHash = await manifestHash(planted);
+  const skippedFive = await manifest(5, plantedHash);
+  const floor3 = { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: planted, signature: plantedSig } };
+  assert.notEqual((await verifyManifest(skippedFive, await sign(skippedFive), floor3, { publicKey: pub })).code, C.ok);
+  const next = await manifest(4, plantedHash);
+  assert.equal((await verifyManifest(next, await sign(next), floor3, { publicKey: pub })).code, C.predecessor);
+  const onFloor = await manifest(3, null);
+  const onFloorSig = await sign(onFloor);
+  const onFloorHash = await manifestHash(onFloor);
+  const follow = await manifest(4, onFloorHash);
+  const signedFloor = { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: onFloor, signature: onFloorSig } };
+  assert.equal((await verifyManifest(follow, await sign(follow), signedFloor, { publicKey: pub })).code, C.ok);
+  const unsignedFloor = { ...signedFloor, served_manifest: { manifest: onFloor, signature: "not-a-signature" } };
+  assert.equal((await verifyManifest(follow, await sign(follow), unsignedFloor, { publicKey: pub })).code, C.sig);
   rmSync(hostDir, { recursive: true, force: true });
   n++;
 }

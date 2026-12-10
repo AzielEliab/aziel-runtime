@@ -27,13 +27,19 @@ function digest(value) {
  * `signed` stays false: this compare does not verify a signature.
  * Production has no such CI record wired today, so a live compare stays unbound.
  */
-export function bindDeployProvenance({ deployed = {}, ci = null, source_digest = null, manifest_digest = null } = {}) {
+export const BUNDLE_PROVENANCE_PRODUCER = "scripts/bundle-provenance.mjs";
+
+export function bindDeployProvenance({ deployed = {}, ci = null, self_run_id = null, source_digest = null, manifest_digest = null } = {}) {
   const deployed_git_sha = gitSha(deployed && deployed.git_sha);
   const deployed_bundle_digest = digest(deployed && deployed.bundle_digest);
-  const independent = ci && ci.source === "ci-artifact" && typeof ci.run_id === "string" && ci.run_id.trim();
+  const selfRun = typeof self_run_id === "string" ? self_run_id.trim() : "";
+  const ciRun = ci && typeof ci.run_id === "string" ? ci.run_id.trim() : "";
+  const sameRun = Boolean(selfRun && ciRun && selfRun === ciRun);
+  const sameProducer = Boolean(ci && ci.producer === BUNDLE_PROVENANCE_PRODUCER);
+  const independent = Boolean(ci && ci.source === "ci-artifact" && ciRun && !sameRun && !sameProducer);
   const ci_git_sha = independent ? gitSha(ci.git_sha) : null;
   const ci_bundle_digest = independent ? digest(ci.bundle_digest) : null;
-  const ci_run_id = independent ? ci.run_id.trim() : null;
+  const ci_run_id = independent ? ciRun : null;
   const record = {
     spec: DEPLOY_PROVENANCE_SPEC,
     deployed_git_sha,
@@ -55,7 +61,9 @@ export function bindDeployProvenance({ deployed = {}, ci = null, source_digest =
       ok: null,
       status: "unbound",
       code: "DEPLOY-PROVENANCE-UNBOUND",
-      reason: "No independent CI provenance record. A local measurement, or a GIT_SHA var alone, is not that record.",
+      reason: sameRun || sameProducer
+        ? "A measurement from this run, or from scripts/bundle-provenance.mjs, is not an independent CI artifact."
+        : "No independent CI provenance record. A local measurement, or a GIT_SHA var alone, is not that record.",
     };
   }
   const diffs = [];
@@ -76,6 +84,6 @@ export function bindDeployProvenance({ deployed = {}, ci = null, source_digest =
     ok: true,
     status: "bound",
     code: "DEPLOY-PROVENANCE-BOUND",
-    note: "Deployed git sha and bundle digest match an independent CI artifact. This record is not a signature. Production does not supply that artifact today.",
+    note: "Deployed git sha and bundle digest match a CI artifact from a different run. A measurement produced by this run is not that record. This record is not a signature. Production does not supply that artifact today.",
   };
 }

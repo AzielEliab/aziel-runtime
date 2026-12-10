@@ -66,17 +66,30 @@ export const manifestHash = (m) => sha256Hex(canonicalize(m));
  * state.recover_predecessor is ignored. Recovery is the recoverPredecessor argument,
  * which the node host does not pass.
  * A served manifest that does not hash to manifest_hash is UPDATE-STATE.
+ * A served manifest with no trusted hash is untrusted until the key in force
+ * (the pinned release key, unless the caller passed another) verifies its signature
+ * and its version_seq equals the floor. Otherwise it is not a predecessor.
  */
-export async function predecessorContinuity(manifest, state, { recoverPredecessor = false } = {}) {
+export async function predecessorContinuity(manifest, state, { recoverPredecessor = false, publicKey = RELEASE_PUBLIC_KEY } = {}) {
   if (!manifest || !state) return { ok: false, code: UPDATE_CODES.predecessor };
   if (recoverPredecessor === true) return { ok: true, recovery: "explicit" };
   let trusted = typeof state.manifest_hash === "string" && HEX64.test(state.manifest_hash) ? state.manifest_hash : null;
-  const served = state.served_manifest && state.served_manifest.manifest;
+  const servedWrap = state.served_manifest;
+  const served = servedWrap && servedWrap.manifest;
   if (served) {
     if (!manifestShapeOk(served)) return { ok: false, code: UPDATE_CODES.state };
     const recomputed = await manifestHash(served);
     if (trusted && trusted !== recomputed) return { ok: false, code: UPDATE_CODES.state };
-    if (!trusted) trusted = recomputed;
+    if (!trusted) {
+      const floorSeq = Math.max(
+        Number.isSafeInteger(state.installed_seq) ? state.installed_seq : 0,
+        Number.isSafeInteger(state.floor_seq) ? state.floor_seq : 0,
+      );
+      const servedSig = typeof servedWrap.signature === "string" ? servedWrap.signature : "";
+      if (!(await sigOk(publicKey || RELEASE_PUBLIC_KEY, served, servedSig))) return { ok: false, code: UPDATE_CODES.sig };
+      if (served.version_seq !== floorSeq) return { ok: false, code: UPDATE_CODES.predecessor };
+      trusted = recomputed;
+    }
   }
   const prev = manifest.prev_manifest_hash;
   if (!trusted) {
@@ -111,7 +124,8 @@ export async function verifyManifest(manifest, signature, state, { publicKey = R
   if (!seqOk(state.installed_seq) || !seqOk(state.floor_seq) || (!has(state.installed_seq) && !has(state.floor_seq))) return { ok: false, code: UPDATE_CODES.state };
   const floor = Math.max(state.installed_seq ?? 0, state.floor_seq ?? 0);
   if (manifest.version_seq <= floor) return { ok: false, code: UPDATE_CODES.downgrade };
-  const pred = await predecessorContinuity(manifest, state, { recoverPredecessor: recoverPredecessor === true });
+  if (floor > 0 && manifest.version_seq !== floor + 1) return { ok: false, code: UPDATE_CODES.predecessor };
+  const pred = await predecessorContinuity(manifest, state, { recoverPredecessor: recoverPredecessor === true, publicKey });
   if (!pred.ok) return { ok: false, code: pred.code };
   return { ok: true, code: UPDATE_CODES.ok, manifest_hash: await manifestHash(manifest) };
 }

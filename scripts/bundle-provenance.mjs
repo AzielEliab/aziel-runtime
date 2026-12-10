@@ -9,7 +9,7 @@ import { execSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { BUILD_BUNDLE_DIGEST, BUILD_SOURCE_DIGEST } from "../src/build-meta.js";
-import { bindDeployProvenance } from "../src/deploy-provenance.js";
+import { BUNDLE_PROVENANCE_PRODUCER, bindDeployProvenance } from "../src/deploy-provenance.js";
 
 const outdir = process.argv[2];
 const dest = process.argv[3] || "provenance/bundle.json";
@@ -46,11 +46,14 @@ try {
 }
 const ciFlag = process.argv.indexOf("--ci");
 const ciPath = ciFlag >= 0 ? process.argv[ciFlag + 1] : "";
+const selfRun = String(process.env.GITHUB_RUN_ID || "").trim();
 let ci = null;
 if (ciPath) {
   const doc = JSON.parse(readFileSync(ciPath, "utf8"));
   const run_id = typeof doc.github_run_id === "string" ? doc.github_run_id.trim() : "";
-  if (run_id) {
+  const sameRun = Boolean(selfRun && run_id && run_id === selfRun);
+  const sameProducer = doc.producer === BUNDLE_PROVENANCE_PRODUCER;
+  if (run_id && !sameRun && !sameProducer) {
     ci = {
       source: "ci-artifact",
       run_id,
@@ -62,6 +65,7 @@ if (ciPath) {
 const deploy_witness = bindDeployProvenance({
   deployed: { git_sha, bundle_digest: bundle },
   ci,
+  self_run_id: selfRun,
   source_digest: BUILD_SOURCE_DIGEST,
   manifest_digest: BUILD_BUNDLE_DIGEST,
 });
@@ -73,7 +77,8 @@ const body = {
   spec: "AZRT-BUNDLE-PROVENANCE-1.0",
   bundle_sha256: bundle,
   git_sha,
-  github_run_id: process.env.GITHUB_RUN_ID || null,
+  github_run_id: selfRun || null,
+  producer: BUNDLE_PROVENANCE_PRODUCER,
   outdir,
   files,
   deploy_witness,
@@ -81,7 +86,7 @@ const body = {
   signed: false,
   cap7_is_icann: false,
   paid_sat: "HELD",
-  note: "sha256 of a directory. deploy_witness is bound only when --ci names a separate CI artifact with github_run_id. The measurement is not copied onto itself. Not a deploy. Not a signature.",
+  note: "sha256 of a directory. This file is a measurement from scripts/bundle-provenance.mjs. It is not an independent CI artifact, including when this run's id is written on it. --ci binds only a record from another producer and another run. Not a deploy. Not a signature.",
 };
 mkdirSync(dest.includes("/") ? dest.slice(0, dest.lastIndexOf("/")) : ".", { recursive: true });
 writeFileSync(dest, JSON.stringify(body, null, 2) + "\n");

@@ -18,6 +18,14 @@ const m = { spec: "AZ-UPDATE-MANIFEST-1.0", product: "aziel-runtime", version: "
 const st = { product: "aziel-runtime", installed_seq: 6, floor_seq: 6 };
 const genesis = { product: "aziel-runtime", installed_seq: 0, floor_seq: 0 };
 const sig = await sign(m);
+const servedOnFloor = { ...m, version_seq: 3, prev_manifest_hash: null };
+const servedOffFloor = { ...m, version_seq: 4, prev_manifest_hash: null };
+const servedOnFloorHash = await manifestHash(servedOnFloor);
+const servedOffFloorHash = await manifestHash(servedOffFloor);
+const stepFromFloor = { ...m, version_seq: 4, prev_manifest_hash: servedOnFloorHash };
+const stepFromPlant = { ...m, version_seq: 4, prev_manifest_hash: servedOffFloorHash };
+const trustedOther = "cd".repeat(32);
+const stepOnTrusted = { ...m, version_seq: 7, prev_manifest_hash: trustedOther };
 
 const PINNED = "_3mc9CfQWexUWcyqDadNoQLjb6fFFPRv_XfWirwuH9s";
 ok(RELEASE_PUBLIC_KEY === PINNED, "pinned release key changed");
@@ -53,6 +61,11 @@ const cases = [
   ["pinned-forged", m, sig, st, PINNED, C.sig],
   ["pinned-other-build", { ...m, product: "azos" }, await sign({ ...m, product: "azos" }), { ...st, product: "azos" }, PINNED, C.noKey],
   ["pinned-other-build-rc", { ...m, product: "azos", channel: "rc" }, sig, { ...st, product: "azos" }, PINNED, C.noKey],
+  ["py-floor-without-hash", { ...m, version_seq: 4, prev_manifest_hash: null }, await sign({ ...m, version_seq: 4, prev_manifest_hash: null }), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3 }, pub, C.predecessor],
+  ["py-served-hash-mismatch", stepOnTrusted, await sign(stepOnTrusted), { product: "aziel-runtime", installed_seq: 6, floor_seq: 6, manifest_hash: trustedOther, served_manifest: { manifest: servedOnFloor, signature: await sign(servedOnFloor) } }, pub, C.state],
+  ["py-served-bad-sig", stepFromFloor, await sign(stepFromFloor), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOnFloor, signature: "not-a-signature" } }, pub, C.sig],
+  ["py-served-off-floor", stepFromPlant, await sign(stepFromPlant), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOffFloor, signature: await sign(servedOffFloor) } }, pub, C.predecessor],
+  ["py-served-matches-floor", stepFromFloor, await sign(stepFromFloor), { product: "aziel-runtime", installed_seq: 3, floor_seq: 3, served_manifest: { manifest: servedOnFloor, signature: await sign(servedOnFloor) } }, pub, C.ok],
 ];
 const dir = mkdtempSync(tmpdir() + "/au-");
 let py = true; try { execFileSync("python3", ["-c", "import cryptography"]); } catch { py = false; }
@@ -63,7 +76,7 @@ for (const [name, man, s, state, key, want] of cases) {
     const f = `${dir}/${name}.json`; writeFileSync(f, JSON.stringify({ manifest: man, signature: s, state, public_key: key }));
     const p = JSON.parse(execFileSync("python3", ["tools/auto_update_verify.py", f]).toString());
     ok(p.code === want, `${name}: python ${p.code} != ${want}`);
-    if (r.ok) ok(p.manifest_hash === r.manifest_hash && r.manifest_hash === (await manifestHash(m)), "hash parity");
+    if (r.ok) ok(p.manifest_hash === r.manifest_hash && r.manifest_hash === (await manifestHash(man)), name + " hash parity");
   }
 }
 ok((await verifyManifest(m, sig, st)).code === C.sig, "default = pinned key; test-key sig refused");

@@ -1,9 +1,11 @@
 /**
  * Executable source list for AZRT-BUILD-ATTEST-1.0.
  * The four-file manifest stays a separate digest. This list is the artifact.
- * It includes executable modules under src/ and cli/, plus the bundled JSON
- * glama.json, package.json, server.json, and the dependency lock package-lock.json.
- * Installed node_modules bytes are not hashed. The lockfile is the dependency pin.
+ * It includes executable modules under src/ and cli/, the worker inputs
+ * qnm-node/bearers/radio.js and photon.js, wrangler.toml, and public/.
+ * Also glama.json, package.json, server.json, and package-lock.json.
+ * Not covered: installed node_modules bytes (the lockfile is the dependency pin),
+ * other qnm-node files the worker does not import, scripts/, docs, fixtures, and contract JSON.
  * src/build-bundle-digest.js is emitted and is not an input.
  * Author: Aziel Eliab.
  */
@@ -16,31 +18,43 @@ export { MANIFEST_FILES };
 
 export const SOURCE_ROOTS = Object.freeze(["src", "cli"]);
 export const SOURCE_EXCLUDE = new Set(["src/build-bundle-digest.js"]);
-/** Shipped JSON and the dependency lock. node_modules itself is not an input. */
+/** Shipped JSON, the dependency lock, the worker config, and the bundled bearer modules. */
+export const BUNDLED_FILES = Object.freeze([
+  "glama.json",
+  "package.json",
+  "package-lock.json",
+  "server.json",
+  "wrangler.toml",
+  "qnm-node/bearers/photon.js",
+  "qnm-node/bearers/radio.js",
+]);
+export const BUNDLED_DIRS = Object.freeze(["public"]);
+/** @deprecated name kept for readers of older notes. Same list as BUNDLED_FILES's JSON rows. */
 export const BUNDLED_JSON = Object.freeze(["glama.json", "package.json", "package-lock.json", "server.json"]);
 
 export function executableSourceFiles(root) {
   const out = [];
-  const walk = (rel) => {
+  const walk = (rel, jsOnly) => {
     const abs = join(root, rel);
     const st = statSync(abs);
     if (st.isDirectory()) {
       for (const name of readdirSync(abs).sort()) {
         if (name === "node_modules") continue;
-        walk(rel ? `${rel}/${name}` : name);
+        walk(rel ? `${rel}/${name}` : name, jsOnly);
       }
       return;
     }
     if (!st.isFile()) return;
-    if (!/\.(?:js|mjs)$/.test(rel)) return;
+    if (jsOnly && !/\.(?:js|mjs)$/.test(rel)) return;
     if (SOURCE_EXCLUDE.has(rel)) return;
     out.push(rel);
   };
-  for (const dir of SOURCE_ROOTS) walk(dir);
-  for (const rel of BUNDLED_JSON) {
+  for (const dir of SOURCE_ROOTS) walk(dir, true);
+  for (const rel of BUNDLED_FILES) {
     if (!statSync(join(root, rel)).isFile()) throw new Error("bundled digest input missing: " + rel);
     out.push(rel);
   }
+  for (const dir of BUNDLED_DIRS) walk(dir, false);
   out.sort();
   return out;
 }
