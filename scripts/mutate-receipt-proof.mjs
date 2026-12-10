@@ -47,6 +47,14 @@ const mutants = [
   ["proof", "hasTokenText(pathText) || hasTokenText(fragText)", "false"],
   ["proof", 'while (host.endsWith("."))', 'if (host.endsWith("."))'],
   ["proof", "(hextets[0] & 0xfe00) === 0xfc00", "false"],
+  ["taint", "if (parts.some((part) => SEGMENT.has(part))) return true;", "if (false) return true;"],
+  ["taint", '["hash", "sha256", "digest", "present", "len", "bytes", "count", "mode"]', "[]"],
+  ["taint", 'pair === "username" || ', ""],
+  ["taint", '.replace(/([a-z0-9])([A-Z])/g, "$1_$2")\n    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2");', ";"],
+  ["taint", '.replace(/\\p{Cf}/gu, "")\n    .replace(/[\\u{E0000}-\\u{E007F}]/gu, "");\n  const splitCamel = raw', ';\n  const splitCamel = raw'],
+  ["proof", "|| Array.isArray(obj)", ""],
+  ["proof", "bundle.merkle.path.some((step) => !knownKeys(step, PATH_STEP_KEYS))", "false"],
+  ["proof", "if (result.overflow) bag.overflow = true;", "if (false) bag.overflow = true;"],
 ];
 
 const original = Object.fromEntries(Object.entries(targets).map(([name, url]) => [name, readFileSync(url, "utf8")]));

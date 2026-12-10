@@ -89,6 +89,56 @@ const SEGMENT = new Set([
   "credentials",
   "ssn",
   "cvv",
+  "address",
+  "addr",
+]);
+
+/** Exact folded names from the runtime receipt schema. Not secrets. */
+const SCHEMA_ALLOW = new Set([
+  "authorizationeffective",
+  "authorizationepoch",
+  "lastlogin",
+  "loginat",
+  "handleid",
+  "filehandle",
+  "requesthandle",
+]);
+
+const DIGIT_STEMS = new Set([
+  "username",
+  "login",
+  "handle",
+  "phone",
+  "email",
+  "password",
+  "passwd",
+  "passphrase",
+  "passcode",
+  "pwd",
+  "token",
+  "secret",
+  "jwt",
+  "pem",
+  "hmac",
+  "mnemonic",
+  "seed",
+  "cookie",
+  "bearer",
+  "credential",
+  "credentials",
+  "authorization",
+  "address",
+  "addr",
+  "cvv",
+  "ssn",
+]);
+
+const COMPOUND = new Set([
+  "cellphone",
+  "homephone",
+  "privkey",
+  "seedphrase",
+  "recoveryphrase",
 ]);
 
 const SUFFIX = [
@@ -120,6 +170,13 @@ const SUFFIX = [
   "credential",
   "credentials",
   "pem",
+  "address",
+  "addr",
+  "cellphone",
+  "homephone",
+  "privkey",
+  "seedphrase",
+  "recoveryphrase",
 ];
 
 const TOKEN_TEXT = Object.freeze([
@@ -163,19 +220,32 @@ function segmentsOf(key) {
   return foldedText.split(/[^a-z0-9]+/).filter(Boolean);
 }
 
+function withoutTrailingDigits(text) {
+  return text.replace(/[0-9]+$/u, "");
+}
+
 /** True for a secret or identity name. Segments, adjacent pairs, and suffixes all count. Hash names stay. */
 export function isTaintedKey(key) {
   const parts = segmentsOf(key);
   if (!parts.length) return false;
+  const name = parts.join("");
+  if (SCHEMA_ALLOW.has(name)) return false;
   if (parts.length > 1 && ["hash", "sha256", "digest", "present", "len", "bytes", "count", "mode"].includes(parts[parts.length - 1])) return false;
+  for (const part of parts) {
+    const stem = withoutTrailingDigits(part);
+    if (stem !== part && DIGIT_STEMS.has(stem)) return true;
+  }
+  const stemmed = withoutTrailingDigits(name);
+  if (stemmed !== name && DIGIT_STEMS.has(stemmed)) return true;
   if (parts.some((part) => SEGMENT.has(part))) return true;
+  if (parts.some((part) => COMPOUND.has(part))) return true;
+  if (COMPOUND.has(name)) return true;
   for (let i = 0; i < parts.length - 1; i++) {
     const pair = parts[i] + parts[i + 1];
-    if (pair === "username" || pair === "phonenumber" || pair === "emailaddr" || pair === "emailaddress" || pair === "privatekey" || pair === "apikey" || pair === "secretkey") return true;
+    if (pair === "username" || pair === "phonenumber" || pair === "emailaddr" || pair === "emailaddress" || pair === "privatekey" || pair === "apikey" || pair === "secretkey" || pair === "recoveryphrase" || pair === "seedphrase") return true;
     if (i + 2 < parts.length && parts[i] === "private" && parts[i + 1] === "key" && parts[i + 2] === "pem") return true;
     if (i + 2 < parts.length && parts[i] === "api" && parts[i + 1] === "key" && parts[i + 2] === "id") return true;
   }
-  const name = parts.join("");
   if (!name) return false;
   if (EXACT.has(name)) return true;
   return SUFFIX.some((suffix) => name.endsWith(suffix));

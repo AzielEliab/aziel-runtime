@@ -33,7 +33,22 @@ import {
   verifyReceiptProof,
 } from "../src/receipt-proof.js";
 import { runtimeStaticPaths } from "../src/runtime-api.js";
-import { canonicalize, sha256Hex, ZERO_HASH } from "../src/session-core.js";
+import { merkleProof } from "../src/checkpoints/merkle.js";
+import { RUNTIME_VERSION } from "../src/runtime-api.js";
+import {
+  applyClose,
+  applyOpen,
+  applyPolicy,
+  canonicalize,
+  commitExec,
+  digestText,
+  newSessionId,
+  openSession,
+  recordIntent,
+  sha256Hex,
+  verifyChainStrict,
+  ZERO_HASH,
+} from "../src/session-core.js";
 import { memorySessionNamespace } from "../src/session-do.js";
 import { handleSessionRequest } from "../src/session-http.js";
 
@@ -222,6 +237,13 @@ for (const name of [
 ]) {
   ok(isTaintedKey(name) === true, "taint " + name);
 }
+for (const name of ["last_login", "login_at", "handle_id", "file_handle", "request_handle", "authorization_effective", "authorization_epoch", "microphone", "document_hash", "token_hash", "secret_digest", "password_sha256"]) {
+  ok(isTaintedKey(name) === false, "kept " + name);
+}
+for (const name of ["password1", "token2", "secret2", "username2", "login2", "phone2", "email2", "jwt2", "cellphone", "homephone", "privkey", "seedphrase", "recovery_phrase", "address", "home_address", "billing_address", "ip_address", "addr", "email_domain", "user_name_slot", "userNameSlot", "userN\u200bameSlot", "userN\u{E0001}ameSlot"]) {
+  ok(isTaintedKey(name) === true, "caught " + name);
+}
+ok(isTaintedKey("authorization") === true && isTaintedKey("authorizationHeader") === true, "authorization itself stays tainted");
 ok(isTaintedKey("tr\u2066ust") === false || isTaintedKey("secret\u2066Key"), "format characters do not hide a secret name");
 ok(normalizeTaintKey("secret\u2066Key") === "secretkey" && normalizeTaintKey("a\u061Cc") === "ac" && isTaintedKey("email\u{E0020}address"), "bidi and tag characters fold away");
 ok(isTaintedKey("document_hash") === false, "hash names stay");
@@ -315,6 +337,46 @@ sourceLie.head.anchor_location = sourceLie.anchor.location;
   sourceLie.anchor.head_hash = hash;
   const lied = await verifyReceiptProof(sourceLie, { expectHead: hash });
   ok(lied.ok === false, "witness_source runtime is required when coverage is claimed");
+}
+{
+  const arrayLinks = structuredClone(bundle);
+  const asArray = [];
+  asArray.prev = arrayLinks.links.prev;
+  asArray.next = arrayLinks.links.next;
+  arrayLinks.links = asArray;
+  ok((await verifyReceiptProof(arrayLinks, { expectHead: bundle.head.head_hash })).ok === false, "knownKeys rejects an array");
+}
+{
+  const stepExtra = structuredClone(bundle);
+  stepExtra.merkle.path = stepExtra.merkle.path.map((step, i) => (i === 0 ? { ...step, attested: true } : step));
+  ok((await verifyReceiptProof(stepExtra, { expectHead: bundle.head.head_hash })).ok === false, "path step extra key fails");
+}
+{
+  const deep = structuredClone(bundle);
+  let node = { leaf: true };
+  for (let i = 0; i < 22; i++) node = { n: node };
+  deep.record.payload.nest = node;
+  const { hash: _hash, signature: _signature, ...rest } = deep.record;
+  deep.record.hash = await sha256Hex(canonicalize(rest));
+  deep.record_hash = deep.record.hash;
+  const leaves = receipts.map((row, i) => (i === bundle.merkle.index ? deep.record.hash : row.hash));
+  const tree = await merkleProof(leaves, bundle.merkle.index);
+  ok(tree.ok === true, "deep merkle rebuilds");
+  deep.merkle = { index: bundle.merkle.index, leaf: deep.record.hash, root: tree.root, path: tree.proof };
+  const commitment = await sha256Hex(canonicalize({
+    record_hash: deep.record.hash,
+    prev: deep.links.prev,
+    next: deep.links.next,
+    tip_hash: deep.head.tip_hash,
+  }));
+  deep.head.merkle_root = tree.root;
+  deep.head.link_commitment = commitment;
+  const { head_hash: _ignored, ...body } = deep.head;
+  const headHash = await sha256Hex(canonicalize(body));
+  deep.head.head_hash = headHash;
+  deep.anchor.head_hash = headHash;
+  const overflow = await verifyReceiptProof(deep, { expectHead: headHash });
+  ok(overflow.ok === false && /deep or too wide/.test(overflow.steps[0].reason), "collectTaint overflow fails closed");
 }
 
 const edited = structuredClone(bundle);
@@ -545,6 +607,49 @@ try {
   ok(httpVerdict.ok === true && httpVerdict.consistency_only === true, "http bundle is consistency until an independent head is supplied");
 } finally {
   resetAnchorMemo();
+}
+
+{
+  const live = openSession({ id: newSessionId(), now: "2026-12-02T19:00:00.000Z", version: RUNTIME_VERSION, source: "proof" });
+  await applyOpen(live, "2026-12-02T19:00:00.000Z");
+  await applyPolicy(live, { allow_slugs: ["azclce"], allow_ops: ["score"], max_payload_bytes: 4096 }, "2026-12-02T19:00:01.000Z");
+  const payload = { r: "login button blue", d: "login form submits", p: "login button submits" };
+  const payloadText = JSON.stringify(payload);
+  const intent = await recordIntent(live, { slug: "azclce", op: "score", payload, payloadText, knownSlugs: new Set(["azclce", "foldlock"]) }, "2026-12-02T19:00:02.000Z");
+  const reqDig = await digestText(payloadText);
+  const resDig = await digestText('{"ok":true}');
+  await commitExec(live, {
+    intent: intent.intent,
+    status: 200,
+    latencyMs: 3,
+    requestDigest: reqDig.sha256,
+    responseDigest: resDig.sha256,
+    error: null,
+    upstream: "mock",
+    responseBytes: resDig.bytes,
+    contentType: "application/json",
+  }, "2026-12-02T19:00:03.000Z");
+  let refused = false;
+  try {
+    await recordIntent(live, { slug: "foldlock", op: "health", payload: {}, payloadText: "{}", knownSlugs: new Set(["azclce", "foldlock"]) }, "2026-12-02T19:00:04.000Z");
+  } catch (err) {
+    refused = err && err.code === "slug_not_allowed";
+  }
+  ok(refused === true, "disallowed exec seals a refused receipt");
+  await applyClose(live, "2026-12-02T19:00:05.000Z");
+  const chainOk = await verifyChainStrict(live.receipts);
+  ok(chainOk.ok === true, "real session chain verifies");
+  const events = live.receipts.map((row) => row.event);
+  ok(events.join(",") === "open,policy,exec,refused,close", "real session has every event: " + events.join(","));
+  const tip = { chain: "session:" + live.id, seq: live.receipts.length, hash: live.receipts[live.receipts.length - 1].hash };
+  for (const row of live.receipts) {
+    const exported = await buildReceiptProof({ receipts: live.receipts, seq: String(row.seq), sealed: true, tip, anchor: ANCHOR });
+    ok(exported.ok === true, "export " + row.event + " " + (exported.code || exported.error || ""));
+    if (exported.ok) {
+      ok(exported.bundle.record.hash === row.hash, row.event + " chain hash stays intact");
+      if (row.event === "exec") ok(exported.bundle.record.build_attest && Object.prototype.hasOwnProperty.call(exported.bundle.record.build_attest, "authorization_effective"), "exec keeps authorization_effective");
+    }
+  }
 }
 
 async function stampFacts(facts) {
