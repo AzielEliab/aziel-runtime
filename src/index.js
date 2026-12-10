@@ -1206,7 +1206,7 @@ const PRODUCTS_RAW = [
       { op: "news_sky", method: "POST", summary: "Computed sky (astronomy-engine): tropical Sun sign, IAU constellation, Moon phase and sign, equinoxes, solstices, season per hemisphere, constellations visible tonight per region." },
       { op: "news_pins", method: "POST", summary: "4DMap pins with type and color (red event, blue report, black/white correspondence, orange weather, gold sky), era (+-3 years), and the last 10 pins added." },
       { op: "news_pin_open", method: "POST", summary: "Open one pin by pin_id (permalink /aznews?pin=<id>) with its report and receipts." },
-      { op: "news_receipts", method: "POST", summary: "Latest pull receipts and view receipts on the dual lattice." },
+      { op: "news_receipts", method: "POST", summary: "Latest pull receipts and view receipts. Rows are hash-linked." },
       { op: "news_verify", method: "POST", summary: "Walk the AZNews dual lattice (primary + secondary) over the latest rows and recheck document hashes. Fail closed." },
       { op: "news_globe", method: "POST", summary: "One read for the /aznews globe: status, pins, last 10, headlines, weather, sky." },
       { op: "ingest_pin", method: "POST", summary: "Alias of library_pin." },
@@ -1702,8 +1702,8 @@ function catalogRecord(product, origin) {
   };
 }
 
-function robotsTxt(origin) {
-  return buildRobotsTxt(origin, PRODUCTS);
+function robotsTxt(origin, env) {
+  return buildRobotsTxt(origin, PRODUCTS, env);
 }
 
 function sitemapXml(origin) {
@@ -1879,7 +1879,7 @@ function llmsTxt(origin, env = {}) {
     `version_id: ${catalog.version_id || "null"}`,
     `version_id_source: ${catalog.version_id_source || "unbound"}`,
     "",
-    rewriteLiveCallingDisplay(personLlmsBlock(origin), calling).trimEnd(),
+    rewriteLiveCallingDisplay(personLlmsBlock(origin, env), calling).trimEnd(),
     "",
     "## Version history",
     "",
@@ -1893,7 +1893,7 @@ function llmsTxt(origin, env = {}) {
     `AZBrowser: FragGate only. POST /v1/fraggate/call { slug: "azbrowser", op }. MCP fraggate_list / fraggate_call and Worker UI buttons share LIVE_OPS.azbrowser (ethical_search, lamb_lens_search, navigate, airlock_ingest, tab_open, tab_list, receipt_list, verify, receipt_verify, sandbox_status, sandbox_render, health, skill). Lamb Lens cites; refuses harmful harvest; never invents visit results. Chromium stays DEFERRED unless Browser Rendering is bound. tor_exit / phoenix_wipe / unrestricted proxy stay stub.`,
     `AZHub: FragGate only. POST /v1/fraggate/call { slug: "azhub", op }. Blank Key / neutral spatial container (AIH-WP-1.0). Does not interpret meaning. Refuses auto-unlock and completeness events. AZInterface is sibling software under the same FragGate door.`,
     `AZInterface: FragGate only. POST /v1/fraggate/call { slug: "azinterface", op }. Suite shell (AIH-WP-1.0, package 0.1.0) that opens Softwares on this computer and keeps custodial page cycles OFF / integrity / ON / FULL SHUTDOWN / MEMORIAL. AZHub is sibling software under the same FragGate door. Local pipeline_arch, withdraw, scorch_local, and pair_* stay off this public door.`,
-    `4DMap: FragGate only. POST /v1/fraggate/call { slug: "4dmap", op }. Four-axis inspection frame T/Δ/Γ/Π (4DM-WP-1.0 / product 0.3.0). Research-domain inspection frame inside Internal Domain Layer after AZPIPE. LIVE_OPS match product 0.3.0 (pin/span/stack/gap/fork/walk/lens/class/cohort/absence/cap/join/list/example plus card_* / frame_status / axis_describe / walk_trace / card_export / card_import / verify_chain / neighbor_cite / memory_cite / memory_observe / library_pin / plot / possibility / pattern_recall / lattice_tip / poison_refuse / news_status / news_pin / news_open / news_ingest / news_sources / news_weather / news_black_swan / news_feed / news_item / news_sky / news_pins / news_pin_open / news_receipts / news_verify / news_globe). AZNews live data (real RSS news, Open-Meteo weather, computed sky) is stored in the AzNewsStore Durable Object on the dual lattice; globe at /aznews. AZNews is a standalone path and a 4DMap join, not a Softwares card and not an MCP tool. news_ingest stores an item without a pin. news_pin and news_open refuse AZNEWS-SOURCE-ABSENT when no item was fetched or supplied. A fixture does not set merged or the global live flag. A real item on a pin can be live by itself. The library map cite is not this join. Cited on the locked MASTER-33 pipeline. truth_score / lumen_panel / invent_mark / backdate_class stay stub. FragGate claims cite join types.`,
+    `4DMap: FragGate only. POST /v1/fraggate/call { slug: "4dmap", op }. Four-axis inspection frame T/Δ/Γ/Π (4DM-WP-1.0 / product 0.3.0). Research-domain inspection frame inside Internal Domain Layer after AZPIPE. LIVE_OPS match product 0.3.0 (pin/span/stack/gap/fork/walk/lens/class/cohort/absence/cap/join/list/example plus card_* / frame_status / axis_describe / walk_trace / card_export / card_import / verify_chain / neighbor_cite / memory_cite / memory_observe / library_pin / plot / possibility / pattern_recall / lattice_tip / poison_refuse / news_status / news_pin / news_open / news_ingest / news_sources / news_weather / news_black_swan / news_feed / news_item / news_sky / news_pins / news_pin_open / news_receipts / news_verify / news_globe). AZNews live data (real RSS news, Open-Meteo weather, computed sky) is stored in the AzNewsStore Durable Object as hash-linked rows; globe at /aznews. AZNews is a standalone path and a 4DMap join, not a Softwares card and not an MCP tool. news_ingest stores an item without a pin. news_pin and news_open refuse AZNEWS-SOURCE-ABSENT when no item was fetched or supplied. A fixture does not set merged or the global live flag. A real item on a pin can be live by itself. The library map cite is not this join. Cited on the locked MASTER-33 pipeline. truth_score / lumen_panel / invent_mark / backdate_class stay stub. FragGate claims cite join types.`,
     `AZCoherence: FragGate only. POST /v1/fraggate/call { slug: "azcoherence", op }. Second-pass triad coherence reviewer (AZC-0.1). Peer AZ-CLCE detects R/D/P inconsistency; AZCoherence reviews primary vs alternate → PASS / FLAG / NEUTRALIZE / REFUSE. Never invents evidence. Confidence ≠ truth. Cross-map peers: azclce (peer scorer), azinterface (human UI), AKM-TRIAD (fabric neighbor). Hubs: azieleliab.com, azielcorpuslibrary.net, godlock.uk. Worker: https://azcoherence-download-tracker.vibelock.workers.dev/. Domain stays null (scoring-review placement). Product cite https://github.com/AzielEliab/AZCoherence.`,
     `ZKAttest: FragGate only. POST /v1/fraggate/call { slug: "zkattest", op }. Hash-commitment attest (ZK-ATTEST-0.1). commit / attest / open / verify are REAL SHA-256 commitments. groth16 / snark / stark / plonk stay FG-STUB. In-runtime placement (no invented product Worker). Domain stays null (receipt-attest placement).`,
     `MMConsensus: FragGate only. POST /v1/fraggate/call { slug: "mmconsensus", op }. Posted-opinion tally (MM-CONSENSUS-0.1). Adjacent to DecisionGATE. live_model_call stays FG-STUB. In-runtime placement. Domain stays null (consensus-review placement).`,
@@ -2101,7 +2101,7 @@ function citeJson(origin, env = {}) {
     abstract: RUNTIME_ABSTRACT,
     about: runtimeAboutField(origin),
     about_aziel: aboutAzielCiteField(),
-    person: personCiteField(origin),
+    person: personCiteField(origin, env),
     corpus_fold_pack: corpusFoldPackCiteField(),
     worker_launch: workerLaunchCiteField(PRODUCTS),
     author: AUTHOR_NAME,
@@ -2109,7 +2109,7 @@ function citeJson(origin, env = {}) {
     alternateName: AUTHOR_ALTERNATE_NAME,
     identity: AUTHOR_NAME,
     author_id: AUTHOR_ID,
-    search_association: searchAssociationField(origin),
+    search_association: searchAssociationField(origin, env),
     author_github: AUTHOR_GITHUB,
     catalog: base + "/",
     runtime: base + "/",
@@ -2182,7 +2182,7 @@ function citeJson(origin, env = {}) {
     hedidntjump_llms: HEDIDNTJUMP_LLMS,
     hedidntjump_software_tab: false,
     ...fleetCiteFields(base),
-    entity_graph: entityGraphCiteField(origin),
+    entity_graph: entityGraphCiteField(origin, env),
     azcoherence: azcoherenceCiteField(origin),
     mesh_get_never_enables: true,
     designs: designsCiteField(),
@@ -2978,6 +2978,41 @@ function staticPaths(origin, env = {}) {
         summary: "HEAD of /v1/health. X-Aziel-Runtime-Version / Role.",
         tags: ["runtime"],
         responses: { "200": { description: "headers only" } },
+      },
+    },
+    "/v1/anchor": {
+      get: {
+        operationId: "anchor_verify",
+        summary:
+          "Read-only witness verify. ok is true and code is ANCHOR-OK only when every gate passes. blocking lists every failing gate in precedence order (slot-1, build witness, quorum, auditor), or []. Per-head matches use HEAD-MATCH, not ANCHOR-OK. A pending build is 503 with Retry-After; blocking can also include ANCHOR-AUDIT-FAIL. That window does not stay 409 ANCHOR-AUDIT-FAIL. After it, a mismatch or an audit fail is 409.",
+        tags: ["runtime"],
+        responses: {
+          "200": { description: "Every gate passed. code ANCHOR-OK. blocking []. Nested head matches are HEAD-MATCH." },
+          "503": { description: "BUILD-WITNESS-PENDING plus Retry-After. blocking lists pending and any later failing gates, including ANCHOR-AUDIT-FAIL. Not a pass." },
+          "409": { description: "First failing gate is a mismatch or ANCHOR-AUDIT-FAIL. blocking lists every failing gate. code is blocking[0]." },
+        },
+      },
+      head: {
+        operationId: "anchor_verify_head",
+        summary: "HEAD of GET /v1/anchor. Same status as GET.",
+        tags: ["runtime"],
+        responses: { "200": { description: "headers only" }, "503": { description: "pending" }, "409": { description: "not ok" } },
+      },
+    },
+    "/v1/anchor/status": {
+      get: {
+        operationId: "anchor_status",
+        summary: "Alias of GET /v1/anchor. Same body, including blocking and HEAD-MATCH on nested head checks.",
+        tags: ["runtime"],
+        responses: { "200": { description: "same body" }, "503": { description: "pending" }, "409": { description: "not ok" } },
+      },
+    },
+    "/v1/anchor/verify": {
+      get: {
+        operationId: "anchor_verify_alias",
+        summary: "Alias of GET /v1/anchor. Same body, including blocking and HEAD-MATCH on nested head checks.",
+        tags: ["runtime"],
+        responses: { "200": { description: "same body" }, "503": { description: "pending" }, "409": { description: "not ok" } },
       },
     },
     "/v1/catalog.json": {
@@ -4603,7 +4638,7 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (url.pathname === "/robots.txt" && (request.method === "GET" || request.method === "HEAD")) {
-      return asHead(request, text(robotsTxt(origin), extra("/robots.txt")));
+      return asHead(request, text(robotsTxt(origin, env), extra("/robots.txt")));
     }
 
     if (url.pathname === "/sitemap.xml" && (request.method === "GET" || request.method === "HEAD")) {
@@ -4719,7 +4754,7 @@ async function handleRequest(request, env, ctx) {
     ) {
       return asHead(
         request,
-        json(runtimeIdentityJsonLd(origin), 200, {
+        json(runtimeIdentityJsonLd(origin, env), 200, {
           ...extra(url.pathname),
           "Content-Type": "application/ld+json; charset=utf-8",
         }),
@@ -4732,7 +4767,7 @@ async function handleRequest(request, env, ctx) {
     ) {
       return asHead(
         request,
-        json(runtimeGraphJsonLd(origin), 200, {
+        json(runtimeGraphJsonLd(origin, env), 200, {
           ...extra(url.pathname),
           "Content-Type": "application/ld+json; charset=utf-8",
         }),
@@ -4745,7 +4780,7 @@ async function handleRequest(request, env, ctx) {
     ) {
       return asHead(
         request,
-        json(runtimeSelfJsonLd(origin), 200, {
+        json(runtimeSelfJsonLd(origin, env), 200, {
           ...extra("/runtime/"),
           "Content-Type": "application/ld+json; charset=utf-8",
         }),
@@ -4755,7 +4790,7 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/person.jsonld" && (request.method === "GET" || request.method === "HEAD")) {
       return asHead(
         request,
-        json(personIndexJsonLd(origin, resolveCallingName(env)), 200, {
+        json(personIndexJsonLd(origin, resolveCallingName(env), env), 200, {
           ...extra("/person.jsonld"),
           "Content-Type": "application/ld+json; charset=utf-8",
         }),
@@ -4769,7 +4804,7 @@ async function handleRequest(request, env, ctx) {
       return asHead(
         request,
         text(
-          `${whoIsTxt(origin, resolveCallingName(env))}\n${fleetWhoIsBlock(origin)}`,
+          `${whoIsTxt(origin, resolveCallingName(env), env)}\n${fleetWhoIsBlock(origin)}`,
           extra(url.pathname),
         ),
       );
@@ -4988,7 +5023,7 @@ async function handleRequest(request, env, ctx) {
           ok: true,
           role: RUNTIME_ROLE,
           layer: RUNTIME_LAYER,
-          ...catalogHubFields(origin),
+          ...catalogHubFields(origin, env),
           title: CATALOG_TITLE,
           version: RUNTIME_VERSION,
           catalog: origin + "/",
@@ -5451,14 +5486,18 @@ async function handleRequest(request, env, ctx) {
         const rq = url.searchParams.get("require_quorum");
         const witness_quorum = await witnessQuorum(env, { primary: anchors, primaryCheck: latest && latest.runtime_check, fetchImpl: fetch, deps, requireQuorum: rq === "1" || rq === "true" ? 2 : (rq || null), force: url.searchParams.get("fresh") === "1" });
         const primaryOk = Boolean(anchors.ok && latest && latest.runtime_check.ok);
-        // All three gates must pass: slot-1 anchor, RIB-041 build witness, RIB-047 quorum.
-        // AZRT-AUDIT-GATE-1.0: a latest AUDIT-FAIL from the pinned auditor is not ANCHOR-OK.
+        // Precedence: slot-1 anchor, then build witness (pending before mismatch), then quorum, then auditor.
+        // AZRT-AUDIT-GATE-1.0: a latest AUDIT-FAIL is never ANCHOR-OK. During the pending window the
+        // status stays 503 and `code` stays BUILD-WITNESS-PENDING; `blocking` still lists ANCHOR-AUDIT-FAIL.
+        // It does not stay 409 ANCHOR-AUDIT-FAIL during that window. ANCHOR-OK only when blocking is empty.
         const audit_gate = anchor.auditGate(audits);
-        const ok = primaryOk && !buildBlocks && witness_quorum.ok && !audit_gate.blocks;
+        const verdict = anchor.anchorGateVerdict({ primaryOk, anchors, buildBlocks, buildWitness: build_witness, witnessQuorum: witness_quorum, auditGate: audit_gate });
+        const ok = verdict.ok;
         const body = {
           spec: anchor.ANCHOR_SPEC,
           ok,
-          code: ok ? "ANCHOR-OK" : !primaryOk ? (anchors.ok ? anchor.ANCHOR_CODES.mismatch : anchors.code) : buildBlocks ? build_witness.code : !witness_quorum.ok ? witness_quorum.code : anchor.ANCHOR_CODES.auditFail,
+          code: verdict.code,
+          blocking: verdict.blocking,
           build_witness,
           fail_closed: true,
           witness_quorum,
@@ -5471,7 +5510,9 @@ async function handleRequest(request, env, ctx) {
           checks_here: ["witness Ed25519 signature (pinned key)", "statement hash + order chain", "anchored heads still match runtime rows", "newest witnessed build (git_sha, version_id) equals the live build (RIB-041)", "newest auditor receipt is not AUDIT-FAIL (AZRT-AUDIT-GATE-1.0)"],
           checks_elsewhere: ["RFC 3161 token (freetsa.org) and Rekor inclusion are verified by the auditor job, not this Worker"],
         };
-        // RIB-041: pending (fresh unwitnessed platform deploy) is 503 + Retry-After, never 200; everything else not ok is 409.
+        // RIB-041: pending (fresh unwitnessed platform deploy) is 503 + Retry-After, never 200.
+        // The same body is returned: blocking still lists later gates (ANCHOR-AUDIT-FAIL included).
+        // Everything else not ok is 409 (mismatch, or audit-fail once pending is over or not in play).
         if (!ok && build_witness.status === "pending" && anchors.ok && latest && latest.runtime_check.ok) {
           const retry = Math.max(30, Math.min(600, Math.ceil((Date.parse(build_witness.pending_until) - Date.now()) / 1000)));
           return asHead(request, json(body, 503, { ...hdrs, "retry-after": String(retry) }));
