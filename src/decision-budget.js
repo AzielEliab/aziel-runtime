@@ -508,7 +508,15 @@ export async function verifyDecisionChain(ledger) {
     }
     if (rec && rec.event === "cap_clear") {
       const target = receipts.find((row) => row && row.seq === rec.clears_seq);
-      if (!Number.isInteger(rec.clears_seq) || rec.clears_seq < 1 || !target || target.event !== "cap_drop" || target.seq >= rec.seq) {
+      const targetOk = target && target.event === "cap_drop" && target.seq < rec.seq;
+      const labelOk =
+        typeof rec.actor === "string" &&
+        rec.actor.length > 0 &&
+        typeof rec.reason === "string" &&
+        rec.reason.length > 0 &&
+        rec.caller_asserted === true &&
+        rec.operator_identity === "none";
+      if (!Number.isInteger(rec.clears_seq) || rec.clears_seq < 1 || !targetOk || !labelOk) {
         errors.push({ seq, error: "CAP-CLEAR-SHAPE" });
       }
     }
@@ -618,8 +626,15 @@ async function append(ledger, fields, verified) {
 }
 
 function idMarkerFor(ledger, agent_version, decision_id) {
+  const cleared = clearedSeqs(ledger.receipts);
   return (ledger.receipts || []).find(
-    (rec) => rec && rec.event === "cap_drop" && rec.cap === "id" && rec.agent_version === agent_version && rec.decision_id === decision_id,
+    (rec) =>
+      rec &&
+      rec.event === "cap_drop" &&
+      rec.cap === "id" &&
+      rec.agent_version === agent_version &&
+      rec.decision_id === decision_id &&
+      !cleared.has(rec.seq),
   );
 }
 
@@ -945,16 +960,27 @@ export function sealBudgetReport(ledger, input) {
   return serial(ledger, () => sealBudgetReportLocked(ledger, input));
 }
 
+function assertedText(value) {
+  if (typeof value !== "string" || value.length < 1 || value.length > 80 || value.trim() !== value) return null;
+  if (/[\u0000-\u001f]/.test(value)) return null;
+  return value;
+}
+
 /**
- * Receipted operator clear. Names one marker seq. The caller must present the
- * tip and length already stored on the ledger. This runtime holds no separate
- * operator key. A wrong tip writes nothing. A chain at DECISION_CHAIN_CAP
- * cannot take the clear; rotate by opening a new ledger. The old ledger stays
- * hash-linked.
+ * Tip-guarded ledger-holder clear. Names one marker seq. The caller must
+ * present the tip and length already stored on the ledger. actor and reason
+ * are caller-asserted and are stored on the receipt. operator_identity is
+ * none. This runtime holds no separate key. A wrong tip writes nothing. A
+ * clear whose clock is before the marker is refused. A chain at
+ * DECISION_CHAIN_CAP cannot take the clear; rotate by opening a new ledger.
+ * The old ledger stays hash-linked.
  */
 async function clearCapDropLocked(ledger, input) {
   if (!ledger || !Array.isArray(ledger.receipts)) return fail("BUDGET-BAD-INPUT", "ledger is required");
   if (!Number.isSafeInteger(input.seq) || input.seq < 1) return fail("BUDGET-BAD-INPUT", "seq must name a marker");
+  const actor = assertedText(input.actor);
+  const reason = assertedText(input.reason);
+  if (!actor || !reason) return fail("BUDGET-BAD-INPUT", "actor and reason are required and stay caller-asserted");
   const stamp = decisionStamp({ now: input.now });
   if (stamp.error) return fail("BUDGET-BAD-TIME", "clear time must be inside the time range");
   if (typeof input.expected_tip !== "string" || !/^[0-9a-f]{64}$/.test(input.expected_tip) || !Number.isSafeInteger(input.expected_length)) {
@@ -972,6 +998,7 @@ async function clearCapDropLocked(ledger, input) {
   }
   const marker = ledger.receipts.find((rec) => rec && rec.seq === input.seq && rec.event === "cap_drop");
   if (!marker) return fail("BUDGET-BAD-INPUT", "seq is not a cap_drop marker", { chain_ok: true });
+  if (stamp.clock < marker.seal_ms) return fail("BUDGET-BAD-TIME", "a clear cannot predate its marker", { chain_ok: true });
   const already = ledger.receipts.find((rec) => rec && rec.event === "cap_clear" && rec.clears_seq === input.seq);
   if (already) {
     return { ok: true, spec: DECISION_BUDGET_SPEC, live: false, written: false, idempotent: true, receipt: already, chain_ok: true, seq: input.seq };
@@ -979,6 +1006,10 @@ async function clearCapDropLocked(ledger, input) {
   const appended = await append(ledger, {
     event: "cap_clear",
     clears_seq: input.seq,
+    actor,
+    reason,
+    caller_asserted: true,
+    operator_identity: "none",
     ts: stamp.iso,
     ts_ms: stamp.ts,
     seal_ms: stamp.clock,
@@ -1094,7 +1125,11 @@ function gateHold(extra = {}) {
  * cap-exempt cap_drop marker for that version only, including a total-cap
  * drop and an id collision (cap "id"). It does not hold every version.
  * The marker window is the decision time. A later minute does not clear it.
- * There is no clear receipt. A marker hold does not clear for that version.
+ * clearCapDrop is a tip-guarded ledger-holder clear. It names one marker seq.
+ * actor and reason on that receipt are caller-asserted. operator_identity is
+ * none. A cleared id marker does not count, so the next collision seals a
+ * new marker and holds again. An honest later retry that omits ts does not
+ * append. The marker already sealed still holds, so that retry fails closed.
  * A marker dated ahead of the gate, within the seal skew, holds the current
  * window. The chain cap holds every version.
  */
