@@ -137,7 +137,7 @@ export function memoryRateQuotaNamespace(env = {}, shared = new Map()) {
 }
 
 /** Writes whose limit must not silently shrink to one isolate when RATE is bound but down. */
-const SENSITIVE_WRITE_BUCKETS = new Set(["open", "exec", "anon_mutate", "mesh_mutate", "memory_mutate", "fraggate_call"]);
+const SENSITIVE_WRITE_BUCKETS = new Set(["open", "exec", "anon_mutate", "mesh_mutate", "memory_mutate", "fraggate_call", "mcp"]);
 
 function degradedSlot(bucket, limit, sensitive) {
   if (sensitive) {

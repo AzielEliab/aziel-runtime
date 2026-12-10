@@ -18,6 +18,8 @@ import {
   outputSentenceFromVerdict,
   publishLibraryReceipt,
   applicationVerdict,
+  requestSentenceForStatus,
+  SENSITIVE_PUBLIC_TEXT,
 } from "../src/library-receipts.js";
 import { ZERO_HASH } from "../src/session-core.js";
 import { ENGINE_ISOLATION, compartmentEngineEnv, executeLocal } from "../src/engines/runner.js";
@@ -153,6 +155,14 @@ const minted = await mintFromHttp(
   { tool: leak + ":steal", mcp_method: leak },
 );
 const mintedText = JSON.stringify(minted);
+assert.equal(String(SENSITIVE_PUBLIC_TEXT), "/secret|password|token|bearer|authorization|cookie/i");
+for (const word of ["secret", "password", "token", "bearer", "authorization", "cookie"]) {
+  assert.equal(SENSITIVE_PUBLIC_TEXT.test("note-" + word + "-x"), true, word);
+  SENSITIVE_PUBLIC_TEXT.lastIndex = 0;
+}
+SENSITIVE_PUBLIC_TEXT.lastIndex = 0;
+assert.equal(SENSITIVE_PUBLIC_TEXT.test("foldlock-health"), false);
+
 assert.equal(mintedText.includes(leak), false);
 assert.equal(mintedText.includes(sess), false);
 assert.equal(minted.event.path, "/v1/session/{id}/exec");
@@ -261,6 +271,56 @@ const sentence = outputSentenceFromVerdict(mcpRefusal);
 assert.match(sentence, /Refused MCP-CONFIRM-REQUIRED/);
 assert.match(sentence, /Transport status was 200/);
 assert.doesNotMatch(sentence, /Returned 200/);
+assert.doesNotMatch(sentence, /Accepted/);
+
+const hallucBody = {
+  jsonrpc: "2.0",
+  id: 1,
+  error: { code: -32602, message: "Unknown tool: not-a-tool", data: { ok: false, code: "FG-HALLUC-TOOL" } },
+};
+const halluc = applicationVerdict(200, hallucBody);
+assert.equal(halluc.verdict, "refused");
+assert.equal(halluc.code, "FG-HALLUC-TOOL");
+const hallucMint = await mintFromHttp(
+  new Request(origin + "/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "not-a-tool" } }),
+  }),
+  new Response(JSON.stringify(hallucBody), { status: 200 }),
+  { mcp_method: "tools/call" },
+);
+assert.equal(hallucMint.event.verdict, "refused");
+assert.match(hallucMint.output, /Refused FG-HALLUC-TOOL/);
+assert.doesNotMatch(hallucMint.output, /Accepted/);
+
+const batchBody = [
+  { jsonrpc: "2.0", id: 1, error: { code: -32602, data: { ok: false, code: "FG-HALLUC-TOOL" } } },
+  { jsonrpc: "2.0", id: 2, result: { isError: true } },
+];
+const batchVerdict = applicationVerdict(200, batchBody);
+assert.equal(batchVerdict.verdict, "refused");
+assert.equal(batchVerdict.code, "FG-HALLUC-TOOL");
+const batchMint = await mintFromHttp(
+  new Request(origin + "/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" }),
+  new Response(JSON.stringify(batchBody), { status: 200 }),
+  { mcp_method: "tools/call" },
+);
+assert.equal(batchMint.event.verdict, "refused");
+assert.doesNotMatch(batchMint.output, /Accepted/);
+assert.equal(applicationVerdict(200, { data: { ok: false, code: "FG-HALLUC-TOOL" } }).verdict, "refused");
+
+for (const http of [400, 401, 503]) {
+  const refusedMint = await mintFromHttp(
+    new Request(origin + "/v1/session/open", { method: "POST" }),
+    new Response(JSON.stringify({ ok: false, code: "token_required" }), { status: http }),
+  );
+  const text = refusedMint.request + " " + refusedMint.output;
+  assert.equal(/\brecorded\b/i.test(text), false, "status " + http);
+  assert.match(refusedMint.request, /was refused/);
+  assert.match(refusedMint.output, /Refused/);
+}
+assert.equal(requestSentenceForStatus({ method: "POST", path: "/v1/session/open", surface: "http" }, 401).includes("recorded"), false);
 
 // --- SEC-009, SEC-017 ---
 resetAzhubStore();
@@ -447,5 +507,40 @@ assert.equal(azPriv.ok, false);
 assert.equal(azPriv.error, "session_not_found");
 const azSame = await sessionStatus({ session_id: azDemo.session_id }, demo);
 assert.equal(azSame.ok, true);
+
+const rateDown = {
+  RATE: {
+    getByName() {
+      return {
+        take() {
+          throw new Error("rate down");
+        },
+        async fetch() {
+          throw new Error("rate down");
+        },
+      };
+    },
+  },
+};
+const mcpWrite = await handler(
+  new Request(origin + "/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "fraggate_call",
+        arguments: { slug: "azhub", op: "place_module", confirm: true, payload: { region: "core", module_id: "rate-outage" } },
+      },
+    }),
+  }),
+  rateDown,
+);
+const mcpWriteBody = await mcpWrite.json();
+assert.equal(mcpWrite.status, 429);
+assert.equal(mcpWriteBody.code, "RATE-DEGRADED");
+assert.notEqual(mcpWriteBody.code, "FG-OK");
 
 console.log("ok repair-register SEC-002,003,005,006,008,009,016,017,019,020,057,058,059,062,063");

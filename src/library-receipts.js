@@ -192,7 +192,8 @@ const SESSION_RECEIPT_ACTIONS = new Set([
   "change", "audit", "party", "counterparty", "probe", "aer", "receipt", "receipts", "tip", "spec",
 ]);
 
-const SENSITIVE_PUBLIC_TEXT = /secret|password|token|bearer|authorization|cookie/i;
+/** Public receipt text drops these words. Pinned by scripts/verify-repair-register-auth.mjs. */
+export const SENSITIVE_PUBLIC_TEXT = /secret|password|token|bearer|authorization|cookie/i;
 
 export function canonicalTool(value, fallback = "") {
   const raw = String(value || "");
@@ -312,6 +313,15 @@ export function requestSentence(meta) {
   return `${meta.method} ${meta.path} was accepted by the runtime.`;
 }
 
+/** 400, 401, and 503 are refusals. Their public sentence does not say they were recorded. */
+export function requestSentenceForStatus(meta, http) {
+  const n = Number(http) || 0;
+  if (TRANSPORT_REFUSAL_STATUS.has(n)) {
+    return `${meta.method || "POST"} ${meta.path || "/runtime"} was refused.`;
+  }
+  return requestSentence(meta);
+}
+
 export function outputSentence(status) {
   const n = Number(status) || 0;
   if (n >= 200 && n < 300) return `Returned ${n} without breaking the engine path.`;
@@ -340,23 +350,52 @@ const MESH_PUBLIC_OPS = new Set([
 const PUBLIC_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 const PUBLIC_VERDICTS = new Set(["accepted", "refused", "unknown"]);
 const SAFE_CODE = /^[A-Z0-9-]{1,64}$/;
+const TRANSPORT_REFUSAL_STATUS = new Set([400, 401, 503]);
+
+function safeCode(value) {
+  const raw = String(value || "");
+  return SAFE_CODE.test(raw) ? raw : "";
+}
+
+function refusalFromRpcItem(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const data = item.data && typeof item.data === "object" && !Array.isArray(item.data) ? item.data : null;
+  const rpcError = item.error && typeof item.error === "object" && !Array.isArray(item.error) ? item.error : null;
+  const errorData = rpcError && rpcError.data && typeof rpcError.data === "object" && !Array.isArray(rpcError.data) ? rpcError.data : null;
+  const structured = item.result && item.result.structuredContent && typeof item.result.structuredContent === "object"
+    ? item.result.structuredContent
+    : null;
+  const nested = structured && structured.result && typeof structured.result === "object" ? structured.result : null;
+  const code =
+    safeCode(errorData && errorData.code) ||
+    safeCode(data && data.code) ||
+    safeCode(structured && structured.code) ||
+    safeCode(nested && nested.code) ||
+    safeCode(item.code);
+  const refused =
+    item.error != null ||
+    (item.result && item.result.isError === true) ||
+    (data && data.ok === false) ||
+    (errorData && errorData.ok === false) ||
+    item.ok === false ||
+    item.isError === true ||
+    (structured && structured.ok === false) ||
+    (nested && nested.ok === false);
+  if (!refused) return null;
+  return { refused: true, code };
+}
 
 export function applicationVerdict(httpStatus, body) {
   const http = Number(httpStatus) || 0;
-  const src = body && typeof body === "object" ? body : null;
-  const structured = src && src.result && src.result.structuredContent && typeof src.result.structuredContent === "object"
-    ? src.result.structuredContent
-    : null;
-  const nested = structured && structured.result && typeof structured.result === "object" ? structured.result : null;
-  const codeRaw = (nested && nested.code) || (structured && structured.code) || (src && src.code) || "";
-  const code = SAFE_CODE.test(String(codeRaw)) ? String(codeRaw) : "";
-  const refused =
-    (src && src.ok === false) ||
-    (src && src.isError === true) ||
-    (src && src.result && src.result.isError === true) ||
-    (structured && structured.ok === false) ||
-    (nested && nested.ok === false) ||
-    http >= 400;
+  const items = Array.isArray(body) ? body : body && typeof body === "object" ? [body] : [];
+  let refused = http >= 400;
+  let code = "";
+  for (const item of items) {
+    const hit = refusalFromRpcItem(item);
+    if (!hit) continue;
+    refused = true;
+    if (!code && hit.code) code = hit.code;
+  }
   if (refused) return { outcome: "refused", verdict: "refused", http, code };
   if (http >= 200 && http < 300) return { outcome: "accepted", verdict: "accepted", http, code };
   return { outcome: "unknown", verdict: "unknown", http, code };
@@ -562,19 +601,33 @@ export async function appendActReceipt(env, receipt, fetchImpl = fetch) {
   fetchImpl = receiptFetch(fetchImpl);
   const token = receiptAppendToken(env);
   if (!token) return { ok: false, refuse: "no-token", published: false };
-  const action = publicSentence(receipt.request || receipt.action, "A runtime action was recorded.");
-  const output = publicSentence(receipt.output, "The runtime recorded an outcome.");
+  const httpStatus = Number(receipt.event && receipt.event.status) || 0;
+  const transportRefusal = TRANSPORT_REFUSAL_STATUS.has(httpStatus);
+  const action = publicSentence(
+    receipt.request || receipt.action,
+    transportRefusal ? `The call was refused. Transport status was ${httpStatus}.` : "A runtime action was recorded.",
+  );
+  const output = publicSentence(
+    receipt.output,
+    transportRefusal ? `Refused. Transport status was ${httpStatus}.` : "The runtime recorded an outcome.",
+  );
+  const actionText = transportRefusal && /\brecorded\b/i.test(action)
+    ? `The call was refused. Transport status was ${httpStatus}.`
+    : action;
+  const outputText = transportRefusal && /\brecorded\b/i.test(output)
+    ? `Refused. Transport status was ${httpStatus}.`
+    : output;
   const metadata = corpusMetadataFromEvent(receipt.event || {});
   const previous_hash = HEX64.test(String(receipt.previous_hash || "")) ? String(receipt.previous_hash) : ZERO_HASH;
-  const corpusHash = await hashCorpusReceipt({ action, output, metadata, previous_hash });
+  const corpusHash = await hashCorpusReceipt({ action: actionText, output: outputText, metadata, previous_hash });
   const wire = {
     spec: RECEIPTS_SPEC,
     schema: RECEIPTS_SPEC,
     hash: corpusHash,
     previous_hash,
-    action,
-    request: action,
-    output,
+    action: actionText,
+    request: actionText,
+    output: outputText,
     surface: metadata.surface,
     path: metadata.path,
     method: metadata.method,
@@ -686,7 +739,7 @@ export async function mintFromHttp(request, response, extra = {}) {
   const mcp_method = canonicalMcpMethod(extra.mcp_method);
   return mintActReceipt({
     previous_hash: extra.previous_hash,
-    request: requestSentence({ surface, path, method, tool, mcp_method }),
+    request: requestSentenceForStatus({ surface, path, method, tool, mcp_method }, verdict.http),
     output: outputSentenceFromVerdict(verdict),
     event: {
       surface,
