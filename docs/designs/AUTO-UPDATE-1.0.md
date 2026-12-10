@@ -55,8 +55,12 @@ Other hardening: node state `installed_seq`/`floor_seq` must be safe non-negativ
 `UPDATE-STATE`; no 32-bit wrap); `artifact.name` must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` with no
 `..`, no trailing dot, and no Windows reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or
 without extension); both seqs missing is `UPDATE-STATE` (no implicit floor 0); raw manifest JSON with
-non-integer numbers (`5.0`, `1e0`) is refused in JS and Python alike. `prev_manifest_hash` is
-informational only (no chain check: a node that skipped releases must still be able to catch up).
+non-integer numbers (`5.0`, `1e0`) is refused in JS and Python alike. `prev_manifest_hash`
+must equal the trusted installed manifest hash (`manifest_hash`, or the hash of `served_manifest`
+when that is the only trusted record). A node with no trusted manifest accepts only a genesis
+manifest (`prev_manifest_hash` null). Any other predecessor, including a skipped release, is
+`UPDATE-PREDECESSOR`. Explicit recovery is `recover_predecessor: true` on that one call. The node
+host does not set it. A served manifest whose hash disagrees with `manifest_hash` is `UPDATE-STATE`.
 Pause is re-checked before stage and before commit (a late pause rolls back; floor unchanged). If a
 rollback itself fails, the receipt says `rollback_failed` and the node stays paused.
 

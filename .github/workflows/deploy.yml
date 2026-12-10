@@ -29,13 +29,35 @@ jobs:
 
       - name: Checkout
         if: ${{ env.HAS_CF_TOKEN != '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node
         if: ${{ env.HAS_CF_TOKEN != '' }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
+
+      - name: Install
+        if: ${{ env.HAS_CF_TOKEN != '' }}
+        run: npm ci
+
+      - name: Bind deploy provenance
+        if: ${{ env.HAS_CF_TOKEN != '' }}
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        # Dry-run only. The digest is the wrangler outdir, bound to github.sha.
+        # A mismatch exits before the deploy step. This step does not deploy.
+        run: |
+          npx wrangler deploy --dry-run --outdir dist/worker-bundle
+          node scripts/bundle-provenance.mjs dist/worker-bundle provenance/bundle.json
+          node scripts/require-deploy-bind.mjs provenance/bundle.json >/tmp/bundle-digest.txt
+
+      - name: Upload deploy provenance
+        if: ${{ env.HAS_CF_TOKEN != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deploy-provenance
+          path: provenance/bundle.json
 
       - name: Deploy Worker
         if: ${{ env.HAS_CF_TOKEN != '' }}
@@ -43,5 +65,9 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || 'ac575a9b822bea2bed97d0ab73aed238' }}
         # version_id is CF_VERSION_METADATA.id at serve time. Do not pass a baked UUID.
+        # GIT_SHA and BUNDLE_DIGEST are the bound CI record, not a kept stale var.
         # An operator who already has the Worker version id may add --var VERSION_ID:<id>.
-        run: npx --yes wrangler deploy --keep-vars --var GIT_SHA:${{ github.sha }}
+        run: |
+          digest=$(cat /tmp/bundle-digest.txt)
+          test -n "$digest"
+          npx --yes wrangler deploy --keep-vars --var GIT_SHA:${{ github.sha }} --var BUNDLE_DIGEST:"$digest"

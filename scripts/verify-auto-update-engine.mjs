@@ -8,10 +8,10 @@ let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
 const b64u = (b) => Buffer.from(b).toString("base64url");
 const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
 const pub = b64u(await crypto.subtle.exportKey("raw", kp.publicKey));
-async function release(seq, body = "build-" + seq, channel = "stable") {
+async function release(seq, body = "build-" + seq, channel = "stable", prev = null) {
   const bytes = new TextEncoder().encode(body);
   const manifest = { spec: "AZ-UPDATE-MANIFEST-1.0", product: "azos", version: "2.0." + seq, version_seq: seq, git_sha: "c".repeat(40), channel,
-    artifact: { name: "azos.img", size: bytes.length, sha256: await sha256Hex(bytes) }, issued_at: "t", prev_manifest_hash: null };
+    artifact: { name: "azos.img", size: bytes.length, sha256: await sha256Hex(bytes) }, issued_at: "t", prev_manifest_hash: prev };
   const signature = b64u(await crypto.subtle.sign({ name: "Ed25519" }, kp.privateKey, new TextEncoder().encode(canonicalize(manifest))));
   return { manifest, signature, bytes };
 }
@@ -38,7 +38,7 @@ let r = await checkOnline(h, o);
 ok(r.ok && h.active === "build-5" && h.state.installed_seq === 5 && h.state.floor_seq === 5, "applies");
 ok((await checkOnline(h, o)).code === C.downgrade, "same seq refused");
 h.rel = await release(3); ok((await checkOnline(h, o)).code === C.downgrade && h.active === "build-5", "never downgrade");
-const bad = await release(9); bad.bytes = new TextEncoder().encode("evil-9");
+const bad = await release(9, "build-9", "stable", h.state.manifest_hash); bad.bytes = new TextEncoder().encode("evil-9");
 h.rel = bad; ok((await checkOnline(h, o)).code === C.hash && h.active === "build-5", "tampered bytes refused");
 const sick = mkHost({ rel: await release(6), healthy: false });
 r = await checkOnline(sick, o);

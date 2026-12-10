@@ -296,7 +296,15 @@ try {
     const u = String(url);
     if (u.includes("/releases/latest")) return { ok: true, json: async () => ({ prerelease: false, draft: false, assets: [{ name: RELEASE_MANIFEST_NAME, browser_download_url: "https://example.test/manifest" }] }) };
     if (u.includes("/manifest")) return { ok: true, json: async () => ({ manifest: rel.manifest, signature: rel.signature, url: "https://example.test/artifact" }) };
-    if (u.includes("/artifact")) return { ok: true, arrayBuffer: async () => new TextEncoder().encode(rel.bytes).buffer };
+    if (u.includes("/artifact")) {
+      const bytes = new TextEncoder().encode(rel.bytes);
+      let sent = false;
+      return {
+        ok: true,
+        headers: { get: (name) => (name === "content-length" ? String(bytes.length) : null) },
+        body: { getReader: () => ({ async read() { if (sent) return { done: true, value: undefined }; sent = true; return { done: false, value: bytes }; }, async cancel() {} }) },
+      };
+    }
     throw new Error(u);
   };
   const seeded = await onInternetReach(bHost);

@@ -230,6 +230,8 @@ export function softwareMeta(env, extras = {}) {
     sha = fromBuild;
     git_sha_source = "build_meta";
   }
+  const bundleRaw = String((env && env.BUNDLE_DIGEST) || "").trim().toLowerCase();
+  const bundle_digest = /^[a-f0-9]{64}$/.test(bundleRaw) ? bundleRaw : null;
   const git_sha_tracks_deployed_tip = git_sha_source === "deploy_var";
   const deploy_lag = git_sha_tracks_deployed_tip ? null : "deploy lag";
   const deploy_lag_note = git_sha_tracks_deployed_tip
@@ -268,6 +270,8 @@ export function softwareMeta(env, extras = {}) {
     version_id,
     version_id_source,
     version_id_note,
+    bundle_digest,
+    bundle_digest_source: bundle_digest ? "deploy_var" : null,
   };
 }
 

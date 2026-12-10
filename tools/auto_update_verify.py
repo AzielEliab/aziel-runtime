@@ -66,6 +66,29 @@ def sig_ok(pub, m, sig):
 def manifest_hash(m): return hashlib.sha256(canon(m).encode()).hexdigest()
 
 
+def predecessor(m, state):
+    """Same rule as predecessorContinuity in manifest.js. True is the only explicit recovery."""
+    if state.get("recover_predecessor") is True:
+        return {"ok": True, "recovery": "explicit"}
+    trusted = state.get("manifest_hash")
+    if not (isinstance(trusted, str) and HEX64.match(trusted) is not None):
+        trusted = None
+    served = state.get("served_manifest")
+    if isinstance(served, dict) and "manifest" in served:
+        sm = served.get("manifest")
+        if not shape_ok(sm):
+            return {"ok": False, "code": "UPDATE-STATE"}
+        recomputed = manifest_hash(sm)
+        if trusted and trusted != recomputed:
+            return {"ok": False, "code": "UPDATE-STATE"}
+        if not trusted:
+            trusted = recomputed
+    prev = m.get("prev_manifest_hash")
+    if not trusted:
+        return {"ok": True} if prev is None else {"ok": False, "code": "UPDATE-PREDECESSOR"}
+    return {"ok": True} if prev == trusted else {"ok": False, "code": "UPDATE-PREDECESSOR"}
+
+
 def verify_manifest(m, sig, state, public_key=RELEASE_PUBLIC_KEY):
     if not public_key: return {"ok": False, "code": "UPDATE-NO-KEY"}
     if not shape_ok(m): return {"ok": False, "code": "UPDATE-MANIFEST-SHAPE"}
@@ -78,6 +101,8 @@ def verify_manifest(m, sig, state, public_key=RELEASE_PUBLIC_KEY):
     if state.get("installed_seq") is None and state.get("floor_seq") is None: return {"ok": False, "code": "UPDATE-STATE"}
     if m["version_seq"] <= max(state.get("installed_seq") or 0, state.get("floor_seq") or 0):
         return {"ok": False, "code": "UPDATE-DOWNGRADE"}
+    pred = predecessor(m, state)
+    if not pred["ok"]: return {"ok": False, "code": pred["code"]}
     return {"ok": True, "code": "UPDATE-OK", "manifest_hash": manifest_hash(m)}
 
 

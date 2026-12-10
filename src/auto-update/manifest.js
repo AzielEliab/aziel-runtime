@@ -21,6 +21,7 @@ export const UPDATE_CODES = Object.freeze({
   product: "UPDATE-PRODUCT", channel: "UPDATE-CHANNEL-REFUSED", sig: "UPDATE-SIG", downgrade: "UPDATE-DOWNGRADE", hash: "UPDATE-HASH",
   carrier: "UPDATE-CARRIER-ABSENT", state: "UPDATE-STATE", health: "UPDATE-HEALTH", ok: "UPDATE-OK",
   noRelease: "UPDATE-NO-RELEASE",
+  predecessor: "UPDATE-PREDECESSOR",
 });
 /** Safe artifact filename: no slashes, no "..", no leading or trailing dot, no Windows reserved device name. */
 export const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -38,6 +39,7 @@ export function parseManifestJson(text) {
 }
 const HEX64 = /^[a-f0-9]{64}$/, HEX40 = /^[a-f0-9]{40}$/;
 const KEYS = ["artifact", "channel", "git_sha", "issued_at", "prev_manifest_hash", "product", "spec", "version", "version_seq"];
+export const MANIFEST_KEYS = Object.freeze([...KEYS]);
 
 const b64u = (s) => { const b = atob(String(s).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(s).length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
 
@@ -54,6 +56,29 @@ export function manifestShapeOk(m) {
 }
 
 export const manifestHash = (m) => sha256Hex(canonicalize(m));
+
+/**
+ * Predecessor continuity. Shape (null or 64 hex) is not enough.
+ * No trusted installed manifest: only a genesis manifest (prev null) is accepted.
+ * A trusted manifest hash: prev_manifest_hash must equal it. A skipped release is refused.
+ * recover_predecessor === true is the explicit recovery for that one call. The node host does not set it.
+ * A served manifest that does not hash to manifest_hash is UPDATE-STATE (the trusted record is uncertain).
+ */
+export async function predecessorContinuity(manifest, state) {
+  if (!manifest || !state) return { ok: false, code: UPDATE_CODES.predecessor };
+  if (state.recover_predecessor === true) return { ok: true, recovery: "explicit" };
+  let trusted = typeof state.manifest_hash === "string" && HEX64.test(state.manifest_hash) ? state.manifest_hash : null;
+  const served = state.served_manifest && state.served_manifest.manifest;
+  if (served) {
+    if (!manifestShapeOk(served)) return { ok: false, code: UPDATE_CODES.state };
+    const recomputed = await manifestHash(served);
+    if (trusted && trusted !== recomputed) return { ok: false, code: UPDATE_CODES.state };
+    if (!trusted) trusted = recomputed;
+  }
+  const prev = manifest.prev_manifest_hash;
+  if (!trusted) return prev == null ? { ok: true, recovery: "genesis" } : { ok: false, code: UPDATE_CODES.predecessor };
+  return prev === trusted ? { ok: true } : { ok: false, code: UPDATE_CODES.predecessor };
+}
 
 async function sigOk(pub, m, sig) {
   try {
@@ -78,6 +103,8 @@ export async function verifyManifest(manifest, signature, state, { publicKey = R
   if (!seqOk(state.installed_seq) || !seqOk(state.floor_seq) || (!has(state.installed_seq) && !has(state.floor_seq))) return { ok: false, code: UPDATE_CODES.state };
   const floor = Math.max(state.installed_seq ?? 0, state.floor_seq ?? 0);
   if (manifest.version_seq <= floor) return { ok: false, code: UPDATE_CODES.downgrade };
+  const pred = await predecessorContinuity(manifest, state);
+  if (!pred.ok) return { ok: false, code: pred.code };
   return { ok: true, code: UPDATE_CODES.ok, manifest_hash: await manifestHash(manifest) };
 }
 
