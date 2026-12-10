@@ -81,14 +81,16 @@ assert.equal(bounds.paid_satellite_held, true);
 assert.equal(bounds.paid_satellite_enabled, false);
 assert.equal(bounds.cap7_is_icann, false);
 assert.equal(COST_INCURRING_TOOLS.length, 0);
-assert.equal(PUBLIC_MCP_TOOLS.length, 36);
+assert.equal(PUBLIC_MCP_TOOLS.length, 37);
+assert.equal(PUBLIC_MCP_TOOLS.includes("fraggate_preview"), true);
 assert.equal(readFileSync(new URL("../src/ack-clock.js", import.meta.url), "utf8").includes("AZRT-ACK-CLOCK-1.0"), true);
 
 const anonEnv = envFor();
 const anon = await mcp(anonEnv, "tools/list");
-assert.equal(anon.result.tools.length, 36, "unauthenticated tools/list stays 36");
+assert.equal(anon.result.tools.length, 37, "unauthenticated tools/list is the full catalog");
+assert.equal(anon.result.tools.some((t) => t.name === "fraggate_preview"), true);
 assert.equal(anon.result._meta["aziel/tool_scope"].scope, "public");
-assert.equal(anon.result._meta["aziel/tool_scope"].full_count, 36);
+assert.equal(anon.result._meta["aziel/tool_scope"].full_count, 37);
 assert.equal(anon.result._meta["aziel/tool_scope"].live, false);
 assert.equal(anon.result._meta["aziel/tool_scope"].paid_provider_enabled, false);
 assert.equal(anon.result._meta["aziel/tool_scope"].paid_satellite, "HELD");
@@ -103,21 +105,21 @@ assert.equal(declared.cost_incurring, false);
 
 const opEnv = envFor({ RUNTIME_TOKEN: OPERATOR, RUNTIME_READ_TOKEN: READ, RUNTIME_WRITE_TOKEN: WRITE });
 const opList = await mcp(opEnv, "tools/list", {}, { authorization: `Bearer ${OPERATOR}` });
-assert.equal(opList.result.tools.length, 36, "operator tools/list stays 36");
+assert.equal(opList.result.tools.length, 37, "operator tools/list is the full catalog");
 assert.equal(opList.result._meta["aziel/tool_scope"].scope, "operator");
 
 const stranger = await mcp(opEnv, "tools/list", {}, { authorization: "Bearer not-a-scope-token" });
-assert.ok(stranger.result.tools.length < 36, "an unrecognized bearer is not the public list");
+assert.ok(stranger.result.tools.length < 37, "an unrecognized bearer is not the public list");
 assert.equal(stranger.result._meta["aziel/tool_scope"].scope, "read");
 assert.equal(stranger.result.tools.every((t) => t.risk_tier === RISK_READ), true);
 const malformed = await mcp(opEnv, "tools/list", {}, { authorization: "Basic not-a-bearer" });
 assert.equal(malformed.result._meta["aziel/tool_scope"].scope, "read");
-assert.ok(malformed.result.tools.length < 36);
+assert.ok(malformed.result.tools.length < 37);
 
 const readList = await mcp(opEnv, "tools/list", {}, { "x-aziel-runtime-token": READ });
 assert.equal(readList.result._meta["aziel/tool_scope"].scope, "read");
 assert.ok(readList.result.tools.length > 0);
-assert.ok(readList.result.tools.length < 36);
+assert.ok(readList.result.tools.length < 37);
 const readNames = readList.result.tools.map((t) => t.name);
 for (const tool of readList.result.tools) {
   assert.equal(tool.risk_tier, RISK_READ, tool.name);
@@ -127,6 +129,7 @@ for (const hidden of ["fraggate_call", "chainlock_seal", "mesh_leave", "runtime_
   assert.equal(readNames.includes(hidden), false, hidden);
 }
 assert.ok(readNames.includes("runtime_skill"));
+assert.ok(readNames.includes("fraggate_preview"));
 assert.ok(readNames.includes("fraggate_list"));
 
 const writeList = await mcp(opEnv, "tools/list", {}, { authorization: `Bearer ${WRITE}` });

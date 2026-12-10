@@ -6,14 +6,14 @@ AZRT-ACK-CLOCK-1.0 already uses the label RIB-066 for page delivery and a named 
 
 Code: `src/tool-scope.js`. Tests: `scripts/verify-tool-scope.mjs`.
 
-Scope narrows a presented token. It is not a second catalog and it does not grant tools. With no bearer, the caller gets the public list (36 tools). That public list is not a scope boundary. Scope is a boundary when a bearer is presented, and session mutate stays operator-only when `REQUIRE_TOKEN=1` except the four doors below.
+Scope narrows a presented token. It is not a second catalog and it does not grant tools. With no bearer, the caller gets the public list (37 tools, including `fraggate_preview` from main). That public list is not a scope boundary. Scope is a boundary when a bearer is presented, and session mutate stays operator-only when `REQUIRE_TOKEN=1` except the four doors below.
 
 The scope check runs on these doors: MCP `tools/call`, `POST /v1/fraggate/call` (foreground, and `background` / `job_id` before a job starts), `POST /v1/memory/observe`, `POST /v1/mesh/join`, `POST /v1/mesh/leave` when a bearer is presented, and session `open`, `policy`, `exec`, and `close`. Other session mutate routes, `POST /v1/tether/push`, `POST /v1/lattice/wrap`, and a workspace lookup that names a session keep the operator token only. A read or write token on those routes is `token_mismatch` (401). A missing bearer on mesh join and leave stays the public path, the same as before this gate.
 
 | scope | who | tools/list |
 |---|---|---|
-| `public` | no Authorization header and no `X-Aziel-Runtime-Token` | the full list (36), same as before |
-| `operator` | bearer matches `RUNTIME_TOKEN` | the full list (36) |
+| `public` | no Authorization header and no `X-Aziel-Runtime-Token` | the full list (37), same as before this gate |
+| `operator` | bearer matches `RUNTIME_TOKEN` | the full list (37) |
 | `read` | bearer matches `RUNTIME_READ_TOKEN` | `read_only` tools only |
 | `write` | bearer matches `RUNTIME_WRITE_TOKEN` | `read_only` and `low_risk_write` |
 | `read` | a presented bearer that is empty, malformed, or not one of those secrets | `read_only` tools only. Never the public list |
@@ -36,4 +36,4 @@ A test can mark `fraggate_call` cost-incurring for one call. That mark is not a 
 
 No paid provider path is enabled. `cost_incurring` is false on every listed tool. A cost-incurring declaration stays refused: missing confirm is `CONFIRM-REQUIRED`, and confirm still refuses `COST-HELD`. Paid satellite stays HELD. Cap-7 is not ICANN. Remain-OFF stays untouched.
 
-Not a Softwares card. No new MCP tool. `tools/list` stays 36 for an unauthenticated caller and for the operator token. Version stays 2.0.0-rc1. Receipts are hash-linked, sealed, and tamper-evident.
+Not a Softwares card. This gate adds no MCP tool. `fraggate_preview` is the catalog name from main, so `tools/list` is 37 for an unauthenticated caller and for the operator token. Version stays 2.0.0-rc1. Receipts are hash-linked, sealed, and tamper-evident.

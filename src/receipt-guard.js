@@ -824,6 +824,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   const scopeStamp = (await import("./tool-scope.js")).scopeReceiptFields(name);
   await installPlainEnvelope(out, obs, name);
   const env = envelopeOf(out);
+  // fraggate_preview is dry_run only. Skip the seal and the follow. Credential
+  // touch and tool_error still run below.
+  const previewOnly = String(name || "") === "fraggate_preview";
   let code = refusalCodeOf(env, out);
   // RIB-018 addendum: an op that refuses inside an accepted door envelope (e.g. memory lattice-learn
   // LATTICE-LEARN-BAD-CHAIN: envelope FG-OK, result ok:false, fail_closed / written:false) is a refusal too.
@@ -831,7 +834,8 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   if (inner) code = inner.code;
   const slug = String(src.slug || src.name || src.product || "") || null;
   const op = src.op ? String(src.op) : null;
-  if (code) {
+  const scopeSeal = code === "CONFIRM-REQUIRED" || code === "TOOL-OUT-OF-SCOPE" || code === "COST-HELD";
+  if ((!previewOnly || scopeSeal) && code) {
     const alreadySealed = env && env.refusal_receipt && env.refusal_receipt.sealed === true ? env.refusal_receipt : null;
     const policyAttr = env && env.attribution ? { attribution: env.attribution } : null;
     const scopeExtra = scopeStamp.risk_tier ? { risk_tier: scopeStamp.risk_tier, cost_incurring: scopeStamp.cost_incurring } : {};
@@ -846,7 +850,7 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       attachToResult(out, "refusal_receipt", receipt);
       if (policyReceipt) attachToResult(out, "policy_receipt", policyReceipt);
     }
-  } else if (prior && prior.open) {
+  } else if (!previewOnly && prior && prior.open) {
     const follow = await sealFollow(store, { prior, goal, tool: name, slug, op, outcome: env && (env.ok === false || Number(out && out.status) >= 400) ? "error" : "accepted", code: env && env.code, args: src, context, schemaHash });
     if (follow) attachToResult(out, "follows_refusal", follow);
   }
