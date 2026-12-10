@@ -34,6 +34,7 @@ import {
 } from "../src/receipt-proof.js";
 import { runtimeStaticPaths } from "../src/runtime-api.js";
 import { merkleProof } from "../src/checkpoints/merkle.js";
+import { hasTokenText } from "../src/taint-key.js";
 import { expectSpecOf } from "../src/receipt-guard.js";
 import { newIssuerKey } from "../src/issuer-append.js";
 import { applyPause, applyResume } from "../src/resume-anchor.js";
@@ -251,7 +252,7 @@ for (const name of [
 for (const name of ["microphone", "document_hash", "token_hash", "secret_digest", "password_sha256"]) {
   ok(isTaintedKey(name) === false, "kept " + name);
 }
-for (const name of ["password1", "token2", "secret2", "username2", "login2", "phone2", "email2", "jwt2", "xx_password1", "pass_word1", "cellphone", "homephone", "privkey", "seedphrase", "recovery_phrase", "address", "addresses", "home_address", "billing_address", "ip_address", "ip_addresses", "addr", "passwords", "secrets", "cookies", "csrf", "csrf_token", "otp", "otp_code", "pin", "pin_code", "tel", "tel_number", "mobile", "mobile_phone", "email_domain", "user_name_slot", "userNameSlot", "userN\u200bameSlot", "userN\u{E0001}ameSlot"]) {
+for (const name of ["password1", "token2", "secret2", "username2", "login2", "phone2", "email2", "jwt2", "xx_password1", "pass_word1", "emails", "emails2", "phones", "phones2", "logins", "logins2", "handles", "handles2", "usernames", "usernames2", "tokens", "tokens2", "cellphone", "homephone", "privkey", "seedphrase", "recovery_phrase", "address", "addresses", "home_address", "billing_address", "ip_address", "ip_addresses", "addr", "passwords", "passwords1", "secrets", "cookies", "csrf", "csrf_token", "otp", "otp_code", "pin", "pin_code", "tel", "tel_number", "mobile", "mobile_phone", "email_domain", "user_name_slot", "userNameSlot", "userN\u200bameSlot", "userN\u{E0001}ameSlot"]) {
   ok(isTaintedKey(name) === true, "caught " + name);
 }
 const authShape = { writer_epoch: 1, policy_hash: "ab".repeat(32) };
@@ -272,8 +273,21 @@ const droppedBase = redactRecord({ payload: { note: { credential_baseline: basel
 ok(droppedBase.payload.note.credential_baseline == null, "credential baseline off its path is dropped");
 const ghp = redactRecord({ payload: { intent: { credential_baseline: { ...baseline, classes: ["ghp_abcdefghijklmnopqrst"] } } } });
 ok(ghp.payload.intent.credential_baseline == null, "ghp token inside a baseline is dropped");
-ok(redactRecord({ payload: { result: { last_login: "2026-12-02T19:00:00.000Z", handle_id: "h1" } } }).payload.result.handle_id === "h1", "timestamp and id shapes stay");
+const looseIds = redactRecord({ payload: { result: { last_login: "2026-12-02T19:00:00.000Z", handle_id: "h1", file_handle: "f1", request_handle: "r1" } } });
+ok(looseIds.payload.result.last_login === "2026-12-02T19:00:00.000Z", "last_login timestamp stays");
+ok(looseIds.payload.result.handle_id == null && looseIds.payload.result.file_handle == null && looseIds.payload.result.request_handle == null, "handle ids are not allow-listed");
 ok(redactRecord({ payload: { result: { last_login: jwt } } }).payload.result.last_login == null, "free-form secret in last_login is dropped");
+ok(redactRecord({ payload: { intent: { credential_baseline: { ...baseline, established: false } } } }).payload.intent.credential_baseline == null, "baseline must be established");
+const badAnomaly = {
+  spec: "AZRT-CREDENTIAL-BASELINE-1.0",
+  identity_hash: "cd".repeat(32),
+  baseline: ["password"],
+  touched: ["token"],
+  out_of_baseline: ["not-a-class"],
+  finding_hash: "ab".repeat(32),
+};
+ok(redactRecord({ payload: { intent: { credential_anomaly: badAnomaly } } }).payload.intent.credential_anomaly == null, "anomaly class list is closed");
+ok(hasTokenText(jwt) && hasTokenText("ghp_abcdefghijklmnopqrst") && hasTokenText("github_pat_11AAAAAAA") && hasTokenText("gho_aaaaaaaa") && hasTokenText("glpat-aaaaaaaa") && hasTokenText("sk_live_aaaaaaaa") && hasTokenText("-----BEGIN PRIVATE KEY-----"), "token text covers the extra prefixes");
 ok(isTaintedKey("authorization") === true && isTaintedKey("authorizationHeader") === true, "authorization itself stays tainted");
 ok(isTaintedKey("tr\u2066ust") === false || isTaintedKey("secret\u2066Key"), "format characters do not hide a secret name");
 ok(normalizeTaintKey("secret\u2066Key") === "secretkey" && normalizeTaintKey("a\u061Cc") === "ac" && isTaintedKey("email\u{E0020}address"), "bidi and tag characters fold away");

@@ -75,8 +75,6 @@ function limited(value, fn) {
 const HEX64_SHAPE = /^[a-f0-9]{64}$/;
 const CLASS_NAME = /^(password|secret|api_key|private_key|bearer|token|pii|gated|scope:[a-z][a-z0-9_.:-]{0,63})$/;
 const SCHEMA_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
-
 function secretText(value) {
   if (typeof value === "string") return hasTokenText(value);
   if (Array.isArray(value)) return value.some(secretText);
@@ -131,10 +129,6 @@ function timeShape(value) {
   return value === null || (typeof value === "string" && SCHEMA_TIME.test(value) && !secretText(value));
 }
 
-function idShape(value) {
-  return value === null || (typeof value === "string" && OPAQUE_ID.test(value) && !secretText(value));
-}
-
 const SCHEMA_FIELDS = [
   { name: "authorizationeffective", paths: ["buildattest.authorizationeffective"], shape: authEffectiveShape },
   { name: "authorizationepoch", paths: ["buildattest.authorizationepoch"], shape: epochShape },
@@ -142,9 +136,6 @@ const SCHEMA_FIELDS = [
   { name: "credentialanomaly", paths: ["payload.intent.credentialanomaly"], shape: anomalyShape },
   { name: "lastlogin", paths: ["payload.lastlogin", "payload.result.lastlogin"], shape: timeShape },
   { name: "loginat", paths: ["payload.loginat", "payload.result.loginat"], shape: timeShape },
-  { name: "handleid", paths: ["payload.handleid", "payload.result.handleid"], shape: idShape },
-  { name: "filehandle", paths: ["payload.filehandle", "payload.result.filehandle"], shape: idShape },
-  { name: "requesthandle", paths: ["payload.requesthandle", "payload.result.requesthandle"], shape: idShape },
 ];
 
 function schemaKept(path, value) {

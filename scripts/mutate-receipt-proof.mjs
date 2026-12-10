@@ -57,6 +57,12 @@ const mutants = [
   ["proof", "if (result.overflow) bag.overflow = true;", "if (false) bag.overflow = true;"],
   ["taint", "if (stem !== part && DIGIT_STEMS.has(stem)) return true;", "if (false) return true;"],
   ["taint", "if (stemmed !== name && DIGIT_STEMS.has(stemmed)) return true;", "if (false) return true;"],
+  ["proof", "row.paths.includes(full)", "full.endsWith(row.name)"],
+  ["proof", "&& value.established === true", ""],
+  ["proof", "&& classList(value.out_of_baseline)", ""],
+  ["taint", "/\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}/,", "/(?!)/,"],
+  ["taint", "/\\bghp_[A-Za-z0-9]{8,}\\b/,", "/(?!)/,"],
+  ["taint", '"email",\n  "emails",\n  "password",', '"email",\n  "password",'],
 ];
 
 const original = Object.fromEntries(Object.entries(targets).map(([name, url]) => [name, readFileSync(url, "utf8")]));
