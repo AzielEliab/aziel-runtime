@@ -308,23 +308,20 @@ delete attestEnv.GITHUB_RUN_ID;
     ci_bundle_digest: measuredDoc.bundle_sha256,
     deployed_bundle_digest: measuredDoc.bundle_sha256,
   };
-  const x1 = bind("x1.json", { ...passing, ok: false });
-  assert.equal(x1.status, 1);
-  assert.match(x1.stderr, /unverified/);
-  const x2 = bind("x2.json", { ...passing, code: "DEPLOY-PROVENANCE-UNVERIFIED" });
-  assert.equal(x2.status, 1);
-  assert.match(x2.stderr, /unverified/);
-  const x3 = bind("x3.json", { ...passing, ci_git_sha: "b".repeat(40), deployed_git_sha: "b".repeat(40) });
-  assert.equal(x3.status, 1);
-  assert.match(x3.stderr, /GITHUB_SHA/);
-  const x4 = bind("x4.json", { ...passing, ci_bundle_digest: "d".repeat(64) });
-  assert.equal(x4.status, 1);
-  assert.match(x4.stderr, /does not match the CI record/);
-  const x4Sha = bind("x4-sha.json", { ...passing, deployed_git_sha: "b".repeat(40) });
-  assert.equal(x4Sha.status, 1);
-  assert.match(x4Sha.stderr, /does not match the CI record/);
-  const heldFile = bind("held.json", { ...passing, ok: false, code: "DEPLOY-PROVENANCE-UNVERIFIED", ci_source: null, status: "held" });
-  assert.equal(heldFile.status, 1);
+  const refused = (name, witness) => {
+    const result = bind(name, witness);
+    assert.equal(result.status, 1, name);
+    assert.match(result.stderr, /DEPLOY-PROVENANCE-NO-VERIFIER/, name);
+    assert.equal(result.stdout.includes(measuredDoc.bundle_sha256), false, name);
+    return result;
+  };
+  refused("hand-written-ok.json", passing);
+  refused("x1.json", { ...passing, ok: false });
+  refused("x2.json", { ...passing, code: "DEPLOY-PROVENANCE-UNVERIFIED" });
+  refused("x3.json", { ...passing, ci_git_sha: "b".repeat(40), deployed_git_sha: "b".repeat(40) });
+  refused("x4.json", { ...passing, ci_bundle_digest: "d".repeat(64) });
+  refused("x4-sha.json", { ...passing, deployed_git_sha: "b".repeat(40) });
+  refused("held.json", { ...passing, ok: false, code: "DEPLOY-PROVENANCE-UNVERIFIED", ci_source: null, status: "held" });
   n++;
   rmSync(scratch, { recursive: true, force: true });
   n++;
