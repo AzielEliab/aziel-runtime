@@ -3196,7 +3196,7 @@ function staticPaths(origin, env = {}) {
       get: {
         operationId: "catalog_runtime_identity",
         summary:
-          "Machine Person JSON-LD. @id https://www.azieleliab.com/#aziel. sameAs is the official sister lattice plus /runtime/ self. Tip hold matches live Softwares. No new tip. No IndexNow, DNS, or Search Console. No visible HTML.",
+          "Machine Person JSON-LD. @id https://www.azieleliab.com/#aziel. sameAs is the official sister lattice plus /runtime/ self. Tip hold is shape_checked when GIT_SHA and the version id both match the expected shapes. That is not a served-catalog comparison. No new tip. No IndexNow, DNS, or Search Console. No visible HTML.",
         tags: ["catalog"],
         responses: { "200": { description: "application/ld+json Person" } },
       },
@@ -3214,7 +3214,7 @@ function staticPaths(origin, env = {}) {
       get: {
         operationId: "catalog_runtime_graph",
         summary:
-          "Machine @graph for the same Person @id and sister lattice. Tip hold matches live Softwares. No visible HTML.",
+          "Machine @graph for the same Person @id and sister lattice. Tip hold is shape_checked when GIT_SHA and the version id both match the expected shapes. That is not a served-catalog comparison. No visible HTML.",
         tags: ["catalog"],
         responses: { "200": { description: "application/ld+json graph" } },
       },
