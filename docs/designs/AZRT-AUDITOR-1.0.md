@@ -11,6 +11,6 @@ The auditor is a separate GitHub Actions job (`auditor.yml`) in <https://github.
 
 The runtime reads and verifies the audit log in `GET /v1/anchor` (`auditor` block). The auditor never writes the runtime and never executes through FragGate. Law fit: separate process and key (not self-audit), append-only, fail closed, no new tool.
 
-AZRT-AUDIT-GATE-1.0: a newest verified verdict of `AUDIT-FAIL` is `audit_gate.blocks: true` and is not `ANCHOR-OK`. Gate order is slot-1, then the build witness, then witness quorum, then this audit gate. `code` is the first failing gate. `blocking` lists every failing gate in that order, or `[]` when every gate passes. `ok` is true only then.
+AZRT-AUDIT-GATE-1.0: a newest verified verdict of `AUDIT-FAIL` is `audit_gate.blocks: true` and is not `ANCHOR-OK`. Gate order is slot-1, then the build witness, then witness quorum, then this audit gate. `code` is the first failing gate. `blocking` lists every failing gate in that order, each code once, or `[]` when every gate passes. `ok` is true only then.
 
 During the build-witness pending window the HTTP status stays 503 and `code` stays `BUILD-WITNESS-PENDING`. `blocking` still includes `ANCHOR-AUDIT-FAIL` when the auditor is failing. That window does not stay 409 `ANCHOR-AUDIT-FAIL`. After the window, a build mismatch is 409. An audit fail with the other gates passing is 409 `ANCHOR-AUDIT-FAIL`.
