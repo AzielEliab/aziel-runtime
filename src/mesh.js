@@ -92,6 +92,7 @@
  */
 
 import { MESH_NO_LIE_REWRITE_OPS, meshNoLieRefuse, noLieFrame, noLieHint } from "./no-lie.js";
+import { routePath } from "./route-path.js";
 import { qnsCiteField, qnsHint } from "./qns.js";
 import {
   DWELL_S,
@@ -631,10 +632,7 @@ export function suitePresenceNodeId(slug) {
 }
 
 export function isMeshReadPath(pathname) {
-  const path = String(pathname || "")
-    .split("?")[0]
-    .replace(/\/+$/, "")
-    .toLowerCase() || "/";
+  const path = routePath(pathname);
   return (
     path === "/v1/mesh" ||
     path === "/v1/mesh/status" ||
@@ -2834,10 +2832,7 @@ export async function runMeshOp(op, payload, env, meta = {}) {
 
 async function dispatchMeshHttpCore(method, pathname, payload, env, origin, searchParams, meta = {}) {
   const m = String(method || "GET").toUpperCase();
-  let path = String(pathname || "")
-    .split("?")[0]
-    .replace(/\/+$/, "")
-    .toLowerCase() || "/";
+  let path = routePath(pathname);
   if (path === "/v1/fedmesh" || path.startsWith("/v1/fedmesh/")) {
     path = "/v1/mesh/relay" + path.slice("/v1/fedmesh".length);
   }

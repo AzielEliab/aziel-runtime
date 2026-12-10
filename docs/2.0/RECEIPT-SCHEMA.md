@@ -310,4 +310,14 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 
 `GET /v1/session/{id}/aer` requires no account. `aer1_conformance` is `draft-zambo-aer1-08` with kit `v1.4.0` result `43/43`. `aer1_chain_corpus` is `not_in_v1.4.0_tag`. Paper: [AZRT-RIB-021-022-025](../designs/AZRT-RIB-021-022-025.md).
 
+## 12. Tool scope on the call receipt (AZRT-TOOL-SCOPE-1.0, not live)
+
+`risk_tier` and `cost_incurring` are additive. A new MCP result, a new FragGate ledger row for that call, a sealed refusal of that call, and a new session exec receipt carry both. Older rows omit them and still verify. Putting those fields on each tool changes the tools schema hash at deploy. A session that pinned the previous hash refuses `SCHEMA-DRIFT` until it opens again. The hash covers the fields when they are present, so a later edit is visible. The receipt is hash-linked, sealed, and tamper-evident.
+
+A sealed `requested_tool` is at most 128 characters. `requested_tool_sha256` is the sha256 of the full name the caller sent.
+
+`risk_tier` is `read_only`, `low_risk_write`, or `high_risk`. `cost_incurring` is boolean. Listed tools are `cost_incurring: false`. No paid provider path is enabled. Paid satellite stays HELD. Cap-7 is not ICANN.
+
+This is not the ack-clock log in section 10. That log also carries the label RIB-066. Paper: [AZRT-TOOL-SCOPE-1.0](../designs/AZRT-TOOL-SCOPE-1.0.md).
+
 ---

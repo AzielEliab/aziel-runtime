@@ -85,7 +85,7 @@ async function sessionExec(env, token, sessionId, slug, op, payload) {
         "content-type": "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ slug, op, payload }),
+      body: JSON.stringify({ confirm: true, slug, op, payload }),
     }),
     env,
   );

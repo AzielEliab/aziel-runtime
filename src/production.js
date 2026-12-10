@@ -8,6 +8,7 @@
 
 import { CODE_RATE_LIMIT } from "./request-limits.js";
 import { edgeIpKey } from "./agent-ip.js";
+import { routePath } from "./route-path.js";
 
 export const RECEIPT_CAP = 64;
 export const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
@@ -227,6 +228,29 @@ export function timingSafeEqualString(a, b) {
   return diff === 0 && left.length > 0 && right.length > 0;
 }
 
+function trimmedSecret(raw) {
+  return raw == null ? "" : String(raw).trim();
+}
+
+/**
+ * A probe id skips that one scope door. The setter lives in a test module
+ * the worker entry does not import. Unset, every door stays closed.
+ */
+export function scopeMutantSkips(id) {
+  const scopeMutant = globalThis[Symbol.for("aziel.scopeMutant")] || null;
+  return scopeMutant != null && (scopeMutant === id || scopeMutant === "*");
+}
+
+/** Configured read or write scope secret. Not the operator token. */
+export function configuredScopeToken(presented, env) {
+  if (!presented) return false;
+  const read = trimmedSecret(env && env.RUNTIME_READ_TOKEN);
+  const write = trimmedSecret(env && env.RUNTIME_WRITE_TOKEN);
+  if (read && timingSafeEqualString(presented, read)) return "read";
+  if (write && timingSafeEqualString(presented, write)) return "write";
+  return false;
+}
+
 export function sessionMutateAuth(request, env) {
   if (tokenPresentedInQuery(request)) {
     return {
@@ -270,6 +294,10 @@ export function sessionMutateAuth(request, env) {
     };
   }
   if (!timingSafeEqualString(presented, tokenSecret(env))) {
+    // Mutation probe only: widen this gate so the party/aer test fails.
+    if (scopeMutantSkips("session-auth") && configuredScopeToken(presented, env)) {
+      return { ok: true };
+    }
     return {
       ok: false,
       status: 401,
@@ -541,7 +569,7 @@ export function rateLimitFailHeaders(decision) {
 }
 
 export function isSessionMutatePath(pathname, method) {
-  const path = String(pathname || "");
+  const path = routePath(pathname);
   const m = String(method || "").toUpperCase();
   if (path === "/v1/session/open" && m === "POST") return true;
   const hit = path.match(/^\/v1\/session\/sess_[a-f0-9]{32}\/(policy|exec|close|pause|resume|stale|revoke|stop|change|audit|party|counterparty|probe|aer)$/i);

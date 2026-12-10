@@ -233,3 +233,16 @@ internal `refusals` chain (`refusal.kind: "auth_rollup"`). New row code: `AUTH-R
 the per-minute row cap, summed). Cron log codes: `AUTH-ROLLUP-UNBOUND`, `AUTH-ROLLUP-STORE-UNBOUND`.
 Rollup rows spend their own reserved `rollup` share (9/min) of the writer's refusal cap, outside the REST
 240 (writer total 609). The header is documented at `#/components/headers/X-Azrt-Auth-Rollup`.
+
+## 5e. Tool scope refusals (additive, AZRT-TOOL-SCOPE-1.0, not live)
+
+| Code | When |
+|------|------|
+| `CONFIRM-REQUIRED` | A `high_risk` or `cost_incurring` call without `confirm: true`. Nothing ran. The refusal is sealed. |
+| `TOOL-OUT-OF-SCOPE` | The name is on the full list and outside the caller's scope. The sealed refusal records `requested_tool`. |
+| `COST-HELD` | A cost-incurring declaration with confirm. No paid provider path is enabled. Paid satellite stays HELD. Nothing ran. |
+| `TARGET-CONFLICT` | `name`, `slug`, `product`, and `tool` do not resolve to one target, or `op` and `verb` do not name one op. Aliases that resolve to the same target, such as `mesh` and `qnm`, are not a conflict. Nothing ran. |
+
+In-scope read calls are unchanged. Unauthenticated and operator `tools/list` stay 36. A read-only token's listing has no write tools. Cap-7 is not ICANN. Remain-OFF stays untouched. Receipts are hash-linked, sealed, and tamper-evident.
+
+Correction 2026-12-10: unauthenticated and operator `tools/list` are 37. Main added `fraggate_preview`. The sentence above that says 36 is the earlier contract text and is not rewritten. `TARGET-CONFLICT` refuses a `fraggate_call` or session exec whose `name`, `slug`, `product`, and `tool` do not resolve to one target, or whose `op` and `verb` do not name one op. Aliases that resolve to the same catalog target are not a conflict. Nothing ran.

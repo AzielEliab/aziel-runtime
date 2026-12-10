@@ -22,14 +22,18 @@ import {
   withConfirmProperties,
 } from "./mcp-schema.js";
 import {
+  configuredScopeToken,
   copyTokenHeaders,
+  extractRuntimeToken,
   isSessionMutatePath,
   rateLimitDecision,
   rateLimitFailBody,
   rateLimitFailHeaders,
+  scopeMutantSkips,
   sessionMutateAuth,
 } from "./production.js";
 import { attachWorkspace, sessionWorkspaceView } from "./workspace.js";
+import { routePath } from "./route-path.js";
 
 function sessionStub(env, id) {
   if (!env || !env.SESSION) return null;
@@ -96,11 +100,49 @@ function bodyHasOperatorToken(body) {
   return Boolean(body.runtime_token || body.RUNTIME_TOKEN || body.operator_token || body.aziel_runtime_token);
 }
 
+function scopedSessionTool(pathname) {
+  const path = routePath(pathname);
+  if (path === "/v1/session/open") return "runtime_session_open";
+  const hit = path.match(/^\/v1\/session\/sess_[a-f0-9]{32}\/(policy|exec|close)$/i);
+  if (!hit) return null;
+  return {
+    policy: "runtime_session_policy",
+    exec: "runtime_session_exec",
+    close: "runtime_session_close",
+  }[hit[1].toLowerCase()];
+}
+
+async function scopeBlock(request, env, name, args, json) {
+  if (scopeMutantSkips("session:" + name)) return null;
+  const { refuseIfOutOfScope } = await import("./receipt-guard.js");
+  const { storeFor } = await import("./chainlock/store.js");
+  const blocked = await refuseIfOutOfScope({
+    store: env && env.CHAINLOCK ? storeFor(env) : null,
+    request,
+    name,
+    args,
+    schemaHash: currentSchemaHash(),
+    env,
+  });
+  if (!blocked) return null;
+  return json(blocked.body, blocked.status);
+}
+
 function gateSessionMutate(request, env, json) {
   const url = new URL(request.url);
-  if (!isSessionMutatePath(url.pathname, request.method)) return null;
+  const path = routePath(url.pathname);
+  if (!isSessionMutatePath(path, request.method)) return null;
   const auth = sessionMutateAuth(request, env);
-  if (!auth.ok) {
+  const presented = extractRuntimeToken(request);
+  const scopedDoor = scopedSessionTool(path);
+  const scopeInstead =
+    !auth.ok &&
+    auth.body &&
+    auth.body.code === "token_mismatch" &&
+    scopedDoor &&
+    configuredScopeToken(presented, env) &&
+    !scopeMutantSkips("session-auth");
+  if (!auth.ok && !scopeInstead) {
     if (auth.body && auth.body.code === "token_required") {
       const decision = rateLimitDecision(env, request, "anon_mutate");
       if (!decision.ok) {
@@ -110,7 +152,7 @@ function gateSessionMutate(request, env, json) {
     const authBody = auth.body && typeof auth.body === "object" ? { ...auth.body, ...confirmConsentHonesty() } : auth.body;
     return json(authBody, auth.status);
   }
-  const kind = url.pathname === "/v1/session/open" ? "open" : url.pathname.endsWith("/exec") ? "exec" : null;
+  const kind = path === "/v1/session/open" ? "open" : path.endsWith("/exec") ? "exec" : null;
   if (kind) {
     const decision = rateLimitDecision(env, request, kind);
     if (!decision.ok) {
@@ -134,7 +176,7 @@ function contextFields(ctx) {
 export async function handleSessionRequest(request, env, deps) {
   const { json, PRODUCTS, BY_SLUG, upstreamFetch, extra } = deps;
   const url = new URL(request.url);
-  const path = url.pathname;
+  const path = routePath(url.pathname);
 
   const gated = gateSessionMutate(request, env, json);
   if (gated) return gated;
@@ -148,6 +190,8 @@ export async function handleSessionRequest(request, env, deps) {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
     if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json);
+    const openScope = await scopeBlock(request, env, "runtime_session_open", body, json);
+    if (openScope) return openScope;
     const { recorderOf } = await import("./audit-path.js");
     const namedRecorder = body.recorder != null || body.audit_health != null;
     const expect = await expectSpecOf(body.expect);
@@ -208,6 +252,8 @@ export async function handleSessionRequest(request, env, deps) {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
     if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json);
+    const policyScope = await scopeBlock(request, env, "runtime_session_policy", body, json);
+    if (policyScope) return policyScope;
     return copyJson(
       await stubFetch(env, id, "policy", {
         method: "POST",
@@ -292,6 +338,8 @@ export async function handleSessionRequest(request, env, deps) {
     } catch {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
+    const closeScope = await scopeBlock(request, env, "runtime_session_close", closeBody, json);
+    if (closeScope) return closeScope;
     const verdict = verdictOf(closeBody.verdict);
     if (verdict && verdict.ok === false) return json(verdict, 400);
     return copyJson(

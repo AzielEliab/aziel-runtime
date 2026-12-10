@@ -178,14 +178,14 @@ assert.equal(pol.session.policy.wipe_on_close, true);
 assert.equal(pol.session.policy.sandbox_kind, "isolate");
 assert.equal(pol.session.policy.guest_vm, false);
 
-const exec1 = await post(`/v1/session/${sid}/exec`, { slug: "zkattest", op: "health", payload: {} });
+const exec1 = await post(`/v1/session/${sid}/exec`, { confirm: true,  slug: "zkattest", op: "health", payload: {} });
 assert.equal(exec1.status, 200);
-const exec2 = await post(`/v1/session/${sid}/exec`, { slug: "zkattest", op: "skill", payload: {} });
+const exec2 = await post(`/v1/session/${sid}/exec`, { confirm: true,  slug: "zkattest", op: "skill", payload: {} });
 const exec2Body = await exec2.json();
 assert.equal(exec2.status, 409);
 assert.equal(exec2Body.code, "max_ops");
 
-const closed = await (await post(`/v1/session/${sid}/close`, {})).json();
+const closed = await (await post(`/v1/session/${sid}/close`, { confirm: true })).json();
 assert.equal(closed.session.closed, true);
 assert.equal(closed.session.wiped, true);
 assert.equal(closed.receipt.payload.guest_vm, false);

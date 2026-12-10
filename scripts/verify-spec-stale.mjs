@@ -123,7 +123,7 @@ const codes = (v) => v.errors.map((e) => e.error);
   const ok = await call(`/v1/session/${id}/stale`, { new_world_version: "w-2", reason: "moved" });
   const okj = await ok.json();
   assert.equal(ok.status, 200, JSON.stringify(okj)); assert.equal(okj.spec_stale.status, "stale");
-  const cl = await call(`/v1/session/${id}/close`, { verdict: { pass: true } });
+  const cl = await call(`/v1/session/${id}/close`, { confirm: true,  verdict: { pass: true } });
   assert.equal(cl.status, 409); assert.equal((await cl.json()).code, "EXPECT-SPEC-STALE"); n++;
 }
 void canonicalize; void sha256Hex;

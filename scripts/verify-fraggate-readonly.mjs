@@ -1,5 +1,6 @@
 /**
  * FragGate read-only ops run on a plain first call; mutating ops keep MCP-CONFIRM-REQUIRED.
+ * high_risk tools refuse CONFIRM-REQUIRED on that same first call.
  * Plus an all-37-tools first-call smoke: every tool answers (no RPC error, no throw),
  * and every refusal is a documented code with a message.
  * Author: Aziel Eliab.
@@ -70,6 +71,7 @@ for (const t of tools) {
     const text = JSON.stringify(sc);
     const ok =
       sc.code === MCP_CONFIRM_REQUIRED ||
+      sc.code === "CONFIRM-REQUIRED" ||
       sc.code === "MESH-DISABLE-REFUSED" ||
       sc.code === "SCHEMA-INPUT-RETRY" ||
       sc.code === "SCHEMA-INPUT-ABORT" ||
