@@ -14,7 +14,7 @@ Goal: the anchor should survive the first outside log going down at the same tim
 `WITNESS2-NOT-CONFIGURED`, `WITNESS2-BAD-CONFIG`, `WITNESS2-NOT-INDEPENDENT`, `WITNESS2-MISSING` (log 404 or empty), `WITNESS2-UNREACHABLE`, `WITNESS2-LOG-INVALID` (signature, key, hash or order break), `WITNESS2-MISMATCH` (a head differs from the runtime or from slot 1), `WITNESS2-PARTIAL` (verified but does not cover slot 1's newest heads), `WITNESS2-TOO-LARGE`, `WITNESS2-OK`, `WITNESS-QUORUM-NOT-MET`, `WITNESS-QUORUM-BAD-POLICY`.
 
 ## Quorum
-`GET /v1/anchor/verify` returns `witness_quorum { witnesses: [slot1, slot2], quorum: { required, have, level } }` with `level` = `none` | `single` | `dual`.
+`GET /v1/anchor/verify` returns `witness_quorum { witnesses: [slot1, slot2], quorum: { required, have, level } }` with `level` = `none` | `single` | `dual`. Slot 1's own `code` is `HEAD-MATCH` when its heads match. That is a per-slot check, not the verdict. Top-level `ANCHOR-OK` is reserved for when every gate passes.
 - Default `required = 1`: the current behavior, so slot 1 alone passes.
 - Require-quorum mode: env `WITNESS_QUORUM="2"` or `?require_quorum=1` (or `=2`) sets `required = 2`. Anything less than two verified slots is `409 WITNESS-QUORUM-NOT-MET`. An unknown policy value is `WITNESS-QUORUM-BAD-POLICY` (fail closed).
 - A configured slot 2 that **disagrees** fails verify even at quorum 1. A slot 2 that is merely down does not, unless quorum 2 is required.
