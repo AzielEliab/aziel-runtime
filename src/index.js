@@ -5425,20 +5425,23 @@ async function handleRequest(request, env, ctx) {
         const witness_quorum = await witnessQuorum(env, { primary: anchors, primaryCheck: latest && latest.runtime_check, fetchImpl: fetch, deps, requireQuorum: rq === "1" || rq === "true" ? 2 : (rq || null), force: url.searchParams.get("fresh") === "1" });
         const primaryOk = Boolean(anchors.ok && latest && latest.runtime_check.ok);
         // All three gates must pass: slot-1 anchor, RIB-041 build witness, RIB-047 quorum.
-        const ok = primaryOk && !buildBlocks && witness_quorum.ok;
+        // AZRT-AUDIT-GATE-1.0: a latest AUDIT-FAIL from the pinned auditor is not ANCHOR-OK.
+        const audit_gate = anchor.auditGate(audits);
+        const ok = primaryOk && !buildBlocks && witness_quorum.ok && !audit_gate.blocks;
         const body = {
           spec: anchor.ANCHOR_SPEC,
           ok,
-          code: ok ? "ANCHOR-OK" : !primaryOk ? (anchors.ok ? anchor.ANCHOR_CODES.mismatch : anchors.code) : buildBlocks ? build_witness.code : witness_quorum.code,
+          code: ok ? "ANCHOR-OK" : !primaryOk ? (anchors.ok ? anchor.ANCHOR_CODES.mismatch : anchors.code) : buildBlocks ? build_witness.code : !witness_quorum.ok ? witness_quorum.code : anchor.ANCHOR_CODES.auditFail,
           build_witness,
           fail_closed: true,
           witness_quorum,
           witness: { repo: anchor.WITNESS_REPO_URL, log: anchor.WITNESS_LOG_URL, public_key: anchor.WITNESS_PUBLIC_KEY, retired_keys: anchor.WITNESS_RETIRED_KEYS, key_outside_runtime: true, key_note: "The private key is an Actions secret of the witness repo. This Worker holds only the public key and cannot sign or write the log.", log_verified: anchors.ok, entries: anchors.n || 0, ...(anchors.ok ? {} : { log_code: anchors.code, at: anchors.at, reason: anchors.reason }) },
           latest,
           auditor: { spec: anchor.AUDITOR_SPEC, log: anchor.AUDIT_LOG_URL, public_key: anchor.AUDITOR_PUBLIC_KEY, retired_keys: anchor.AUDITOR_RETIRED_KEYS, log_verified: audits.ok, entries: audits.n || 0, latest: audits.ok ? { n: audits.latest.statement.n, verdict: audits.latest.statement.verdict, at: audits.latest.statement.audited_at, statement_hash: audits.latest.statement_hash } : null, ...(audits.ok ? {} : { log_code: audits.code }) },
+          audit_gate,
           anchor_ref_now: anchor.anchorRefNow(),
           integrity_levels: anchor.INTEGRITY_LEVELS.slice(1),
-          checks_here: ["witness Ed25519 signature (pinned key)", "statement hash + order chain", "anchored heads still match runtime rows", "newest witnessed build (git_sha, version_id) equals the live build (RIB-041)"],
+          checks_here: ["witness Ed25519 signature (pinned key)", "statement hash + order chain", "anchored heads still match runtime rows", "newest witnessed build (git_sha, version_id) equals the live build (RIB-041)", "newest auditor receipt is not AUDIT-FAIL (AZRT-AUDIT-GATE-1.0)"],
           checks_elsewhere: ["RFC 3161 token (freetsa.org) and Rekor inclusion are verified by the auditor job, not this Worker"],
         };
         // RIB-041: pending (fresh unwitnessed platform deploy) is 503 + Retry-After, never 200; everything else not ok is 409.
