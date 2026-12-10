@@ -61,7 +61,21 @@ export const ANCHOR_CODES = Object.freeze({
   key: "ANCHOR-KEY-MISMATCH",
   order: "ANCHOR-ORDER-BREAK",
   mismatch: "ANCHOR-MISMATCH",
+  auditFail: "ANCHOR-AUDIT-FAIL",
 });
+
+/**
+ * AZRT-AUDIT-GATE-1.0: the newest verified auditor receipt must not be AUDIT-FAIL. A pinned,
+ * verified audit log whose latest verdict is AUDIT-FAIL means the independent re-verification
+ * (TSA tokens, Rekor entries, live heads) is currently failing, so GET /v1/anchor must not say
+ * ANCHOR-OK. An unreachable/unverified audit log does not block here (log_verified reports it);
+ * AUDIT-PASS and AUDIT-EMPTY do not block. Pure; reads only the loadAudits() state.
+ */
+export function auditGate(audits) {
+  const st = audits && audits.ok && audits.latest && audits.latest.statement;
+  const verdict = st && st.verdict ? String(st.verdict) : null;
+  return { blocks: verdict === "AUDIT-FAIL", verdict, n: st ? Number(st.n) || null : null, at: st ? st.audited_at || null : null };
+}
 
 function b64urlToBytes(text) {
   const s = String(text || "").replace(/-/g, "+").replace(/_/g, "/");
