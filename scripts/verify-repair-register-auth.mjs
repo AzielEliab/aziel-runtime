@@ -342,6 +342,46 @@ const laterBatch = applicationVerdict(200, [
 ]);
 assert.equal(laterBatch.verdict, "refused");
 
+function fgOk(inner) {
+  return { ok: true, code: "FG-OK", door: "fraggate", result: inner };
+}
+const innerShapes = [
+  ["code-only", { code: "AIH-REGION-REQUIRED" }, "AIH-REGION-REQUIRED"],
+  ["status refused", { status: "refused" }, ""],
+  ["verdict refuse", { verdict: "refuse" }, ""],
+  ["error string", { error: "region missing" }, ""],
+  ["empty object", {}, ""],
+  ["null", null, ""],
+  ["array", [], ""],
+  ["nested refusal", { result: { status: "refused", code: "NEST-REFUSED" } }, "NEST-REFUSED"],
+];
+for (const [name, inner, code] of innerShapes) {
+  const verdict = applicationVerdict(200, fgOk(inner));
+  assert.equal(verdict.verdict, "refused", name);
+  assert.equal(verdict.code, code, name);
+  const sentence = outputSentenceFromVerdict(verdict);
+  assert.doesNotMatch(sentence, /Accepted/, name);
+  if (name === "error string") assert.equal(sentence.includes("region missing"), false);
+}
+assert.equal(applicationVerdict(200, fgOk({ ok: true, code: "AZHUB-PLACED" })).verdict, "accepted");
+const mcpCodeOnly = applicationVerdict(200, {
+  jsonrpc: "2.0",
+  id: 11,
+  result: {
+    isError: false,
+    structuredContent: {
+      code: "FG-OK",
+      result: fgOk({ code: "AIH-REGION-REQUIRED" }),
+    },
+  },
+});
+assert.equal(mcpCodeOnly.verdict, "refused");
+assert.equal(mcpCodeOnly.code, "AIH-REGION-REQUIRED");
+
+const httpGuard = applicationVerdict(400, { ok: true, result: { ok: true, code: "FG-OK" } });
+assert.equal(httpGuard.verdict, "refused");
+assert.equal(applicationVerdict(200, { ok: true, result: { ok: true } }).verdict, "accepted");
+
 const recordedPosts = [];
 await appendActReceipt(
   { RECEIPT_APPEND_TOKEN: "append-token" },

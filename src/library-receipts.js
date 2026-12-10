@@ -365,16 +365,76 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const REFUSAL_WORDS = new Set(["refused", "refuse", "error", "failed", "failure"]);
+const SUCCESS_WORDS = new Set(["accepted", "accept", "ok", "success", "succeeded", "completed"]);
+
+function refusalWord(value) {
+  return typeof value === "string" && REFUSAL_WORDS.has(value.trim().toLowerCase());
+}
+
+function successWord(value) {
+  return typeof value === "string" && SUCCESS_WORDS.has(value.trim().toLowerCase());
+}
+
 function isEngineRefusal(node) {
   return isPlainObject(node) && (node.ok === false || node.refused === true);
 }
 
-/** REST door: result.ok / result.refused. MCP door: structuredContent.result.result. */
-function nestedEngineRefusal(node) {
-  if (!isPlainObject(node)) return null;
+/** Explicit refusal fields. A code with no other field is a refusal, not a success. */
+function explicitRefusalNode(node) {
+  if (!isPlainObject(node)) return false;
+  if (node.ok === false || node.refused === true || node.isError === true) return true;
+  if (refusalWord(node.status) || refusalWord(node.verdict)) return true;
+  if (typeof node.error === "string" && node.error.trim()) return true;
+  const keys = Object.keys(node);
+  return keys.length === 1 && keys[0] === "code";
+}
+
+function explicitSuccessNode(node) {
+  if (!isPlainObject(node) || explicitRefusalNode(node)) return false;
+  if (node.ok === true) return true;
+  return successWord(node.status) || successWord(node.verdict);
+}
+
+/**
+ * Engine slot under an FG-OK envelope. Accept only an explicit success.
+ * Refusal fields refuse. null, arrays, strings, empty objects, and code-only
+ * objects fail closed.
+ */
+function classifyEngineSlot(value, depth) {
+  if (depth > 4) return { refused: true, code: "" };
+  if (value == null || Array.isArray(value) || typeof value !== "object") {
+    return { refused: true, code: "" };
+  }
+  if (value.code === "FG-OK" && Object.prototype.hasOwnProperty.call(value, "result")) {
+    return classifyEngineSlot(value.result, depth + 1);
+  }
+  if (Object.keys(value).length === 0) return { refused: true, code: "" };
+  if (explicitRefusalNode(value)) return { refused: true, code: safeCode(value.code) };
+  if (Object.prototype.hasOwnProperty.call(value, "result") && !explicitSuccessNode(value)) {
+    const deeper = classifyEngineSlot(value.result, depth + 1);
+    if (deeper) return deeper;
+  }
+  if (explicitSuccessNode(value)) return null;
+  return { refused: true, code: safeCode(value.code) };
+}
+
+/** REST door: result under FG-OK. MCP door: structuredContent.result.result. */
+function nestedEngineRefusal(node, depth) {
+  if (!isPlainObject(node) || depth > 4) return null;
+  if (node.code === "FG-OK" && Object.prototype.hasOwnProperty.call(node, "result")) {
+    return classifyEngineSlot(node.result, 0);
+  }
   const inner = node.result;
   if (isEngineRefusal(inner)) return inner;
-  if (isPlainObject(inner) && isEngineRefusal(inner.result)) return inner.result;
+  if (isPlainObject(inner)) {
+    const deeper = nestedEngineRefusal(inner, depth + 1);
+    if (deeper) return deeper;
+  }
+  if (isPlainObject(node.structuredContent)) {
+    const viaEnvelope = nestedEngineRefusal(node.structuredContent, depth + 1);
+    if (viaEnvelope) return viaEnvelope;
+  }
   return null;
 }
 
@@ -385,16 +445,16 @@ function refusalFromRpcItem(item) {
   const errorData = rpcError && isPlainObject(rpcError.data) ? rpcError.data : null;
   const structured = item.result && isPlainObject(item.result.structuredContent) ? item.result.structuredContent : null;
   const nested = structured && isPlainObject(structured.result) ? structured.result : null;
-  const restInner = nestedEngineRefusal(item);
-  const mcpInner = nestedEngineRefusal(structured);
-  const code =
-    safeCode(restInner && restInner.code) ||
-    safeCode(mcpInner && mcpInner.code) ||
-    safeCode(errorData && errorData.code) ||
-    safeCode(data && data.code) ||
-    safeCode(structured && structured.code) ||
-    safeCode(nested && nested.code) ||
-    safeCode(item.code);
+  const restInner = nestedEngineRefusal(item, 0);
+  const mcpInner = nestedEngineRefusal(structured, 0);
+  const innerHit = restInner || mcpInner;
+  const code = innerHit
+    ? safeCode(innerHit.code)
+    : safeCode(errorData && errorData.code) ||
+      safeCode(data && data.code) ||
+      safeCode(structured && structured.code) ||
+      safeCode(nested && nested.code) ||
+      safeCode(item.code);
   const refused =
     item.error != null ||
     (item.result && item.result.isError === true) ||
