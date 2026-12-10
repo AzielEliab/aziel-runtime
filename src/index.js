@@ -3684,11 +3684,20 @@ function toolList() {
 
 let toolsSchemaHashMemo = null;
 /** AZRT-SCHEMA-PIN-1.0: sha256 of the canonical tools/list (fixed per deploy). */
-async function toolsSchemaHash() {
+async function toolsSchemaHash(env = null) {
   if (!toolsSchemaHashMemo) {
     const { schemaHashOf, setCurrentSchemaHash } = await import("./receipt-guard.js");
-    toolsSchemaHashMemo = await schemaHashOf(toolList());
+    const tools = toolList();
+    toolsSchemaHashMemo = await schemaHashOf(tools);
     setCurrentSchemaHash(toolsSchemaHashMemo);
+    // RIB-071: the same tools/list and the MCP instructions are the harness this isolate stamps.
+    const { setHarnessInputs } = await import("./harness-fingerprint.js");
+    setHarnessInputs({
+      system_prompt: mcpInitializeInstructions(env || {}),
+      tool_schema: tools,
+      harness_version: RUNTIME_VERSION,
+      retain: false,
+    });
   }
   return toolsSchemaHashMemo;
 }
@@ -4179,7 +4188,7 @@ async function handleMcp(request, env, origin, ctx) {
   }
   if (method === "tools/list") {
     // AZRT-SCHEMA-PIN-1.0: additive _meta. Pin it and pass schema_hash on tools/call to stop on drift.
-    return rpcResult(id, { tools: toolList(), _meta: { "aziel/schema_hash": await toolsSchemaHash(), "aziel/schema_pin": "AZRT-SCHEMA-PIN-1.0" } }, wire);
+    return rpcResult(id, { tools: toolList(), _meta: { "aziel/schema_hash": await toolsSchemaHash(env), "aziel/schema_pin": "AZRT-SCHEMA-PIN-1.0" } }, wire);
   }
   if (method === "tools/call") {
     const name = params.name;
@@ -4200,7 +4209,7 @@ async function handleMcp(request, env, origin, ctx) {
         request,
         name,
         args,
-        schemaHash: await toolsSchemaHash(),
+        schemaHash: await toolsSchemaHash(env),
         runtimeEnv: env,
         call: () => callTool(env, name, args, origin, request, ctx),
       });
@@ -4343,7 +4352,7 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
       request,
       name: "fraggate_call",
       args,
-      schemaHash: await toolsSchemaHash(),
+      schemaHash: await toolsSchemaHash(env),
       runtimeEnv: env,
       call: async () => {
         const b = await fraggateCall(args, registry, BY_SLUG, env, request);
@@ -4900,8 +4909,20 @@ async function handleRequest(request, env, ctx) {
       if (held) return asHead(request, json(held.body, held.status || 200, extra(url.pathname)));
     }
 
+    if (url.pathname === "/v1/harness/diff" && request.method === "POST") {
+      let body = null;
+      try {
+        body = await request.json();
+      } catch {
+        body = null;
+      }
+      const { harnessDiffFromBody } = await import("./harness-fingerprint.js");
+      const out = harnessDiffFromBody(body);
+      return json(out.body, out.status);
+    }
+
     if (url.pathname === "/v1/session/open" || url.pathname.startsWith("/v1/session/")) {
-      await toolsSchemaHash();
+      await toolsSchemaHash(env);
       return handleSessionRequest(request, env, { json, extra, PRODUCTS, BY_SLUG, upstreamFetch });
     }
 

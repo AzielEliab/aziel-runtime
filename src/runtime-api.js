@@ -1025,6 +1025,17 @@ export function attemptOpenApiSchemas() {
           description:
             "Hash-linked MODEL-VERSION-SWAP finding. Not signed. Present when model_version changed under the same requested_alias.",
         },
+        harness_fingerprint: {
+          type: "object",
+          description:
+            "RIB-071. Hashes only: system_prompt_hash, tool_schema_hash, harness_version, model_id. No prompt text. Not LIVE until AZBot CLEAR. Hash-linked and sealed.",
+          properties: {
+            system_prompt_hash: { type: "string" },
+            tool_schema_hash: { type: "string" },
+            harness_version: { type: "string" },
+            model_id: { type: "string", nullable: true },
+          },
+        },
       },
     },
     ResultEnvelope: {
@@ -1098,6 +1109,32 @@ function withSessionErrors(paths) {
 
 export function runtimeStaticPaths() {
   return withSessionErrors({
+    "/v1/harness/diff": {
+      post: {
+        operationId: "runtime_harness_diff",
+        summary:
+          "RIB-071. Compare harness_fingerprint on two run or session receipts and name which fields changed. Hashes only. Writes nothing. Not LIVE.",
+        tags: ["runtime"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  left: { type: "object" },
+                  right: { type: "object" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Field diff. changed lists fingerprint fields whose values differ. No prompt text." },
+          "400": { description: "HARNESS-DIFF-INPUT. Both receipts need a harness_fingerprint." },
+        },
+      },
+    },
     "/v1/session/open": {
       post: {
         operationId: "runtime_session_open",

@@ -142,6 +142,8 @@ export const ADDITIVE_RECEIPT_FIELDS = Object.freeze([
   "model_version",
   "model_basis",
   "model_finding",
+  "harness_fingerprint", // AZRT-HARNESS-FINGERPRINT-1.0 (RIB-071). Runtime-stamped. Hashes only.
+  "harness_stored",
 ]);
 
 export function additiveReceiptFields(src) {
@@ -187,6 +189,9 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "build_attest",
     "witnessedAttest",
     "attestFromRequest",
+    "harness_material",
+    "harness_fingerprint",
+    "harness_stored",
   ]) {
     delete rest[key];
   }
@@ -246,6 +251,12 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     ...epochFields,
     ...(buildAttest ? { build_attest: buildAttest } : {}),
   };
+  // RIB-071: runtime stamps the harness fingerprint. A caller field cannot.
+  const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
+  await attachHarnessFingerprint(partial, {
+    model_id: Object.prototype.hasOwnProperty.call(partial, "model_id") ? partial.model_id : undefined,
+    harness_version: session.runtime_version || null,
+  });
   // Dual hash lattice: primary + secondary chain over every session receipt.
   // Session receipts are written by the online runtime, so the secondary is the online chain.
   const { latticeDocumentHash, planLattice } = await import("./dual-lattice.js");
@@ -311,6 +322,10 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { checkModelVersion } = await import("./model-provenance.js");
   const model_provenance = await checkModelVersion((receipts || []).filter(Boolean));
   for (const e of model_provenance.errors) errors.push({ seq: e.seq, error: e.error, requested_alias: e.requested_alias });
+  // RIB-071: recomputes the harness fingerprint when the prompt or schema was stored.
+  const { checkHarnessFingerprints } = await import("./harness-fingerprint.js");
+  const harness_fingerprint = await checkHarnessFingerprints((receipts || []).filter(Boolean));
+  for (const e of harness_fingerprint.errors) errors.push({ seq: e.seq, error: e.error });
   // RIB-013: the sealed expected-state spec (stamp #1) and every later spec_ref, fail closed.
   const { verifyExpectSpec } = await import("./expect-spec-verify.js");
   const expect_spec = await verifyExpectSpec((receipts || []).filter(Boolean), { hashOf: (r) => r.hash, requireRef: true });
@@ -385,6 +400,7 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     },
     server_drift,
     model_provenance,
+    harness_fingerprint,
     expect_spec,
     spec_stale,
     issuer_append,

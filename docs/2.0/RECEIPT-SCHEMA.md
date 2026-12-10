@@ -70,8 +70,13 @@ Hash is SHA-256 of `canonicalize(unsigned)` where `unsigned` is the receipt **wi
 - `MODEL-VERSION-SWAP` (RIB-068: provider `model_version` changed under the same `requested_alias`)
 - `MODEL-FINDING-TAMPER` (a sealed model finding on the receipt does not match the recomputed finding)
 - `MODEL-PROVENANCE-PARTIAL` (some model fields are present and the triple is not valid)
+- `HARNESS-FINGERPRINT-MISMATCH` (RIB-071: stored prompt or schema does not recompute to the stamped `harness_fingerprint` hashes)
+- `HARNESS-FINGERPRINT-MALFORMED` (the fingerprint is not the four-field hash object)
+- `HARNESS-FINGERPRINT-PROMPT-TEXT` (prompt text was copied onto the fingerprint)
 
 Model fields are additive and only on model-backed receipts. A receipt with none of `requested_alias`, `model_id`, and `model_version` is unchanged. The spec is not LIVE until AZBot CLEAR. Findings are hash-linked and not signed. Cap-7 and `.aziel` strings in those fields are names only. Cap-7 is not ICANN. Paid satellite stays HELD.
+
+RIB-071 adds `harness_fingerprint` on new session receipts and new FragGate ledger rows: `system_prompt_hash`, `tool_schema_hash`, `harness_version`, `model_id`. Hashes only. Prompt text is not a fingerprint field. Canonical key order does not change `tool_schema_hash`. `POST /v1/harness/diff` reports which fields changed. When `harness_stored` is present, verify recomputes the hashes. Receipts sealed before this spec have no fingerprint and stay valid. The spec is not LIVE. Hash-linked, sealed, and tamper-evident.
 
 A prior receipt is **not** a skip ticket. Passing a receipt into `fraggate_call` still runs FragGate.
 
