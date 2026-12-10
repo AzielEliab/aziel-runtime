@@ -20,21 +20,28 @@ function digest(value) {
 }
 
 /**
- * Witness/receipt record. `ok: true` only when both deployed fields match the CI record.
- * A missing side is unbound (`ok: null`), never a pass. A difference is a mismatch.
+ * Witness/receipt record. `ok: true` only when the deployed measurement matches a CI
+ * record that names its own run id and source `ci-artifact`. Copying the local
+ * measurement into the CI side is not that record. A missing CI record is unbound
+ * (`ok: null`), never a pass. A difference is a mismatch.
  * `signed` stays false: this compare does not verify a signature.
+ * Production has no such CI record wired today, so a live compare stays unbound.
  */
 export function bindDeployProvenance({ deployed = {}, ci = null, source_digest = null, manifest_digest = null } = {}) {
   const deployed_git_sha = gitSha(deployed && deployed.git_sha);
   const deployed_bundle_digest = digest(deployed && deployed.bundle_digest);
-  const ci_git_sha = ci ? gitSha(ci.git_sha) : null;
-  const ci_bundle_digest = ci ? digest(ci.bundle_digest) : null;
+  const independent = ci && ci.source === "ci-artifact" && typeof ci.run_id === "string" && ci.run_id.trim();
+  const ci_git_sha = independent ? gitSha(ci.git_sha) : null;
+  const ci_bundle_digest = independent ? digest(ci.bundle_digest) : null;
+  const ci_run_id = independent ? ci.run_id.trim() : null;
   const record = {
     spec: DEPLOY_PROVENANCE_SPEC,
     deployed_git_sha,
     deployed_bundle_digest,
     ci_git_sha,
     ci_bundle_digest,
+    ci_run_id,
+    ci_source: independent && ci_git_sha && ci_bundle_digest ? "ci-artifact" : null,
     source_digest: digest(source_digest),
     manifest_digest: digest(manifest_digest),
     signed: false,
@@ -42,13 +49,13 @@ export function bindDeployProvenance({ deployed = {}, ci = null, source_digest =
     cap7_is_icann: false,
     paid_sat: "HELD",
   };
-  if (!deployed_git_sha || !deployed_bundle_digest || !ci_git_sha || !ci_bundle_digest) {
+  if (!deployed_git_sha || !deployed_bundle_digest || !ci_git_sha || !ci_bundle_digest || !ci_run_id) {
     return {
       ...record,
       ok: null,
       status: "unbound",
       code: "DEPLOY-PROVENANCE-UNBOUND",
-      reason: "Deployed revision and bundle digest are not both bound to a CI provenance record. A GIT_SHA var alone is not that bind.",
+      reason: "No independent CI provenance record. A local measurement, or a GIT_SHA var alone, is not that record.",
     };
   }
   const diffs = [];
@@ -69,6 +76,6 @@ export function bindDeployProvenance({ deployed = {}, ci = null, source_digest =
     ok: true,
     status: "bound",
     code: "DEPLOY-PROVENANCE-BOUND",
-    note: "Deployed git sha and bundle digest match the CI provenance record. This record is not a signature.",
+    note: "Deployed git sha and bundle digest match an independent CI artifact. This record is not a signature. Production does not supply that artifact today.",
   };
 }

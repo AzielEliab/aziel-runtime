@@ -66,9 +66,11 @@ def sig_ok(pub, m, sig):
 def manifest_hash(m): return hashlib.sha256(canon(m).encode()).hexdigest()
 
 
-def predecessor(m, state):
-    """Same rule as predecessorContinuity in manifest.js. True is the only explicit recovery."""
-    if state.get("recover_predecessor") is True:
+def predecessor(m, state, recover=False):
+    """Same rule as predecessorContinuity in manifest.js.
+    recover is a call argument. A recover_predecessor field on state is ignored.
+    """
+    if recover is True:
         return {"ok": True, "recovery": "explicit"}
     trusted = state.get("manifest_hash")
     if not (isinstance(trusted, str) and HEX64.match(trusted) is not None):
@@ -85,11 +87,15 @@ def predecessor(m, state):
             trusted = recomputed
     prev = m.get("prev_manifest_hash")
     if not trusted:
+        installed = state.get("installed_seq") or 0
+        floor = state.get("floor_seq") or 0
+        if installed > 0 or floor > 0:
+            return {"ok": False, "code": "UPDATE-PREDECESSOR"}
         return {"ok": True} if prev is None else {"ok": False, "code": "UPDATE-PREDECESSOR"}
     return {"ok": True} if prev == trusted else {"ok": False, "code": "UPDATE-PREDECESSOR"}
 
 
-def verify_manifest(m, sig, state, public_key=RELEASE_PUBLIC_KEY):
+def verify_manifest(m, sig, state, public_key=RELEASE_PUBLIC_KEY, recover=False):
     if not public_key: return {"ok": False, "code": "UPDATE-NO-KEY"}
     if not shape_ok(m): return {"ok": False, "code": "UPDATE-MANIFEST-SHAPE"}
     if not state or m["product"] != state.get("product"): return {"ok": False, "code": "UPDATE-PRODUCT"}
@@ -101,7 +107,7 @@ def verify_manifest(m, sig, state, public_key=RELEASE_PUBLIC_KEY):
     if state.get("installed_seq") is None and state.get("floor_seq") is None: return {"ok": False, "code": "UPDATE-STATE"}
     if m["version_seq"] <= max(state.get("installed_seq") or 0, state.get("floor_seq") or 0):
         return {"ok": False, "code": "UPDATE-DOWNGRADE"}
-    pred = predecessor(m, state)
+    pred = predecessor(m, state, recover=recover)
     if not pred["ok"]: return {"ok": False, "code": pred["code"]}
     return {"ok": True, "code": "UPDATE-OK", "manifest_hash": manifest_hash(m)}
 
@@ -110,4 +116,4 @@ if __name__ == "__main__":
     c = json.load(open(sys.argv[1]))
     if "raw" in c:  # raw manifest JSON text: parsed by Python's json (5.0 -> float -> refused by shape)
         c["manifest"] = json.loads(c["raw"])
-    print(json.dumps(verify_manifest(c["manifest"], c.get("signature"), c.get("state"), c["public_key"] if "public_key" in c else RELEASE_PUBLIC_KEY)))
+    print(json.dumps(verify_manifest(c["manifest"], c.get("signature"), c.get("state"), c["public_key"] if "public_key" in c else RELEASE_PUBLIC_KEY, recover=c.get("recover_predecessor") is True)))

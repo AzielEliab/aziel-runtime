@@ -3,7 +3,9 @@
  * RIB-048 independent reproduction.
  *
  * Rebuilds two digests from this source revision. The manifest digest covers the
- * four manifest files. The artifact digest covers executable source under src/ and cli/.
+ * four manifest files. The artifact digest covers executable source under src/ and cli/,
+ * plus glama.json, package.json, server.json, and package-lock.json.
+ * Installed node_modules bytes are not hashed. The lockfile is the dependency pin.
  * The same files produce the same digest. Builder identity is GITHUB_WORKFLOW +
  * GITHUB_RUN_ID when both are set (the CI job), and is otherwise absent. GIT_SHA
  * and other deploy vars are not the builder. This script does not sign the attestation.
@@ -75,7 +77,7 @@ const body = {
   artifact_entries: artifactEntries,
   cap7_is_icann: false,
   paid_sat: "HELD",
-  note: "The artifact digest covers executable source. The manifest digest is the four-file manifest and is distinct. Not a signed attestation. Not live. Cap-7 is not ICANN. Paid satellite stays HELD.",
+  note: "The artifact digest covers executable source plus glama.json, package.json, server.json, and package-lock.json. Installed node_modules bytes are not hashed. The manifest digest is the four-file manifest and is distinct. Not a signed attestation. Not live. Cap-7 is not ICANN. Paid satellite stays HELD.",
 };
 
 if (process.argv.includes("--emit")) {

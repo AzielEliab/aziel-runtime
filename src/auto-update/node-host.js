@@ -186,14 +186,17 @@ export async function createNodeUpdateHost({ dataDir, product = "aziel-runtime",
       if (!body.items[name]) throw fail("UPDATE-DOWNGRADE", "A trusted product would disappear from the state.");
     }
     for (const [name, item] of Object.entries(body.items)) {
+      if (item && typeof item === "object") delete item.recover_predecessor;
       const floorSeq = seq(item && item.floor_seq);
       const installedSeq = seq(item && item.installed_seq);
       if (floorSeq == null || installedSeq == null) throw fail("UPDATE-STATE", "Floor and installed identity must be safe integers.");
       assertKept(floors.products[name], floorSeq, installedSeq);
       const prev = floors.products[name];
-      const manifest_hash = item && typeof item.manifest_hash === "string"
-        ? item.manifest_hash
-        : (prev && typeof prev.manifest_hash === "string" ? prev.manifest_hash : null);
+      let manifest_hash = item && typeof item.manifest_hash === "string" ? item.manifest_hash : null;
+      if (!manifest_hash && prev && typeof prev.manifest_hash === "string") {
+        manifest_hash = prev.manifest_hash;
+        item.manifest_hash = prev.manifest_hash;
+      }
       next.products[name] = { floor_seq: floorSeq, installed_seq: installedSeq, manifest_hash };
     }
     await atomicWrite(statePath, JSON.stringify({ spec: STORE_SPEC, items: body.items, tips: body.tips || null, paused: body.paused === true }));
@@ -207,9 +210,16 @@ export async function createNodeUpdateHost({ dataDir, product = "aziel-runtime",
     const item = store.items[host.product] ? structuredClone(store.items[host.product]) : initialState(host.product, 0);
     item.tips = store.tips || item.tips || null;
     if (store.paused === true) item.paused = true;
+    delete item.recover_predecessor;
     const trusted = (await readFloorBody()).products[host.product];
     if (trusted && seq(trusted.floor_seq) != null && seq(item.floor_seq) != null && item.floor_seq < trusted.floor_seq) {
       throw fail("UPDATE-STATE", "State is behind the trusted floor. Nothing was reset.");
+    }
+    if (trusted && typeof trusted.manifest_hash === "string") {
+      if (item.manifest_hash && item.manifest_hash !== trusted.manifest_hash) {
+        throw fail("UPDATE-STATE", "State manifest hash does not match the trusted floor.");
+      }
+      if (!item.manifest_hash) item.manifest_hash = trusted.manifest_hash;
     }
     return item;
   });
@@ -217,8 +227,13 @@ export async function createNodeUpdateHost({ dataDir, product = "aziel-runtime",
     if (state && state.unreadable === true) throw fail("UPDATE-STATE", "Refusing to persist an unreadable update state.");
     const store = await readStoreBody();
     store.tips = state && state.tips ? state.tips : store.tips;
-    const { tips, _own_paused, ...rest } = state || {};
+    const { tips, _own_paused, recover_predecessor, ...rest } = state || {};
+    void recover_predecessor;
     if (store.paused === true && rest.paused === true && _own_paused !== true) rest.paused = false;
+    const trustedFloor = (await readFloorBody()).products[host.product];
+    if (trustedFloor && typeof trustedFloor.manifest_hash === "string" && !rest.manifest_hash) {
+      rest.manifest_hash = trustedFloor.manifest_hash;
+    }
     store.items[host.product] = rest;
     const sha = rest.served_manifest && rest.served_manifest.manifest && rest.served_manifest.manifest.artifact && rest.served_manifest.manifest.artifact.sha256;
     if (rest.last_code === "UPDATE-OK" && sha && sha === host._stagedSha && host._stagedBytes instanceof Uint8Array) {

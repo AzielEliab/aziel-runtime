@@ -16,6 +16,7 @@ const bytes = new TextEncoder().encode("build-bytes-é");
 const m = { spec: "AZ-UPDATE-MANIFEST-1.0", product: "aziel-runtime", version: "2.0.0-rc2", version_seq: 7, git_sha: "a".repeat(40), channel: "stable",
   artifact: { name: "aziel-runtime.tgz", size: bytes.length, sha256: await sha256Hex(bytes) }, issued_at: "2026-10-22T12:00:00Z — ✓", prev_manifest_hash: null };
 const st = { product: "aziel-runtime", installed_seq: 6, floor_seq: 6 };
+const genesis = { product: "aziel-runtime", installed_seq: 0, floor_seq: 0 };
 const sig = await sign(m);
 
 const PINNED = "_3mc9CfQWexUWcyqDadNoQLjb6fFFPRv_XfWirwuH9s";
@@ -25,7 +26,7 @@ ok(RELEASE_KEY_FINGERPRINT === await sha256Hex(new Uint8Array(Buffer.from(PINNED
 ok((await crypto.subtle.importKey("raw", Buffer.from(PINNED, "base64url"), { name: "Ed25519" }, false, ["verify"])).type === "public", "pinned key imports");
 const cases = [
   ["nokey", m, sig, st, null, C.noKey],
-  ["ok", m, sig, st, pub, C.ok],
+  ["ok", m, sig, genesis, pub, C.ok],
   ["shape", { ...m, extra: 1 }, sig, st, pub, C.shape],
   ["product", m, sig, { ...st, product: "azos" }, pub, C.product],
   ["tamper", { ...m, artifact: { ...m.artifact, sha256: "b".repeat(64) } }, sig, st, pub, C.sig],
@@ -73,9 +74,9 @@ ok(rawF.includes("7.0") && rawE.includes("7e0"), "raw vectors built");
 ok(parseManifestJson(rawOk) !== null && parseManifestJson('{"s":"1.5 inside a string"}') !== null, "strict parse keeps ints/strings");
 for (const [nm, raw, want] of [["raw-ok", rawOk, C.ok], ["raw-5.0", rawF, C.shape], ["raw-7e0", rawE, C.shape]]) {
   const pm = parseManifestJson(raw);
-  const jr = pm === null ? { code: C.shape } : await verifyManifest(pm, sig, st, { publicKey: pub });
+  const jr = pm === null ? { code: C.shape } : await verifyManifest(pm, sig, nm === "raw-ok" ? genesis : st, { publicKey: pub });
   ok(jr.code === want, `${nm}: js ${jr.code}`);
-  if (py) { const f = `${dir}/${nm}.json`; writeFileSync(f, JSON.stringify({ raw, signature: sig, state: st, public_key: pub }));
+  if (py) { const f = `${dir}/${nm}.json`; writeFileSync(f, JSON.stringify({ raw, signature: sig, state: nm === "raw-ok" ? genesis : st, public_key: pub }));
     const p = JSON.parse(execFileSync("python3", ["tools/auto_update_verify.py", f]).toString()); ok(p.code === want, `${nm}: python ${p.code}`); }
 }
 ok((await verifyArtifact(m, bytes)).ok, "artifact ok");

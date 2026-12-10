@@ -1,6 +1,9 @@
 /**
  * Executable source list for AZRT-BUILD-ATTEST-1.0.
  * The four-file manifest stays a separate digest. This list is the artifact.
+ * It includes executable modules under src/ and cli/, plus the bundled JSON
+ * glama.json, package.json, server.json, and the dependency lock package-lock.json.
+ * Installed node_modules bytes are not hashed. The lockfile is the dependency pin.
  * src/build-bundle-digest.js is emitted and is not an input.
  * Author: Aziel Eliab.
  */
@@ -13,6 +16,8 @@ export { MANIFEST_FILES };
 
 export const SOURCE_ROOTS = Object.freeze(["src", "cli"]);
 export const SOURCE_EXCLUDE = new Set(["src/build-bundle-digest.js"]);
+/** Shipped JSON and the dependency lock. node_modules itself is not an input. */
+export const BUNDLED_JSON = Object.freeze(["glama.json", "package.json", "package-lock.json", "server.json"]);
 
 export function executableSourceFiles(root) {
   const out = [];
@@ -32,6 +37,10 @@ export function executableSourceFiles(root) {
     out.push(rel);
   };
   for (const dir of SOURCE_ROOTS) walk(dir);
+  for (const rel of BUNDLED_JSON) {
+    if (!statSync(join(root, rel)).isFile()) throw new Error("bundled digest input missing: " + rel);
+    out.push(rel);
+  }
   out.sort();
   return out;
 }

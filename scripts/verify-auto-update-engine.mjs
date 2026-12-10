@@ -16,7 +16,7 @@ async function release(seq, body = "build-" + seq, channel = "stable", prev = nu
   return { manifest, signature, bytes };
 }
 function mkHost({ enabled = true, rel, healthy = true } = {}) {
-  let state = initialState("azos", 1); let t = 0;
+  let state = initialState("azos", 0); let t = 0;
   const h = { enabled, nodeId: "node-A", receipts: [], active: "build-1", staged: null, prev: null,
     now: () => "2026-10-22T12:00:" + String(t++).padStart(2, "0") + "Z",
     load: async () => structuredClone(state), save: async (s) => { state = structuredClone(s); },
@@ -42,22 +42,22 @@ const bad = await release(9, "build-9", "stable", h.state.manifest_hash); bad.by
 h.rel = bad; ok((await checkOnline(h, o)).code === C.hash && h.active === "build-5", "tampered bytes refused");
 const sick = mkHost({ rel: await release(6), healthy: false });
 r = await checkOnline(sick, o);
-ok(r.code === C.health && r.row.outcome === "rolled_back" && sick.active === "build-1" && sick.state.floor_seq === 1, "rollback, floor unchanged");
+ok(r.code === C.health && r.row.outcome === "rolled_back" && sick.active === "build-1" && sick.state.floor_seq === 0, "rollback, floor unchanged");
 const rcH = mkHost({ rel: await release(8, "build-8", "rc") });
 r = await checkOnline(rcH, o);
 ok(r.code === C.channel && r.code === "UPDATE-CHANNEL-REFUSED" && rcH.active === "build-1" && rcH.staged === null, "rc channel refused online, nothing staged");
 ok(rcH.receipts.length === 1 && rcH.receipts[0].code === C.channel && rcH.receipts[0].outcome === "refused", "channel refusal receipted");
 { // pause pressed mid-apply: before stage, and after health but before commit
   const p1 = mkHost({ rel: await release(4) }); const f1 = p1.fetchArtifact; p1.fetchArtifact = async (m) => { await pause(p1); return f1(m); };
-  r = await checkOnline(p1, o); ok(r.code === C.paused && p1.staged === null && p1.state.installed_seq === 1, "pause during fetch stops before stage");
+  r = await checkOnline(p1, o); ok(r.code === C.paused && p1.staged === null && p1.state.installed_seq === 0, "pause during fetch stops before stage");
   const p2 = mkHost({ rel: await release(4) }); p2.healthCheck = async () => { await pause(p2); return true; };
-  r = await checkOnline(p2, o); ok(r.code === C.paused && p2.active === "build-1" && p2.state.installed_seq === 1 && p2.state.floor_seq === 1 && p2.state.paused, "pause before commit rolls back, floor unchanged");
+  r = await checkOnline(p2, o); ok(r.code === C.paused && p2.active === "build-1" && p2.state.installed_seq === 0 && p2.state.floor_seq === 0 && p2.state.paused, "pause before commit rolls back, floor unchanged");
   const p3 = mkHost({ rel: { ...(await release(4)) } }); p3.rel.manifest = { ...p3.rel.manifest, artifact: { ...p3.rel.manifest.artifact, name: "../../etc/x" } };
   r = await checkOnline(p3, o); ok(r.code === C.shape && p3.staged === null, "traversal name never reaches stage");
 }
 { // rollback itself fails: receipt says rollback_failed, node stays paused, floor unchanged
   const rf = mkHost({ rel: await release(4), healthy: false }); rf.rollback = async () => { throw new Error("disk"); };
-  r = await checkOnline(rf, o); ok(r.code === C.health && r.row.outcome === "rollback_failed" && rf.state.paused === true && rf.state.floor_seq === 1, "rollback_failed receipted, paused");
+  r = await checkOnline(rf, o); ok(r.code === C.health && r.row.outcome === "rollback_failed" && rf.state.paused === true && rf.state.floor_seq === 0, "rollback_failed receipted, paused");
   ok((await checkOnline(rf, o)).code === C.paused, "stays paused after rollback_failed");
   const rp = mkHost({ rel: await release(4) }); rp.healthCheck = async () => { await pause(rp); return true; }; rp.rollback = async () => { throw new Error("x"); };
   r = await checkOnline(rp, o); ok(r.code === C.paused && r.row.outcome === "rollback_failed" && rp.state.paused, "late pause + failed rollback");

@@ -4,8 +4,8 @@
  * Author: Aziel Eliab.
  */
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, execSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
@@ -38,7 +38,11 @@ delete attestEnv.GITHUB_RUN_ID;
   const files = executableSourceFiles(root);
   assert.deepEqual(body.artifact_files, files);
   ok(files.includes("src/index.js"), "src/index.js is outside the artifact digest");
+  for (const rel of ["glama.json", "package.json", "package-lock.json", "server.json"]) {
+    ok(files.includes(rel), rel + " is outside the artifact digest");
+  }
   ok(!files.includes("src/build-bundle-digest.js"), "emitted digest file is an input");
+  ok(!files.includes("node_modules"), "node_modules bytes are hashed; the lockfile is the pin");
   ok(!body.manifest_files.includes("src/index.js"), "index.js must not be part of the manifest digest");
   assert.deepEqual(body.manifest_files, ["package.json", "package-lock.json", "src/build-attest.js", "src/build-meta.js"]);
   assert.equal(await artifactDigestFromEntries(body.artifact_entries), body.artifact_digest);
@@ -87,46 +91,87 @@ delete attestEnv.GITHUB_RUN_ID;
   n++;
 }
 
-// SEC-011: deployed revision and bundle digest bind to the CI record, or stay unbound.
+// SEC-011: a measurement is not a CI record. Missing or mismatched CI provenance is refused.
 {
   const sha = "a".repeat(40);
   const other = "b".repeat(40);
   const bundle = "c".repeat(64);
   const otherBundle = "d".repeat(64);
+  const ci = (git, dig, run = "17") => ({ source: "ci-artifact", run_id: run, git_sha: git, bundle_digest: dig });
+  const copied = bindDeployProvenance({
+    deployed: { git_sha: sha, bundle_digest: bundle },
+    ci: { git_sha: sha, bundle_digest: bundle },
+  });
+  assert.equal(copied.ok, null);
+  assert.equal(copied.code, "DEPLOY-PROVENANCE-UNBOUND");
   const bound = bindDeployProvenance({
     deployed: { git_sha: sha, bundle_digest: bundle },
-    ci: { git_sha: sha.toUpperCase(), bundle_digest: bundle },
+    ci: ci(sha.toUpperCase(), bundle),
     source_digest: BUILD_SOURCE_DIGEST,
     manifest_digest: BUILD_BUNDLE_DIGEST,
   });
   assert.equal(bound.ok, true);
   assert.equal(bound.code, "DEPLOY-PROVENANCE-BOUND");
+  assert.equal(bound.ci_source, "ci-artifact");
+  assert.equal(bound.ci_run_id, "17");
   assert.equal(bound.signed, false);
   assert.equal(bound.live, false);
   assert.notEqual(bound.source_digest, bound.manifest_digest);
   const stale = bindDeployProvenance({
     deployed: { git_sha: other, bundle_digest: bundle },
-    ci: { git_sha: sha, bundle_digest: bundle },
+    ci: ci(sha, bundle),
   });
   assert.equal(stale.ok, false);
   assert.equal(stale.code, "DEPLOY-PROVENANCE-MISMATCH");
   assert.equal(stale.diffs[0].field, "git_sha");
   const wrongBundle = bindDeployProvenance({
     deployed: { git_sha: sha, bundle_digest: otherBundle },
-    ci: { git_sha: sha, bundle_digest: bundle },
+    ci: ci(sha, bundle),
   });
   assert.equal(wrongBundle.code, "DEPLOY-PROVENANCE-MISMATCH");
-  const gitOnly = bindDeployProvenance({ deployed: { git_sha: sha }, ci: { git_sha: sha, bundle_digest: bundle } });
+  const gitOnly = bindDeployProvenance({ deployed: { git_sha: sha }, ci: ci(sha, bundle) });
   assert.equal(gitOnly.ok, null);
   assert.equal(gitOnly.code, "DEPLOY-PROVENANCE-UNBOUND");
-  const head = buildAttestHead({ git_sha: sha, bundle_digest: bundle, ci_provenance: { git_sha: sha, bundle_digest: bundle } });
+  const head = buildAttestHead({ git_sha: sha, bundle_digest: bundle, ci_provenance: ci(sha, bundle) });
   assert.equal(head.deploy_provenance.ok, true);
+  const selfHead = buildAttestHead({ git_sha: sha, bundle_digest: bundle, ci_provenance: { git_sha: sha, bundle_digest: bundle } });
+  assert.equal(selfHead.deploy_provenance.ok, null);
   assert.equal(head.manifest_digest, BUILD_BUNDLE_DIGEST);
   assert.equal(head.artifact_digest, BUILD_SOURCE_DIGEST);
   const unboundHead = buildAttestHead({ git_sha: sha });
   assert.equal(unboundHead.deploy_provenance.status, "unbound");
   assert.equal(unboundHead.deploy_provenance.ok, null);
   ok(head.deploy_provenance.signed === false && head.cap7_is_icann === false, "head provenance flags");
+  const scratch = mkdtempSync(join(tmpdir(), "prov-"));
+  const subject = join(scratch, "subject");
+  mkdirSync(subject);
+  writeFileSync(join(subject, "note.txt"), "not a worker");
+  const measuredPath = join(scratch, "measured.json");
+  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, measuredPath], { cwd: root });
+  const measuredDoc = JSON.parse(readFileSync(measuredPath, "utf8"));
+  assert.equal(measuredDoc.deploy_witness.ok, null);
+  assert.equal(measuredDoc.deploy_witness.status, "unbound");
+  assert.throws(() => execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", measuredPath], { cwd: root }));
+  const mismatchPath = join(scratch, "ci-mismatch.json");
+  writeFileSync(mismatchPath, JSON.stringify({ git_sha: measuredDoc.git_sha, bundle_sha256: "ab".repeat(32), github_run_id: "9001" }));
+  const mismatchOut = join(scratch, "mismatch.json");
+  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, mismatchOut, "--ci", mismatchPath], { cwd: root });
+  assert.equal(JSON.parse(readFileSync(mismatchOut, "utf8")).deploy_witness.code, "DEPLOY-PROVENANCE-MISMATCH");
+  assert.throws(() => execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", mismatchOut], { cwd: root }));
+  const barePath = join(scratch, "ci-bare.json");
+  writeFileSync(barePath, JSON.stringify({ git_sha: measuredDoc.git_sha, bundle_sha256: measuredDoc.bundle_sha256 }));
+  const bareOut = join(scratch, "bare.json");
+  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, bareOut, "--ci", barePath], { cwd: root });
+  assert.equal(JSON.parse(readFileSync(bareOut, "utf8")).deploy_witness.ok, null);
+  const matchPath = join(scratch, "ci-match.json");
+  writeFileSync(matchPath, JSON.stringify({ git_sha: measuredDoc.git_sha, bundle_sha256: measuredDoc.bundle_sha256, github_run_id: "9002" }));
+  const matchOut = join(scratch, "match.json");
+  execFileSync(process.execPath, ["scripts/bundle-provenance.mjs", subject, matchOut, "--ci", matchPath], { cwd: root });
+  const matchDoc = JSON.parse(readFileSync(matchOut, "utf8"));
+  assert.equal(matchDoc.deploy_witness.ok, true);
+  assert.equal(matchDoc.deploy_witness.ci_run_id, "9002");
+  execFileSync(process.execPath, ["scripts/require-deploy-bind.mjs", matchOut], { cwd: root });
+  rmSync(scratch, { recursive: true, force: true });
   n++;
 }
 
@@ -192,19 +237,28 @@ async function manifest(seq, prev) {
   assert.equal((await verifyManifest(good, await sign(good), base, { publicKey: pub })).code, C.ok);
   assert.equal((await verifyManifest(bad, await sign(bad), base, { publicKey: pub })).code, C.predecessor);
   assert.equal((await verifyManifest(skipped, await sign(skipped), base, { publicKey: pub })).code, C.predecessor);
-  assert.equal((await predecessorContinuity(bad, { ...base, recover_predecessor: true })).recovery, "explicit");
-  assert.equal((await verifyManifest(bad, await sign(bad), { ...base, recover_predecessor: true }, { publicKey: pub })).code, C.ok);
-  assert.equal((await verifyManifest(bad, await sign(bad), { ...base, recover_predecessor: "true" }, { publicKey: pub })).code, C.predecessor);
+  assert.equal((await verifyManifest(bad, await sign(bad), { ...base, recover_predecessor: true }, { publicKey: pub })).code, C.predecessor);
+  assert.equal((await verifyManifest(bad, await sign(bad), base, { publicKey: pub, recoverPredecessor: true })).code, C.ok);
+  const dropped = { product: base.product, installed_seq: 4, floor_seq: 4 };
+  assert.equal((await verifyManifest(skipped, await sign(skipped), dropped, { publicKey: pub })).code, C.predecessor);
+  assert.equal((await verifyManifest(skipped, await sign(skipped), { ...dropped, recover_predecessor: true }, { publicKey: pub })).code, C.predecessor);
   const genesis = await manifest(5, null);
   assert.equal((await verifyManifest(genesis, await sign(genesis), { product: "aziel-runtime", installed_seq: 0, floor_seq: 0 }, { publicKey: pub })).code, C.ok);
   const hostDir = mkdtempSync(join(tmpdir(), "au-pred-"));
   const host = await createNodeUpdateHost({ dataDir: hostDir, product: "aziel-runtime" });
-  await host.save({ ...initialState("aziel-runtime", 4), manifest_hash: trusted, served_manifest: { manifest: installed, signature: "x" } });
+  await host.save({ ...initialState("aziel-runtime", 4), manifest_hash: trusted, served_manifest: { manifest: installed, signature: "x" }, recover_predecessor: true });
+  const disk = JSON.parse(readFileSync(join(hostDir, STATE_NAME), "utf8"));
+  assert.equal(disk.items["aziel-runtime"].recover_predecessor, undefined);
+  disk.items["aziel-runtime"].recover_predecessor = true;
+  delete disk.items["aziel-runtime"].manifest_hash;
+  delete disk.items["aziel-runtime"].served_manifest;
+  writeFileSync(join(hostDir, STATE_NAME), JSON.stringify(disk));
   const loaded = await host.load();
+  assert.equal(loaded.recover_predecessor, undefined);
   assert.equal(loaded.manifest_hash, trusted);
+  assert.equal((await verifyManifest(skipped, await sign(skipped), loaded, { publicKey: pub })).code, C.predecessor);
   assert.equal((await verifyManifest(bad, await sign(bad), loaded, { publicKey: pub })).code, C.predecessor);
   assert.equal((await verifyManifest(good, await sign(good), loaded, { publicKey: pub })).code, C.ok);
-  assert.doesNotMatch(readFileSync(new URL("../src/auto-update/node-host.js", import.meta.url), "utf8"), /recover_predecessor/);
   rmSync(hostDir, { recursive: true, force: true });
   n++;
 }

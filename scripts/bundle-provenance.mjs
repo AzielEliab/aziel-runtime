@@ -44,13 +44,28 @@ try {
 } catch {
   git_sha = process.env.GITHUB_SHA || null;
 }
+const ciFlag = process.argv.indexOf("--ci");
+const ciPath = ciFlag >= 0 ? process.argv[ciFlag + 1] : "";
+let ci = null;
+if (ciPath) {
+  const doc = JSON.parse(readFileSync(ciPath, "utf8"));
+  const run_id = typeof doc.github_run_id === "string" ? doc.github_run_id.trim() : "";
+  if (run_id) {
+    ci = {
+      source: "ci-artifact",
+      run_id,
+      git_sha: doc.git_sha,
+      bundle_digest: doc.bundle_sha256 || doc.bundle_digest,
+    };
+  }
+}
 const deploy_witness = bindDeployProvenance({
   deployed: { git_sha, bundle_digest: bundle },
-  ci: { git_sha, bundle_digest: bundle },
+  ci,
   source_digest: BUILD_SOURCE_DIGEST,
   manifest_digest: BUILD_BUNDLE_DIGEST,
 });
-if (deploy_witness.ok !== true) {
+if (process.argv.includes("--require-bind") && deploy_witness.ok !== true) {
   console.error(JSON.stringify({ ok: false, code: deploy_witness.code, reason: deploy_witness.reason }));
   process.exit(1);
 }
@@ -58,6 +73,7 @@ const body = {
   spec: "AZRT-BUNDLE-PROVENANCE-1.0",
   bundle_sha256: bundle,
   git_sha,
+  github_run_id: process.env.GITHUB_RUN_ID || null,
   outdir,
   files,
   deploy_witness,
@@ -65,7 +81,7 @@ const body = {
   signed: false,
   cap7_is_icann: false,
   paid_sat: "HELD",
-  note: "sha256 of the wrangler dry-run outdir, bound to the git revision in deploy_witness. Not a deploy. Not a signature. The manifest digest stays a separate field.",
+  note: "sha256 of a directory. deploy_witness is bound only when --ci names a separate CI artifact with github_run_id. The measurement is not copied onto itself. Not a deploy. Not a signature.",
 };
 mkdirSync(dest.includes("/") ? dest.slice(0, dest.lastIndexOf("/")) : ".", { recursive: true });
 writeFileSync(dest, JSON.stringify(body, null, 2) + "\n");

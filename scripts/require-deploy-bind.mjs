@@ -12,8 +12,8 @@ if (!path) {
 }
 const doc = JSON.parse(readFileSync(path, "utf8"));
 const witness = doc && doc.deploy_witness;
-if (!witness || witness.ok !== true || witness.status !== "bound" || witness.signed !== false || witness.live !== false) {
-  console.error("deploy provenance is not bound");
+if (!witness || witness.ok !== true || witness.status !== "bound" || witness.ci_source !== "ci-artifact" || !witness.ci_run_id || witness.signed !== false || witness.live !== false) {
+  console.error("deploy provenance is not bound to an independent CI artifact");
   process.exit(1);
 }
 const expect = String(process.env.GITHUB_SHA || "").trim().toLowerCase();
