@@ -496,8 +496,24 @@ export async function verifyDecisionChain(ledger) {
     if (!rec || rec.live !== false) errors.push({ seq, error: "live" });
     if (!rec || rec.seq !== i + 1) errors.push({ seq, error: "seq" });
     if (!rec || rec.prev_hash !== prev) errors.push({ seq, error: "prev_hash_mismatch" });
-    if (!rec || (rec.event !== "decision" && rec.event !== "budget_report")) {
+    if (!rec || (rec.event !== "decision" && rec.event !== "budget_report" && rec.event !== "cap_drop")) {
       errors.push({ seq, error: "event" });
+    }
+    if (rec && rec.event === "cap_drop") {
+      const version = cleanVersion(rec.agent_version);
+      const shared = rec.cap === "class" || rec.cap === "total";
+      if (
+        rec.drop_count !== 1 ||
+        !version ||
+        version !== rec.agent_version ||
+        rec.decision_class !== "refusal" ||
+        (rec.cap !== "class" && rec.cap !== "version" && rec.cap !== "total") ||
+        rec.hold_all !== shared ||
+        !Number.isInteger(rec.ts_ms) ||
+        rec.ts_ms < 0
+      ) {
+        errors.push({ seq, error: "CAP-DROP-SHAPE" });
+      }
     }
     let expect = null;
     if (rec && typeof rec.hash === "string") {
@@ -628,6 +644,26 @@ async function recordDecisionLocked(ledger, input) {
   }
   const cap = capRefuse(ledger.receipts, minuteOf(stamp.clock), [agent_version], decision_class);
   if (cap) {
+    if (decision_class === "refusal" && ledger.receipts.length < DECISION_CHAIN_CAP) {
+      const marked = await append(ledger, {
+        event: "cap_drop",
+        drop_count: 1,
+        agent_version,
+        decision_class,
+        cap,
+        hold_all: cap === "class" || cap === "total",
+        ts: stamp.iso,
+        ts_ms: stamp.ts,
+        seal_ms: stamp.clock,
+      }, verified);
+      if (marked.ok !== true) return marked;
+      return fail("BUDGET-SEAL-CAP", "the seal cap for this minute is spent", {
+        chain_ok: true,
+        cap,
+        drop_sealed: true,
+        drop_count: 1,
+      });
+    }
     return fail("BUDGET-SEAL-CAP", "the seal cap for this minute is spent", { chain_ok: true, cap });
   }
   const fields = {
@@ -683,6 +719,8 @@ function reportView(rows, extra) {
     canary: over || empty,
     canary_hold: over || empty,
     promote: over === false && empty === false,
+    promotion_decision: false,
+    note: "readBudget().promote is a row summary. It is not a promotion decision. canaryGate decides promotion.",
     ...extra,
   };
 }
@@ -825,6 +863,29 @@ export function sealBudgetReport(ledger, input) {
   return serial(ledger, () => sealBudgetReportLocked(ledger, input));
 }
 
+function budgetFromSealedReport(receipts, windowMs) {
+  let budget = null;
+  for (const rec of receipts || []) {
+    if (!rec || rec.event !== "budget_report" || rec.window_ms !== windowMs) continue;
+    const normalized = normalizeBudget(rec.budget);
+    if (normalized) budget = normalized;
+  }
+  return budget;
+}
+
+/** A dropped refusal holds its version. A class or total cap holds every version. Later minutes do not clear it. */
+function capDropHold(receipts, version, windowMs, currentStart) {
+  for (const rec of receipts || []) {
+    if (!rec || rec.event !== "cap_drop") continue;
+    if (!Number.isInteger(rec.ts_ms) || rec.ts_ms < 0) continue;
+    if (!Number.isInteger(rec.drop_count) || rec.drop_count < 1) continue;
+    const start = Math.floor(rec.ts_ms / windowMs) * windowMs;
+    if (start > currentStart) continue;
+    if (rec.hold_all === true || rec.agent_version === version) return rec;
+  }
+  return null;
+}
+
 function gateHold(extra = {}) {
   return {
     ok: false,
@@ -837,6 +898,7 @@ function gateHold(extra = {}) {
     canary_hold: true,
     over_budget: null,
     rollout: "canary",
+    promotion_decision: true,
     ...extra,
   };
 }
@@ -847,10 +909,14 @@ function gateHold(extra = {}) {
  * ledger.tip is a same-object record. It changes only after an append whose
  * stored anchor already matched that verify. It is not an external shelf.
  * Omitting the caller tip does not promote. A wrong caller tip or length holds.
- * Budget caps and the evaluation clock are validated and stay caller-asserted.
- * A version at its seal cap is held for that evaluation minute. The next minute
- * can promote. One version at its cap does not hold every other version.
- * The chain cap holds every version.
+ * When a budget_report is sealed for this window, its caps are the gate budget.
+ * With no sealed report, the caps stay caller-asserted. The evaluation clock
+ * stays caller-asserted either way. readBudget().promote is not this decision.
+ * A refusal dropped by a seal cap is a cap-exempt cap_drop marker. The gate
+ * holds that version for the drop's window and every later evaluation. A class
+ * or total cap holds every version. The next minute does not clear a drop.
+ * A version at its own cap, with no dropped refusal, is held for that minute
+ * only. The chain cap holds every version.
  */
 export async function canaryGate(report, agentVersion, options = {}) {
   try {
@@ -873,7 +939,9 @@ async function decideCanary(report, agentVersion, options = {}) {
   if (now == null) return gateHold({ reason: "no_clock", code: "BUDGET-BAD-TIME", agent_version: version });
   const windowMs = windowOf(opts.window_ms != null ? opts.window_ms : report.window_ms);
   if (windowMs == null) return gateHold({ reason: "window", code: "BUDGET-BAD-WINDOW", agent_version: version });
-  const budget = normalizeBudget(opts.budget != null ? opts.budget : report.budget);
+  const sealedBudget = budgetFromSealedReport(ledger.receipts, windowMs);
+  const callerBudget = normalizeBudget(opts.budget != null ? opts.budget : report.budget);
+  const budget = sealedBudget || callerBudget;
   if (!budget) return gateHold({ reason: "budget", code: "BUDGET-BAD-BUDGET", agent_version: version });
   if (typeof opts.expected_tip !== "string" || !/^[0-9a-f]{64}$/.test(opts.expected_tip) || !Number.isSafeInteger(opts.expected_length)) {
     return gateHold({
@@ -933,6 +1001,20 @@ async function decideCanary(report, agentVersion, options = {}) {
     return gateHold({ reason: "no_sealed_decisions", agent_version: version, tip: verified.tip, length: verified.length });
   }
   const currentStart = Math.floor(now / windowMs) * windowMs;
+  const drop = capDropHold(ledger.receipts, version, windowMs, currentStart);
+  if (drop) {
+    return gateHold({
+      reason: "cap_drop",
+      code: "BUDGET-CAP-DROP",
+      cap: drop.cap,
+      drop_count: drop.drop_count,
+      drop_class: drop.decision_class,
+      agent_version: version,
+      tip: verified.tip,
+      length: verified.length,
+      note: "A refusal was dropped by a seal cap. The next minute does not clear it.",
+    });
+  }
   const current = versionRows.find((row) => row.window_start === currentStart);
   const rangeOver = versionRows.some((row) => row.window_start <= currentStart && row.over_budget === true);
   const futureOver = versionRows.some((row) => row.window_start > currentStart && row.over_budget === true);
@@ -971,6 +1053,8 @@ async function decideCanary(report, agentVersion, options = {}) {
     tip: verified.tip,
     length: verified.length,
     tip_unanchored: false,
+    promotion_decision: true,
+    budget_source: sealedBudget ? "sealed-report" : "caller",
     total_actions: current.total_actions,
     refusals: current.refusals,
     rollbacks: current.rollbacks,

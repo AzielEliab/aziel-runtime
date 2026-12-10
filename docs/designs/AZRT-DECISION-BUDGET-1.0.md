@@ -32,12 +32,14 @@ Every row has `rollout: "canary"`. `canaryGate` holds (`canary` true, `promote` 
 - The ledger verifies by recomputing every body hash. A stored hash field is not enough. `readBudget`, `sealBudgetReport`, and `canaryGate` do not use a verify cache.
 - The caller passes `expected_tip` and `expected_length`. They must match the stored anchor and a fresh verify. Omitting either one holds (`BUDGET-TIP-REQUIRED`). A wrong tip or a wrong length holds (`BUDGET-TIP-MISMATCH`). `ledger.tip` is a same-object record. An append is refused unless that stored tip and `sealed_length` already equal the verified chain, so a dropped tail is not repaired by a later seal. `ledger.tip` is not an external shelf. The caller keeps the external tip and passes it back.
 - The report rows recompute from the chain. A caller-supplied report, including `{ ok: true, rows: [] }`, does not promote.
-- The budget has at least one rate cap. A missing or empty budget is `BUDGET-BAD-BUDGET`. The caps are validated and remain caller-asserted: this module does not seal the caller's budget into the gate.
-- `now` is the caller's evaluation clock. It is validated (safe integer, or a string with `Z` or a numeric offset). A string with no zone is refused, because it would be parsed as local time. The clock stays caller-asserted. This module does not read a wall clock.
+- The budget has at least one rate cap. A missing or empty budget is `BUDGET-BAD-BUDGET`. When a `budget_report` for that `window_ms` is sealed, the gate reads the caps from that receipt. With no sealed report, the caps are validated and stay caller-asserted.
+- `now` is the caller's evaluation clock. It is validated (safe integer, or a string with `Z` or a numeric offset). A string with no zone is refused, because it would be parsed as local time. The clock stays caller-asserted. This module does not read a wall clock, and it does not take the clock from the sealed report.
+- `readBudget().promote` is a row summary. It is not a promotion decision. `canaryGate` is the decision.
 - The version has sealed decisions in the window that contains `now`.
 - No window at or before that clock is over budget, and no later window is over budget either. A later clean window does not clear an earlier breach.
 - The chain is under `DECISION_CHAIN_CAP`. That hold applies to every version.
-- The evaluation minute has not spent `DECISION_SEAL_CAP.total`, and this version has not spent `per_version` in that minute. The next minute can promote. One version at its cap does not hold the others. A past minute does not hold promotion forever.
+- The evaluation minute has not spent `DECISION_SEAL_CAP.total`, and this version has not spent `per_version` in that minute. One version at its cap does not hold the others. A past minute does not hold promotion forever when nothing was dropped.
+- No refusal was dropped by a seal cap in this window or an earlier one. A dropped refusal seals a cap-exempt `cap_drop` marker (`drop_count`, `agent_version`, `decision_class`). The gate holds that version. A class or total cap holds every version. The next minute does not clear the drop.
 
 A decision time more than `CLOCK_SKEW_MS` ahead of the seal clock is `BUDGET-BAD-TIME`. A time past the range `Date` can render, including `9e15` and `MAX_SAFE_INTEGER`, is the same code. `window_ms` is a safe integer of milliseconds up to `MAX_WINDOW_MS`. `true` and `"1e3"` are not windows. A malformed gate returns `BUDGET-GATE-HOLD` and does not throw.
 
@@ -53,4 +55,4 @@ A rollback receipt records that an agent action was rolled back. It does not rem
 
 Cap-7 and `.aziel` text on a row is a name. `name_resolved` is false. The sealed boundary says Cap-7 is not ICANN and not a public egress IP. `paid_sat` is `HELD`. XM SDARS and the satellite relay stay held. Nothing in this module turns those on. No DNS change.
 
-Not live until a later cut wires a door and AZBot CLEAR says so. This cut does not. Softwares stay 42. `tools/list` stays 36.
+Not live until a later cut wires a door and AZBot CLEAR says so. This cut does not. Softwares stay 42. `tools/list` is 37 (cap 40). This cut adds no decision-budget tool.

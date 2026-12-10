@@ -723,6 +723,101 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   ok(openGate.promote === true && openGate.canary_hold === false, "one version at its cap does not hold every version");
 }
 
+// A class-cap flood must not hide another version's refusals, including after the minute rolls.
+{
+  const budget = { max_refusal_rate: 0.1 };
+  const ledger = createLedger();
+  for (let i = 0; i < 5; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + i, decision_id: `v1-act-${i}` });
+    ok(recorded.ok === true, "v1 action seals before the flood");
+  }
+  for (let i = 0; i < 4; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v4", class: "action", now: T0 + 20 + i, decision_id: `v4-act-${i}` });
+    ok(recorded.ok === true, "v4 action seals before the flood");
+  }
+  for (let i = 0; i < DECISION_SEAL_CAP.per_version; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v2", class: "refusal", now: T0 + 100 + i, decision_id: `v2-ref-${i}` });
+    if (!recorded.ok) throw new Error("v2 flood " + recorded.code);
+  }
+  const v3count = DECISION_SEAL_CAP.per_class - DECISION_SEAL_CAP.per_version;
+  for (let i = 0; i < v3count; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v3", class: "refusal", now: T0 + 300 + i, decision_id: `v3-ref-${i}` });
+    if (!recorded.ok) throw new Error("v3 flood " + recorded.code);
+  }
+  let dropped = 0;
+  for (let i = 0; i < 5; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 400 + i, decision_id: `v1-ref-${i}` });
+    ok(recorded.code === "BUDGET-SEAL-CAP" && recorded.cap === "class" && recorded.written === false && recorded.drop_sealed === true, "v1's refusal is dropped and a marker is sealed");
+    if (recorded.drop_sealed === true) dropped += 1;
+  }
+  const markers = ledger.receipts.filter((rec) => rec.event === "cap_drop");
+  ok(dropped === 5 && markers.length === 5 && markers.every((rec) => rec.drop_count === 1 && rec.agent_version === "v1" && rec.decision_class === "refusal" && rec.hold_all === true), "five cap-exempt drop markers name v1");
+  ok(ledger.receipts.filter((rec) => rec.event === "decision" && rec.agent_version === "v1" && rec.decision_class === "refusal").length === 0, "the dropped refusals are not decisions");
+  const report = await readBudget(ledger, { window_ms: HOUR, budget });
+  const v1row = report.rows.find((row) => row.agent_version === "v1");
+  const gate = await canaryGate(report, "v1", anchor({ ledger, budget }, T0 + 1));
+  const nextMinute = await canaryGate(report, "v1", anchor({ ledger, budget }, T0 + 60000));
+  ok(report.promotion_decision === false && v1row && v1row.refusals === 0 && v1row.over_budget === false, "readBudget().promote is not a promotion decision");
+  const other = await canaryGate(report, "v4", anchor({ ledger, budget }, T0 + 1));
+  ok(gate.promote === false && gate.code === "BUDGET-CAP-DROP" && gate.promotion_decision === true, "a class-cap flood holds v1");
+  ok(other.promote === false && other.code === "BUDGET-CAP-DROP", "a class cap holds every version");
+  ok(nextMinute.promote === false && nextMinute.code === "BUDGET-CAP-DROP", "the next minute does not clear a dropped refusal");
+}
+
+// M11 / N11b: the total seal cap holds the gate for that minute.
+{
+  const classes = ["action", "refusal", "rollback", "checkpoint_miss", "reversed"];
+  const ledger = createLedger();
+  for (let i = 0; i < DECISION_SEAL_CAP.total; i++) {
+    const recorded = await recordDecision(ledger, {
+      agent_version: `agent-m11-${i}`,
+      class: classes[i % classes.length],
+      now: T0 + i,
+      decision_id: `m11-${i}`,
+    });
+    if (!recorded.ok) throw new Error("m11 fill " + recorded.code);
+  }
+  const report = await readBudget(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
+  const gate = await canaryGate(report, "agent-m11-0", anchor({ ledger, budget: report.budget }, T0 + 1));
+  const later = await canaryGate(report, "agent-m11-0", anchor({ ledger, budget: report.budget }, T0 + 60000));
+  ok(gate.promote === false && gate.code === "BUDGET-SEAL-CAP" && gate.cap === "total", "the total seal cap holds the gate");
+  ok(later.promote === true && later.canary_hold === false, "a full minute of sealed rows can promote the next minute");
+}
+
+// N26: the caller can repeat a stored length that is not the verified length.
+{
+  const ledger = createLedger();
+  await recordDecision(ledger, { agent_version: "agent-n26", class: "action", now: T0, decision_id: "n26-0" });
+  await recordDecision(ledger, { agent_version: "agent-n26", class: "action", now: T0 + 1, decision_id: "n26-1" });
+  const tip = ledger.tip;
+  ledger.sealed_length = ledger.receipts.length - 1;
+  const report = await readBudget(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 0.1 } });
+  const gate = await canaryGate(report, "agent-n26", {
+    now: T0 + 2,
+    ledger,
+    window_ms: HOUR,
+    budget: { max_refusal_rate: 0.1 },
+    expected_tip: tip,
+    expected_length: ledger.sealed_length,
+  });
+  ok(gate.promote === false && gate.code === "BUDGET-TIP-MISMATCH" && gate.reason === "tip_mismatch", "the gate compares the stored length with the verified length");
+}
+
+// N6'': a sealed budget_report beats a looser caller budget.
+{
+  const ledger = createLedger();
+  for (const row of [...many("agent-n6", "action", 10, T0), ...many("agent-n6", "refusal", 2, T0 + 20)]) {
+    const recorded = await recordDecision(ledger, row);
+    ok(recorded.ok === true, "n6 prefix seals");
+  }
+  const tight = await sealBudgetReport(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 0.1 }, now: T0 + 30 });
+  ok(tight.ok === true && tight.over_budget === true, "the sealed report is over the tight budget");
+  const loose = await readBudget(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 0.5 } });
+  const gate = await canaryGate(loose, "agent-n6", anchor({ ledger, budget: { max_refusal_rate: 0.5 } }, T0 + 1));
+  ok(loose.promote === true && loose.promotion_decision === false, "a loose read is not the promotion decision");
+  ok(gate.promote === false && gate.code === "BUDGET-REPORT-DIVERGE", "the gate uses the sealed report budget");
+}
+
 // Session seals from before this kind still verify.
 {
   const fixture = JSON.parse(readFileSync(new URL("../fixtures/session-receipt-chain.json", import.meta.url), "utf8"));
