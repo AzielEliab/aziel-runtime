@@ -751,16 +751,39 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
     if (recorded.drop_sealed === true) dropped += 1;
   }
   const markers = ledger.receipts.filter((rec) => rec.event === "cap_drop");
-  ok(dropped === 5 && markers.length === 5 && markers.every((rec) => rec.drop_count === 1 && rec.agent_version === "v1" && rec.decision_class === "refusal" && rec.hold_all === true), "five cap-exempt drop markers name v1");
+  ok(dropped === 5 && markers.length === 5 && markers.every((rec) => rec.drop_count === 1 && rec.agent_version === "v1" && rec.decision_class === "refusal" && rec.hold_all === false), "five cap-exempt drop markers name v1");
   ok(ledger.receipts.filter((rec) => rec.event === "decision" && rec.agent_version === "v1" && rec.decision_class === "refusal").length === 0, "the dropped refusals are not decisions");
-  const report = await readBudget(ledger, { window_ms: HOUR, budget });
-  const v1row = report.rows.find((row) => row.agent_version === "v1");
-  const gate = await canaryGate(report, "v1", anchor({ ledger, budget }, T0 + 1));
-  const nextMinute = await canaryGate(report, "v1", anchor({ ledger, budget }, T0 + 60000));
+  const laterAct = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + 60000, decision_id: "v1-next" });
+  ok(laterAct.ok === true, "v1 can seal in the next minute");
+  const report = await readBudget(ledger, { window_ms: 60000, budget });
+  const v1row = report.rows.find((row) => row.agent_version === "v1" && row.window_start === T0);
+  const gate = await canaryGate(report, "v1", {
+    now: T0 + 1,
+    ledger,
+    window_ms: 60000,
+    budget,
+    expected_tip: ledger.tip,
+    expected_length: ledger.sealed_length,
+  });
+  const nextMinute = await canaryGate(report, "v1", {
+    now: T0 + 60000,
+    ledger,
+    window_ms: 60000,
+    budget,
+    expected_tip: ledger.tip,
+    expected_length: ledger.sealed_length,
+  });
   ok(report.promotion_decision === false && v1row && v1row.refusals === 0 && v1row.over_budget === false, "readBudget().promote is not a promotion decision");
-  const other = await canaryGate(report, "v4", anchor({ ledger, budget }, T0 + 1));
+  const other = await canaryGate(report, "v4", {
+    now: T0 + 1,
+    ledger,
+    window_ms: 60000,
+    budget,
+    expected_tip: ledger.tip,
+    expected_length: ledger.sealed_length,
+  });
   ok(gate.promote === false && gate.code === "BUDGET-CAP-DROP" && gate.promotion_decision === true, "a class-cap flood holds v1");
-  ok(other.promote === false && other.code === "BUDGET-CAP-DROP", "a class cap holds every version");
+  ok(other.promote === true && other.canary_hold === false, "a dropped refusal does not hold every version");
   ok(nextMinute.promote === false && nextMinute.code === "BUDGET-CAP-DROP", "the next minute does not clear a dropped refusal");
 }
 
@@ -784,15 +807,15 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   ok(later.promote === true && later.canary_hold === false, "a full minute of sealed rows can promote the next minute");
 }
 
-// N26: the caller can repeat a stored length that is not the verified length.
+// The stored length is a field on the ledger object, not an independent shelf.
 {
   const ledger = createLedger();
-  await recordDecision(ledger, { agent_version: "agent-n26", class: "action", now: T0, decision_id: "n26-0" });
-  await recordDecision(ledger, { agent_version: "agent-n26", class: "action", now: T0 + 1, decision_id: "n26-1" });
+  await recordDecision(ledger, { agent_version: "agent-mirror", class: "action", now: T0, decision_id: "mirror-0" });
+  await recordDecision(ledger, { agent_version: "agent-mirror", class: "action", now: T0 + 1, decision_id: "mirror-1" });
   const tip = ledger.tip;
   ledger.sealed_length = ledger.receipts.length - 1;
   const report = await readBudget(ledger, { window_ms: HOUR, budget: { max_refusal_rate: 0.1 } });
-  const gate = await canaryGate(report, "agent-n26", {
+  const gate = await canaryGate(report, "agent-mirror", {
     now: T0 + 2,
     ledger,
     window_ms: HOUR,
@@ -800,7 +823,25 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
     expected_tip: tip,
     expected_length: ledger.sealed_length,
   });
-  ok(gate.promote === false && gate.code === "BUDGET-TIP-MISMATCH" && gate.reason === "tip_mismatch", "the gate compares the stored length with the verified length");
+  ok(gate.promote === false && gate.code === "BUDGET-TIP-MISMATCH" && gate.reason === "tip_mismatch", "the stored length is a field on the ledger object");
+  ok(paper.includes("not an independent shelf"), "the paper states the anchor limit");
+}
+
+// N26: verifyDecisionChain refuses a budget that does not normalize.
+{
+  const run = await syntheticRun({
+    decisions: many("agent-n26", "action", 2, T0),
+    window_ms: HOUR,
+    budget: { max_refusal_rate: 0.1 },
+    seal: true,
+    now: T0 + 5,
+  });
+  const rec = run.ledger.receipts[run.ledger.receipts.length - 1];
+  rec.budget = { max_refusal_rate: 0.1 };
+  const { hash: _hash, ...body } = rec;
+  rec.hash = await sha256Hex(canonicalize(body));
+  const checked = await verifyDecisionChain(run.ledger);
+  ok(checked.ok === false && checked.errors.some((err) => err.error === "BUDGET-REPORT-SHAPE"), "verify refuses a report whose budget does not normalize");
 }
 
 // N6'': a sealed budget_report beats a looser caller budget.
@@ -816,6 +857,193 @@ ok(normalizeBudget({ refusals: 99 }) === null && normalizeBudget({ max_refusal_r
   const gate = await canaryGate(loose, "agent-n6", anchor({ ledger, budget: { max_refusal_rate: 0.5 } }, T0 + 1));
   ok(loose.promote === true && loose.promotion_decision === false, "a loose read is not the promotion decision");
   ok(gate.promote === false && gate.code === "BUDGET-REPORT-DIVERGE", "the gate uses the sealed report budget");
+}
+
+// A dropped rollback, checkpoint miss, or reversed record seals a marker. The next minute does not clear it.
+{
+  const wide = { max_refusal_rate: 1, max_rollback_rate: 1, max_checkpoint_miss_rate: 1, max_reversed_rate: 1 };
+  for (const cls of ["rollback", "checkpoint_miss", "reversed"]) {
+    const ledger = createLedger();
+    for (let i = 0; i < DECISION_SEAL_CAP.per_version; i++) {
+      const recorded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + i, decision_id: `${cls}-a-${i}` });
+      if (!recorded.ok) throw new Error(cls + " fill " + recorded.code);
+    }
+    const dropped = await recordDecision(ledger, { agent_version: "v1", class: cls, now: T0 + 200, ts: T0 + 200, decision_id: `${cls}-drop` });
+    ok(dropped.code === "BUDGET-SEAL-CAP" && dropped.cap === "version" && dropped.drop_sealed === true, `a dropped ${cls} seals a marker`);
+    const marker = ledger.receipts.find((rec) => rec.event === "cap_drop");
+    ok(marker && marker.decision_class === cls && marker.hold_all === false && marker.ts_ms === T0 + 200, `the ${cls} marker names that class`);
+    const later = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + 60000, decision_id: `${cls}-later` });
+    ok(later.ok === true, `${cls} can seal in the next minute`);
+    const report = await readBudget(ledger, { window_ms: 60000, budget: wide });
+    const gate = await canaryGate(report, "v1", {
+      now: T0 + 60000,
+      ledger,
+      window_ms: 60000,
+      budget: wide,
+      expected_tip: ledger.tip,
+      expected_length: ledger.sealed_length,
+    });
+    ok(gate.promote === false && gate.code === "BUDGET-CAP-DROP" && gate.drop_class === cls, `the next minute does not clear a dropped ${cls}`);
+  }
+}
+
+// A marker dated within the skew, in the next minute, holds this minute. A 1s window earlier in the skew holds too.
+{
+  const ledger = createLedger();
+  for (let i = 0; i < 5; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + i, decision_id: `skew-v1-${i}` });
+    if (!recorded.ok) throw new Error("skew v1 " + recorded.code);
+  }
+  for (let i = 0; i < DECISION_SEAL_CAP.per_version; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v2", class: "refusal", now: T0 + 100 + i, decision_id: `skew-v2-${i}` });
+    if (!recorded.ok) throw new Error("skew v2 " + recorded.code);
+  }
+  for (let i = 0; i < DECISION_SEAL_CAP.per_class - DECISION_SEAL_CAP.per_version; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v3", class: "refusal", now: T0 + 300 + i, decision_id: `skew-v3-${i}` });
+    if (!recorded.ok) throw new Error("skew v3 " + recorded.code);
+  }
+  const sealAt = T0 + 59999;
+  const dropped = await recordDecision(ledger, {
+    agent_version: "v1",
+    class: "refusal",
+    now: sealAt,
+    ts: sealAt + CLOCK_SKEW_MS,
+    decision_id: "skew-drop",
+  });
+  ok(dropped.drop_sealed === true && dropped.cap === "class", "a refusal at the skew edge is dropped");
+  const marker = ledger.receipts.find((rec) => rec.event === "cap_drop" && rec.agent_version === "v1");
+  ok(marker.ts_ms === sealAt + CLOCK_SKEW_MS && marker.seal_ms === sealAt, "the marker decision time is the next minute");
+  const budget = { max_refusal_rate: 1 };
+  const report = await readBudget(ledger, { window_ms: 60000, budget });
+  const gate = await canaryGate(report, "v1", {
+    now: sealAt,
+    ledger,
+    window_ms: 60000,
+    budget,
+    expected_tip: ledger.tip,
+    expected_length: ledger.sealed_length,
+  });
+  const fine = await readBudget(ledger, { window_ms: 1000, budget });
+  const earlier = await canaryGate(fine, "v1", {
+    now: sealAt - 4000,
+    ledger,
+    window_ms: 1000,
+    budget,
+    expected_tip: ledger.tip,
+    expected_length: ledger.sealed_length,
+  });
+  ok(gate.promote === false && gate.code === "BUDGET-CAP-DROP", "a future marker within the skew holds the current window");
+  ok(earlier.promote === false && earlier.code === "BUDGET-CAP-DROP", "an earlier gate inside the skew holds too");
+}
+
+// M12: the marker window is the decision time, not the seal time.
+{
+  const ledger = createLedger();
+  const seeded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0, decision_id: "m12-seed" });
+  ok(seeded.ok === true, "m12 seed seals");
+  for (let i = 0; i < DECISION_SEAL_CAP.per_version; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + 60000 + i, decision_id: `m12-a-${i}` });
+    if (!recorded.ok) throw new Error("m12 fill " + recorded.code);
+  }
+  const dropped = await recordDecision(ledger, {
+    agent_version: "v1",
+    class: "rollback",
+    now: T0 + 60000 + 200,
+    ts: T0,
+    decision_id: "m12-drop",
+  });
+  ok(dropped.drop_sealed === true, "m12 drop seals");
+  const marker = ledger.receipts.find((rec) => rec.event === "cap_drop");
+  ok(marker.ts_ms === T0 && marker.seal_ms === T0 + 60000 + 200, "the marker keeps decision time and seal time apart");
+  const budget = { max_rollback_rate: 1, max_refusal_rate: 1 };
+  const report = await readBudget(ledger, { window_ms: 60000, budget });
+  const gate = await canaryGate(report, "v1", {
+    now: T0 + 1000,
+    ledger,
+    window_ms: 60000,
+    budget,
+    expected_tip: ledger.tip,
+    expected_length: ledger.sealed_length,
+  });
+  ok(gate.promote === false && gate.code === "BUDGET-CAP-DROP", "a marker window follows the decision time, not the seal time");
+}
+
+// M7 shape, and M11 drop_count. A zero count verifies and does not hold.
+{
+  const ledger = createLedger();
+  const opener = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + 60000, decision_id: "shape-next" });
+  ok(opener.ok === true, "shape opener seals in the next minute");
+  for (let i = 0; i < DECISION_SEAL_CAP.per_version; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + i, decision_id: `shape-a-${i}` });
+    if (!recorded.ok) throw new Error("shape fill " + recorded.code);
+  }
+  const dropped = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 200, decision_id: "shape-drop" });
+  ok(dropped.drop_sealed === true, "shape drop seals");
+  const shaped = createLedger();
+  shaped.receipts = structuredClone(ledger.receipts);
+  shaped.tip = ledger.tip;
+  shaped.sealed_length = ledger.sealed_length;
+  const bad = shaped.receipts.find((rec) => rec.event === "cap_drop");
+  bad.decision_class = "action";
+  const { hash: _badHash, ...badBody } = bad;
+  bad.hash = await sha256Hex(canonicalize(badBody));
+  const shape = await verifyDecisionChain(shaped);
+  ok(shape.ok === false && shape.errors.some((err) => err.error === "CAP-DROP-SHAPE"), "verify refuses a marker with the wrong class");
+  const quiet = createLedger();
+  quiet.receipts = structuredClone(ledger.receipts);
+  quiet.tip = ledger.tip;
+  quiet.sealed_length = ledger.sealed_length;
+  const zero = quiet.receipts.find((rec) => rec.event === "cap_drop");
+  zero.drop_count = 0;
+  const { hash: _zeroHash, ...zeroBody } = zero;
+  zero.hash = await sha256Hex(canonicalize(zeroBody));
+  quiet.tip = zero.hash;
+  const verified = await verifyDecisionChain(quiet);
+  ok(verified.ok === true, "a zero drop count still verifies");
+  const budget = { max_refusal_rate: 1 };
+  const report = await readBudget(quiet, { window_ms: 60000, budget });
+  const gate = await canaryGate(report, "v1", {
+    now: T0 + 60000,
+    ledger: quiet,
+    window_ms: 60000,
+    budget,
+    expected_tip: quiet.tip,
+    expected_length: quiet.sealed_length,
+  });
+  ok(gate.promote === true && gate.canary_hold === false, "a zero drop count does not hold the gate");
+}
+
+// The strictest cap wins, whether it was sealed first or last. Another window does not.
+{
+  const decisions = [...many("agent-strict", "action", 10, T0), ...many("agent-strict", "refusal", 2, T0 + 20)];
+  async function sealedPair(firstRate, secondRate) {
+    const ledger = createLedger();
+    for (const row of decisions) {
+      const recorded = await recordDecision(ledger, row);
+      if (!recorded.ok) throw new Error(recorded.code);
+    }
+    const first = await sealBudgetReport(ledger, { window_ms: HOUR, budget: { max_refusal_rate: firstRate }, now: T0 + 40 });
+    const second = await sealBudgetReport(ledger, { window_ms: HOUR, budget: { max_refusal_rate: secondRate }, now: T0 + 41 });
+    return { ledger, first, second };
+  }
+  const strictThenLax = await sealedPair(0.1, 1);
+  ok(strictThenLax.first.ok === true && strictThenLax.second.ok === true, "a later budget is a second report");
+  const looseRows = await readBudget(strictThenLax.ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
+  const holdFirst = await canaryGate(looseRows, "agent-strict", anchor({ ledger: strictThenLax.ledger, budget: { max_refusal_rate: 1 } }, T0 + 1));
+  ok(holdFirst.promote === false && holdFirst.code === "BUDGET-REPORT-DIVERGE", "an earlier strict report beats a later lax one");
+  const laxThenStrict = await sealedPair(1, 0.1);
+  const looseAgain = await readBudget(laxThenStrict.ledger, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
+  const holdLast = await canaryGate(looseAgain, "agent-strict", anchor({ ledger: laxThenStrict.ledger, budget: { max_refusal_rate: 1 } }, T0 + 1));
+  ok(holdLast.promote === false && holdLast.code === "BUDGET-REPORT-DIVERGE", "a later strict report beats an earlier lax one");
+
+  const other = createLedger();
+  for (const row of decisions) await recordDecision(other, row);
+  const hour = await sealBudgetReport(other, { window_ms: HOUR, budget: { max_refusal_rate: 1 }, now: T0 + 40 });
+  const tiny = await sealBudgetReport(other, { window_ms: 1000, budget: { max_refusal_rate: 0.01 }, now: T0 + 41 });
+  ok(hour.ok === true && tiny.ok === true, "a different window can seal its own report");
+  const hourRows = await readBudget(other, { window_ms: HOUR, budget: { max_refusal_rate: 1 } });
+  const hourGate = await canaryGate(hourRows, "agent-strict", anchor({ ledger: other, budget: { max_refusal_rate: 1 } }, T0 + 1));
+  ok(hourGate.promote === true && hourGate.canary_hold === false, "a report for another window is not this window's cap");
 }
 
 // Session seals from before this kind still verify.

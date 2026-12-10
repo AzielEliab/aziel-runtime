@@ -64,6 +64,9 @@ export const DECISION_SEAL_CAP = Object.freeze({
   per_class: 160,
 });
 
+/** Rate numerators. A dropped record of any of these seals a cap_drop marker. An action does not. */
+const NUMERATOR = new Set(["refusal", "rollback", "checkpoint_miss", "reversed"]);
+
 const COUNT_FIELD = Object.freeze({
   action: "actions",
   refusal: "refusals",
@@ -501,16 +504,18 @@ export async function verifyDecisionChain(ledger) {
     }
     if (rec && rec.event === "cap_drop") {
       const version = cleanVersion(rec.agent_version);
-      const shared = rec.cap === "class" || rec.cap === "total";
       if (
-        rec.drop_count !== 1 ||
+        !Number.isInteger(rec.drop_count) ||
+        rec.drop_count < 0 ||
         !version ||
         version !== rec.agent_version ||
-        rec.decision_class !== "refusal" ||
+        !NUMERATOR.has(rec.decision_class) ||
         (rec.cap !== "class" && rec.cap !== "version" && rec.cap !== "total") ||
-        rec.hold_all !== shared ||
+        rec.hold_all !== false ||
         !Number.isInteger(rec.ts_ms) ||
-        rec.ts_ms < 0
+        rec.ts_ms < 0 ||
+        !Number.isInteger(rec.seal_ms) ||
+        rec.seal_ms < 0
       ) {
         errors.push({ seq, error: "CAP-DROP-SHAPE" });
       }
@@ -536,6 +541,7 @@ export async function verifyDecisionChain(ledger) {
     if (rec && rec.event === "budget_report" && rec.hash === expect) {
       const budget = normalizeBudget(rec.budget);
       const windowMs = windowOf(rec.window_ms);
+      // N26: this budget check is load-bearing. A truthy but un-normalized budget is not a cap.
       if (!budget || windowMs == null || !Array.isArray(rec.rows)) {
         errors.push({ seq, error: "BUDGET-REPORT-SHAPE" });
       } else if (canonicalize(budget) !== canonicalize(rec.budget)) {
@@ -644,14 +650,14 @@ async function recordDecisionLocked(ledger, input) {
   }
   const cap = capRefuse(ledger.receipts, minuteOf(stamp.clock), [agent_version], decision_class);
   if (cap) {
-    if (decision_class === "refusal" && ledger.receipts.length < DECISION_CHAIN_CAP) {
+    if (NUMERATOR.has(decision_class) && ledger.receipts.length < DECISION_CHAIN_CAP) {
       const marked = await append(ledger, {
         event: "cap_drop",
         drop_count: 1,
         agent_version,
         decision_class,
         cap,
-        hold_all: cap === "class" || cap === "total",
+        hold_all: false,
         ts: stamp.iso,
         ts_ms: stamp.ts,
         seal_ms: stamp.clock,
@@ -863,25 +869,47 @@ export function sealBudgetReport(ledger, input) {
   return serial(ledger, () => sealBudgetReportLocked(ledger, input));
 }
 
-function budgetFromSealedReport(receipts, windowMs) {
-  let budget = null;
+function budgetFromSealedPresent(receipts, windowMs) {
+  return (receipts || []).some((rec) => rec && rec.event === "budget_report" && rec.window_ms === windowMs && normalizeBudget(rec.budget));
+}
+
+/** Per-key minimum of the caller caps and every sealed report for this window. A later lax report does not loosen an earlier cap. */
+function strictestBudget(receipts, windowMs, callerBudget) {
+  const sources = [];
+  if (callerBudget) sources.push(callerBudget);
   for (const rec of receipts || []) {
     if (!rec || rec.event !== "budget_report" || rec.window_ms !== windowMs) continue;
     const normalized = normalizeBudget(rec.budget);
-    if (normalized) budget = normalized;
+    if (normalized) sources.push(normalized);
   }
-  return budget;
+  if (!sources.length) return null;
+  const out = {};
+  for (const source of sources) {
+    for (const key of Object.keys(source)) {
+      const ppm = source[key];
+      if (!Number.isInteger(ppm)) continue;
+      out[key] = out[key] == null ? ppm : Math.min(out[key], ppm);
+    }
+  }
+  return Object.keys(out).length ? out : null;
 }
 
-/** A dropped refusal holds its version. A class or total cap holds every version. Later minutes do not clear it. */
-function capDropHold(receipts, version, windowMs, currentStart) {
+/**
+ * A drop holds only the version that lost the record. The window is the decision
+ * time (`ts_ms`), not the seal time. A later minute does not clear an earlier drop.
+ * A marker dated ahead of the gate, within the seal skew, still holds this window.
+ * `drop_count` below 1 does not hold.
+ */
+function capDropHold(receipts, version, windowMs, currentStart, now) {
   for (const rec of receipts || []) {
-    if (!rec || rec.event !== "cap_drop") continue;
-    if (!Number.isInteger(rec.ts_ms) || rec.ts_ms < 0) continue;
+    if (!rec || rec.event !== "cap_drop" || rec.agent_version !== version) continue;
     if (!Number.isInteger(rec.drop_count) || rec.drop_count < 1) continue;
+    if (!Number.isInteger(rec.ts_ms) || rec.ts_ms < 0) continue;
     const start = Math.floor(rec.ts_ms / windowMs) * windowMs;
-    if (start > currentStart) continue;
-    if (rec.hold_all === true || rec.agent_version === version) return rec;
+    const legalLead = Number.isInteger(rec.seal_ms) && rec.ts_ms <= rec.seal_ms + CLOCK_SKEW_MS;
+    const futureWithinSkew = start > currentStart && legalLead && Number.isInteger(now) && now <= rec.ts_ms;
+    if (start > currentStart && !futureWithinSkew) continue;
+    return rec;
   }
   return null;
 }
@@ -906,17 +934,19 @@ function gateHold(extra = {}) {
 /**
  * Fail closed. The caller must pass expected_tip and expected_length.
  * They have to match the stored anchor and a fresh verify of the chain.
- * ledger.tip is a same-object record. It changes only after an append whose
- * stored anchor already matched that verify. It is not an external shelf.
+ * ledger.tip and sealed_length are fields on the ledger object. They are not an
+ * independent shelf. A caller who can write those fields can point them at a
+ * chain. The gate still requires that caller to pass the same tip again.
  * Omitting the caller tip does not promote. A wrong caller tip or length holds.
- * When a budget_report is sealed for this window, its caps are the gate budget.
+ * The gate caps are the per-key minimum of the caller caps and every sealed
+ * budget_report for this window_ms. A later or looser report does not win.
  * With no sealed report, the caps stay caller-asserted. The evaluation clock
  * stays caller-asserted either way. readBudget().promote is not this decision.
- * A refusal dropped by a seal cap is a cap-exempt cap_drop marker. The gate
- * holds that version for the drop's window and every later evaluation. A class
- * or total cap holds every version. The next minute does not clear a drop.
- * A version at its own cap, with no dropped refusal, is held for that minute
- * only. The chain cap holds every version.
+ * A dropped refusal, rollback, checkpoint miss, or reversed record seals a
+ * cap-exempt cap_drop marker for that version only. It does not hold every
+ * version. The marker window is the decision time. A later minute does not
+ * clear it. A marker dated ahead of the gate, within the seal skew, holds the
+ * current window. The chain cap holds every version.
  */
 export async function canaryGate(report, agentVersion, options = {}) {
   try {
@@ -939,9 +969,9 @@ async function decideCanary(report, agentVersion, options = {}) {
   if (now == null) return gateHold({ reason: "no_clock", code: "BUDGET-BAD-TIME", agent_version: version });
   const windowMs = windowOf(opts.window_ms != null ? opts.window_ms : report.window_ms);
   if (windowMs == null) return gateHold({ reason: "window", code: "BUDGET-BAD-WINDOW", agent_version: version });
-  const sealedBudget = budgetFromSealedReport(ledger.receipts, windowMs);
   const callerBudget = normalizeBudget(opts.budget != null ? opts.budget : report.budget);
-  const budget = sealedBudget || callerBudget;
+  const budget = strictestBudget(ledger.receipts, windowMs, callerBudget);
+  const sealedBudget = budgetFromSealedPresent(ledger.receipts, windowMs);
   if (!budget) return gateHold({ reason: "budget", code: "BUDGET-BAD-BUDGET", agent_version: version });
   if (typeof opts.expected_tip !== "string" || !/^[0-9a-f]{64}$/.test(opts.expected_tip) || !Number.isSafeInteger(opts.expected_length)) {
     return gateHold({
@@ -1001,7 +1031,7 @@ async function decideCanary(report, agentVersion, options = {}) {
     return gateHold({ reason: "no_sealed_decisions", agent_version: version, tip: verified.tip, length: verified.length });
   }
   const currentStart = Math.floor(now / windowMs) * windowMs;
-  const drop = capDropHold(ledger.receipts, version, windowMs, currentStart);
+  const drop = capDropHold(ledger.receipts, version, windowMs, currentStart, now);
   if (drop) {
     return gateHold({
       reason: "cap_drop",
@@ -1054,7 +1084,7 @@ async function decideCanary(report, agentVersion, options = {}) {
     length: verified.length,
     tip_unanchored: false,
     promotion_decision: true,
-    budget_source: sealedBudget ? "sealed-report" : "caller",
+    budget_source: sealedBudget ? "strictest" : "caller",
     total_actions: current.total_actions,
     refusals: current.refusals,
     rollbacks: current.rollbacks,
