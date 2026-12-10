@@ -284,7 +284,7 @@ export function azDomainsCite(opts = {}) {
     mirrors: picked.mirrors,
     hub: picked.hub,
     shuffled_once: true,
-    immutable: hubsDown,
+    tamper_evident: hubsDown,
   };
   return {
     layer: "az_domains",
@@ -294,7 +294,7 @@ export function azDomainsCite(opts = {}) {
     pool: azDomainPool(),
     display,
     stand_alone: true,
-    immutable_after_hub_down: true,
+    tamper_evident_after_hub_down: true,
     mirrors_hubs_while_up: true,
     public_icann: true,
     resolves_to_hub: true,
@@ -554,7 +554,7 @@ export function shuffleRefuse(code, message, extra = {}) {
 }
 
 function azDisplayAttempt(src) {
-  if (src.hubs_down === true && (src.reshuffle === true || src.rotate_display === true)) return "immutable";
+  if (src.hubs_down === true && (src.reshuffle === true || src.rotate_display === true)) return "tamper_evident";
   const claimed = src.display_name || src.az_display || src.website_dropin;
   if (claimed && !azDomainByDisplay(claimed)) return "display";
   return null;
@@ -592,8 +592,8 @@ export async function landCap7Shuffle(payload = {}) {
   if (displayKind) {
     return shuffleRefuse(
       CAP7_SHUFFLE_REFUSE.FAKE_PUBLIC_SHUFFLE,
-      displayKind === "immutable"
-        ? "AZ domain display is immutable after the hubs go down. Do not rotate it."
+      displayKind === "tamper_evident"
+        ? "AZ domain display stays tamper-evident (hash-linked) after the hubs go down. Do not rotate it."
         : "AZ domain display must be one of the four hub drop-ins.",
       { injected: displayKind },
     );
