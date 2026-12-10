@@ -1293,6 +1293,108 @@ function holderClear(ledger, seq, now, extra = {}) {
   ok(full.code === "BUDGET-CHAIN-CAP" && full.written === false && ledger.receipts.length === DECISION_CHAIN_CAP, "a clear at the cap is refused");
 }
 
+// The first retry that omits ts seals one marker. Later repeats append nothing.
+{
+  const budget = { max_refusal_rate: 0.2 };
+  const ledger = createLedger();
+  for (let i = 0; i < 4; i++) {
+    const recorded = await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + i, decision_id: i === 0 ? "omit" : `omit-a-${i}` });
+    ok(recorded.ok === true, "omit-ts action seals");
+  }
+  const first = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 50, decision_id: "omit" });
+  ok(first.drop_sealed === true && first.written === false && first.cap === "id", "the first retry that omits ts seals one marker");
+  ok(ledger.receipts.filter((rec) => rec.event === "cap_drop" && rec.decision_id === "omit").length === 1, "one marker is sealed for that id");
+  const held = await canaryGate(await readBudget(ledger, { window_ms: HOUR, budget }), "v1", anchor({ ledger, budget }, T0 + 1));
+  ok(held.promote === false && held.code === "BUDGET-CAP-DROP", "the first retry that omits ts holds");
+  const length = ledger.receipts.length;
+  for (let i = 0; i < 3; i++) {
+    const repeat = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 80 + i, decision_id: "omit" });
+    ok(repeat.marker_reused === true && repeat.drop_sealed === false && repeat.written === false, "a later repeat appends nothing");
+  }
+  ok(ledger.receipts.length === length, "repeats do not grow the chain");
+  const still = await canaryGate(await readBudget(ledger, { window_ms: HOUR, budget }), "v1", anchor({ ledger, budget }, T0 + 1));
+  ok(still.promote === false && still.code === "BUDGET-CAP-DROP", "a later repeat still holds");
+}
+
+// actor and reason are required, bounded, and free of hidden characters.
+{
+  const ledger = createLedger();
+  await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0, decision_id: "label-a" });
+  const hit = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 1, decision_id: "label-a" });
+  const marker = ledger.receipts.find((rec) => rec.event === "cap_drop");
+  const base = { seq: marker.seq, now: T0 + 5, expected_tip: ledger.tip, expected_length: ledger.sealed_length, actor: "ledger-holder", reason: "reviewed" };
+  const noActor = await clearCapDrop(ledger, { ...base, actor: undefined });
+  const noReason = await clearCapDrop(ledger, { ...base, reason: "" });
+  const longActor = await clearCapDrop(ledger, { ...base, actor: "a".repeat(81) });
+  const control = await clearCapDrop(ledger, { ...base, reason: "bad\u0007reason" });
+  const padded = await clearCapDrop(ledger, { ...base, actor: " ledger-holder" });
+  ok(noActor.code === "BUDGET-BAD-INPUT" && noActor.written === false, "actor is required");
+  ok(noReason.code === "BUDGET-BAD-INPUT" && noReason.written === false, "reason is required");
+  ok(longActor.code === "BUDGET-BAD-INPUT" && longActor.written === false, "actor and reason stop at 80 characters");
+  ok(control.code === "BUDGET-BAD-INPUT" && control.written === false, "a control character is refused");
+  ok(padded.code === "BUDGET-BAD-INPUT" && padded.written === false, "leading or trailing space is refused");
+  ok(hit.drop_sealed === true && ledger.receipts.length === 2, "a refused label writes nothing");
+  for (const hidden of ["\u200b", "\u200e", "\u202a", "\u2060", "\u2066", "\ufeff", "\u007f", "\u009f"]) {
+    const badActor = await clearCapDrop(ledger, { ...base, actor: `holder${hidden}` });
+    const badReason = await clearCapDrop(ledger, { ...base, reason: `because${hidden}` });
+    ok(badActor.code === "BUDGET-BAD-INPUT" && badReason.code === "BUDGET-BAD-INPUT" && ledger.receipts.length === 2, "bidi and zero-width characters are refused");
+  }
+}
+
+// A clear of one id does not disable dedupe for a different id. A clear before seal time, when ts is earlier, is refused.
+{
+  const ledger = createLedger();
+  await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0, decision_id: "keep" });
+  await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0 + 1, decision_id: "drop" });
+  const first = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 10000, ts: T0 + 1000, decision_id: "drop" });
+  ok(first.drop_sealed === true, "the timed collision seals");
+  const timed = ledger.receipts.find((rec) => rec.decision_id === "drop" && rec.event === "cap_drop");
+  ok(timed.ts_ms === T0 + 1000 && timed.seal_ms === T0 + 10000, "the marker time is the decision time, not the seal clock");
+  const between = await holderClear(ledger, timed.seq, T0 + 5000);
+  ok(between.code === "BUDGET-BAD-TIME" && between.written === false, "a clear before the seal time is refused");
+  const other = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 11000, decision_id: "keep" });
+  ok(other.drop_sealed === true, "a second id seals its own marker");
+  const keep = ledger.receipts.find((rec) => rec.decision_id === "keep" && rec.event === "cap_drop");
+  const cleared = await holderClear(ledger, keep.seq, T0 + 12000);
+  ok(cleared.written === true, "one id is cleared");
+  const length = ledger.receipts.length;
+  const reused = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 13000, decision_id: "drop" });
+  ok(reused.marker_reused === true && reused.drop_sealed === false && ledger.receipts.length === length, "a clear does not disable dedupe for another id");
+}
+
+// Verify refuses a clear whose actor, reason, caller_asserted, or operator_identity is wrong.
+{
+  const ledger = createLedger();
+  await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0, decision_id: "lab-a" });
+  await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 1, decision_id: "lab-a" });
+  const cleared = await holderClear(ledger, ledger.receipts.find((rec) => rec.event === "cap_drop").seq, T0 + 5);
+  ok(cleared.written === true, "the label fixture clears");
+  async function rewritten(mutate) {
+    const copy = createLedger();
+    copy.receipts = structuredClone(ledger.receipts);
+    const row = copy.receipts.find((rec) => rec.event === "cap_clear");
+    mutate(row);
+    let prev = ZERO_HASH;
+    for (let i = 0; i < copy.receipts.length; i++) {
+      const rec = copy.receipts[i];
+      rec.prev_hash = prev;
+      rec.seq = i + 1;
+      const { hash, ...body } = rec;
+      rec.hash = await sha256Hex(canonicalize(body));
+      prev = rec.hash;
+    }
+    copy.tip = prev;
+    copy.sealed_length = copy.receipts.length;
+    return verifyDecisionChain(copy);
+  }
+  const missing = await rewritten((row) => { delete row.actor; });
+  const identity = await rewritten((row) => { row.operator_identity = "someone"; });
+  const asserted = await rewritten((row) => { row.caller_asserted = false; });
+  ok(missing.ok === false && missing.errors.some((err) => err.error === "CAP-CLEAR-SHAPE"), "verify refuses a clear with no actor");
+  ok(identity.ok === false && identity.errors.some((err) => err.error === "CAP-CLEAR-SHAPE"), "verify refuses a clear whose operator_identity is not none");
+  ok(asserted.ok === false && asserted.errors.some((err) => err.error === "CAP-CLEAR-SHAPE"), "verify refuses a clear that is not caller-asserted");
+}
+
 // A same-ts rollback is not an exact replay, across class or across version.
 {
   const budget = { max_rollback_rate: 1, max_refusal_rate: 1 };
@@ -1425,6 +1527,33 @@ function holderClear(ledger, seq, now, extra = {}) {
     expected_length: plain.sealed_length,
   });
   ok(missing.promote === false && missing.code === "BUDGET-BAD-BUDGET", "a missing budget is a coded refusal");
+}
+
+// A null hash on the tip receipt is not a verify, and the zero hash is not a tip.
+{
+  const ledger = createLedger();
+  await recordDecision(ledger, { agent_version: "v1", class: "action", now: T0, decision_id: "null-a" });
+  const refusal = await recordDecision(ledger, { agent_version: "v1", class: "refusal", now: T0 + 1, decision_id: "null-r" });
+  ok(refusal.ok === true, "the tip refusal seals");
+  const tip = ledger.receipts[ledger.receipts.length - 1];
+  tip.decision_class = "action";
+  tip.policy_checkpoint = false;
+  tip.hash = null;
+  ledger.tip = ZERO_HASH;
+  const verified = await verifyDecisionChain(ledger);
+  const rows = computeBudgetRows(ledger.receipts, HOUR, { max_refusal_rate_ppm: 200000 });
+  const gate = await canaryGate(
+    { ok: true, chain_ok: true, rows, window_ms: HOUR, budget: { max_refusal_rate_ppm: 200000 } },
+    "v1",
+    { now: T0 + 1, ledger, window_ms: HOUR, budget: { max_refusal_rate: 0.2 }, expected_tip: ZERO_HASH, expected_length: ledger.receipts.length },
+  );
+  ok(verified.ok === false && verified.errors.some((err) => err.error === "hash_mismatch") && verified.tip === ZERO_HASH, "a null tip hash does not verify");
+  ok(gate.promote === false && gate.code === "BUDGET-CHAIN", "a null tip hash does not promote");
+  tip.hash = ZERO_HASH;
+  const zeroTip = await verifyDecisionChain(ledger);
+  ok(zeroTip.ok === false && zeroTip.errors.some((err) => err.error === "hash_mismatch"), "the zero hash is not a tip");
+  ok(paper.includes("caught only when the caller passes a tip saved outside the ledger object"), "a dropped last receipt is caught only by an externally saved tip");
+  ok(paper.includes("caller-asserted"), "clearCapDrop actor stays caller-asserted");
 }
 
 // Session seals from before this kind still verify.

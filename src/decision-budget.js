@@ -538,15 +538,16 @@ export async function verifyDecisionChain(ledger) {
         errors.push({ seq, error: "CAP-DROP-SHAPE" });
       }
     }
+    const hashOk = rec && typeof rec.hash === "string" && /^[0-9a-f]{64}$/.test(rec.hash) && rec.hash !== ZERO_HASH;
     let expect = null;
-    if (rec && typeof rec.hash === "string") {
+    if (hashOk) {
       try {
         expect = await hashBody(rec);
       } catch {
         expect = null;
       }
     }
-    if (!rec || rec.hash !== expect) errors.push({ seq, error: "hash_mismatch" });
+    if (!hashOk || rec.hash !== expect) errors.push({ seq, error: "hash_mismatch" });
     if (rec && rec.event === "decision") {
       const shape = decisionShapeError(rec);
       if (shape) errors.push({ seq, error: shape });
@@ -583,7 +584,9 @@ export async function verifyDecisionChain(ledger) {
     }
     prev = rec && typeof rec.hash === "string" ? rec.hash : prev;
   }
-  const tip = receipts.length && typeof receipts[receipts.length - 1].hash === "string" ? receipts[receipts.length - 1].hash : ZERO_HASH;
+  const lastHash = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;
+  if (receipts.length > 0 && lastHash === ZERO_HASH) errors.push({ seq: receipts.length, error: "hash_mismatch" });
+  const tip = receipts.length && typeof lastHash === "string" && /^[0-9a-f]{64}$/.test(lastHash) && lastHash !== ZERO_HASH ? lastHash : ZERO_HASH;
   return {
     ok: errors.length === 0,
     errors,
@@ -960,9 +963,14 @@ export function sealBudgetReport(ledger, input) {
   return serial(ledger, () => sealBudgetReportLocked(ledger, input));
 }
 
+const HIDDEN_TEXT = /[\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
+
 function assertedText(value) {
-  if (typeof value !== "string" || value.length < 1 || value.length > 80 || value.trim() !== value) return null;
+  if (typeof value !== "string") return null;
+  if (value.length < 1 || value.length > 80) return null;
+  if (value.trim() !== value) return null;
   if (/[\u0000-\u001f]/.test(value)) return null;
+  if (HIDDEN_TEXT.test(value)) return null;
   return value;
 }
 
@@ -1128,8 +1136,9 @@ function gateHold(extra = {}) {
  * clearCapDrop is a tip-guarded ledger-holder clear. It names one marker seq.
  * actor and reason on that receipt are caller-asserted. operator_identity is
  * none. A cleared id marker does not count, so the next collision seals a
- * new marker and holds again. An honest later retry that omits ts does not
- * append. The marker already sealed still holds, so that retry fails closed.
+ * new marker and holds again. The first retry that omits ts is a new
+ * collision: it seals one marker and holds. Only a later repeat of that same
+ * id and version appends nothing, and that repeat still holds.
  * A marker dated ahead of the gate, within the seal skew, holds the current
  * window. The chain cap holds every version.
  */
