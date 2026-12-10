@@ -1025,6 +1025,17 @@ export function attemptOpenApiSchemas() {
           description:
             "Hash-linked MODEL-VERSION-SWAP finding. Not signed. Present when model_version changed under the same requested_alias.",
         },
+        harness_fingerprint: {
+          type: "object",
+          description:
+            "RIB-071. Hashes only. system_prompt_hash is the MCP initialize instructions, not an LLM prompt. tool_schema_hash is sha256 of the tools array. schema_hash is sha256 of { spec: AZRT-SCHEMA-PIN-1.0, tools }, so the two digests differ. model_id is self-reported and is null in production. Not LIVE. Production receipts do not carry harness_stored. not_recomputed is shape-only. recomputed_match means the stored copy matches the stamp (self-consistent only).",
+          properties: {
+            system_prompt_hash: { type: "string" },
+            tool_schema_hash: { type: "string" },
+            harness_version: { type: "string" },
+            model_id: { type: "string", nullable: true },
+          },
+        },
       },
     },
     ResultEnvelope: {
@@ -1098,6 +1109,32 @@ function withSessionErrors(paths) {
 
 export function runtimeStaticPaths() {
   return withSessionErrors({
+    "/v1/harness/diff": {
+      post: {
+        operationId: "runtime_harness_diff",
+        summary:
+          "RIB-071. Compare harness_fingerprint on two receipts and name which validated fields changed. Hashes only. Rejects a bad shape and does not echo it. Writes nothing. Not LIVE.",
+        tags: ["runtime"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  left: { type: "object" },
+                  right: { type: "object" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Field diff. changed lists fingerprint fields whose values differ. No prompt text." },
+          "400": { description: "HARNESS-DIFF-INPUT. Both receipts need a harness_fingerprint." },
+        },
+      },
+    },
     "/v1/session/open": {
       post: {
         operationId: "runtime_session_open",
