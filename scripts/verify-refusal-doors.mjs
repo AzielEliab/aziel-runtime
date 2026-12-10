@@ -499,36 +499,53 @@ assert.equal(innerOpRefusal({ result: { ok: true, code: "OK" } }), null);
   // (g) class-full memo: once the writer says a class is full, further refusals of that class answer
   //     rate_limited in the isolate without calling the writer DO; other classes still reach it.
   //     Cap answers are not refunded, so the isolate door cap fills too.
-  let calls = 0;
-  const realNs = memoryChainWriterNamespace({});
-  const counted = { idFromName: realNs.idFromName, get: (id) => { const st = realNs.get(id); return { fetch: (req) => { calls++; return st.fetch(req); } }; }, getByName: (nm) => { const st = realNs.getByName(nm); return { fetch: (req) => { calls++; return st.fetch(req); } }; } };
-  const kst = storeFor({ CHAINLOCK: counted });
-  await fill(kst, "KM", null, REFUSAL_CAP.classes.mcp);
-  await fill(kst, "KR", "runtime", REFUSAL_CAP.classes.rest);
-  calls = 0;
-  const first = await rgc.sealRefusal(kst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "zz", args: {} });
-  assert.equal(first.status, "rate_limited"); assert.equal(first.cap_class, "mcp"); assert.ok(calls > 0, "first over-cap refusal asks the writer");
-  calls = 0;
-  for (let i = 0; i < 20; i++) {
-    const again = await rgc.sealRefusal(kst, { code: "FG-UNKNOWN-OP-" + i, tool: "fraggate_call", slug: "foldlock", op: "zz" + i, args: {} });
-    assert.equal(again.status, "rate_limited"); assert.equal(again.memo, true);
-  }
-  assert.equal(calls, 0, "class full: no writer DO calls for further mcp refusals");
-  // REST share is full too: the first door refusal asks the writer, then the memo answers;
-  // cap answers keep their isolate slot, so the per-door isolate cap (30) fills.
-  doors._resetRefusalMemo();
-  calls = 0;
-  const d1 = await doors.sealDoorRefusal(kst, { door: "mesh", code: "ONBOARD-X0", reason: "x", method: "GET", route: "/v1/mesh/install", status: 400 });
-  assert.equal(d1.status, "rate_limited"); assert.ok(calls > 0);
-  calls = 0;
-  let dl;
-  for (let i = 1; i <= doors.REFUSAL_HTTP_CAP_PER_MIN; i++) dl = await doors.sealDoorRefusal(kst, { door: "mesh", code: "ONBOARD-X" + i, reason: "x", method: "GET", route: "/v1/mesh/install", status: 400 });
-  assert.equal(calls, 0, "rest class full: no writer DO calls");
-  assert.equal(dl.status, "rate_limited"); assert.equal(dl.cap_bucket, "door:mesh", "cap answers were not refunded: isolate door cap filled");
-  // The peer class still has room and still reaches the writer.
-  calls = 0;
-  const pv = await doors.sealDoorRefusal(kst, { surface: "azos", door: "azos", code: "TRACKER-OK-ROOM", method: "GET", route: "/v1/x", status: 400 });
-  assert.equal(pv.sealed, true); assert.ok(calls > 0, "peer class not full: writes");
+  //     The fill and the overflow have to stay in one wall-clock minute, or the cap resets.
+  const memo = await sameMinute(async (start) => {
+    rgc._resetMcpSealCap();
+    doors._resetRefusalMemo();
+    let calls = 0;
+    const realNs = memoryChainWriterNamespace({});
+    const counted = { idFromName: realNs.idFromName, get: (id) => { const st = realNs.get(id); return { fetch: (req) => { calls++; return st.fetch(req); } }; }, getByName: (nm) => { const st = realNs.getByName(nm); return { fetch: (req) => { calls++; return st.fetch(req); } }; } };
+    const kst = storeFor({ CHAINLOCK: counted });
+    const mcpFill = await fill(kst, "KM", null, REFUSAL_CAP.classes.mcp);
+    if (Math.floor(Date.now() / 60000) !== start || !mcpFill.ok) return null;
+    const restFill = await fill(kst, "KR", "runtime", REFUSAL_CAP.classes.rest);
+    if (Math.floor(Date.now() / 60000) !== start || !restFill.ok) return null;
+    calls = 0;
+    const first = await rgc.sealRefusal(kst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "zz", args: {} });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const firstCalls = calls;
+    calls = 0;
+    const agains = [];
+    for (let i = 0; i < 20; i++) {
+      if (Math.floor(Date.now() / 60000) !== start) return null;
+      agains.push(await rgc.sealRefusal(kst, { code: "FG-UNKNOWN-OP-" + i, tool: "fraggate_call", slug: "foldlock", op: "zz" + i, args: {} }));
+    }
+    const mcpMemoCalls = calls;
+    doors._resetRefusalMemo();
+    calls = 0;
+    const d1 = await doors.sealDoorRefusal(kst, { door: "mesh", code: "ONBOARD-X0", reason: "x", method: "GET", route: "/v1/mesh/install", status: 400 });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const d1Calls = calls;
+    calls = 0;
+    let dl;
+    for (let i = 1; i <= doors.REFUSAL_HTTP_CAP_PER_MIN; i++) {
+      if (Math.floor(Date.now() / 60000) !== start) return null;
+      dl = await doors.sealDoorRefusal(kst, { door: "mesh", code: "ONBOARD-X" + i, reason: "x", method: "GET", route: "/v1/mesh/install", status: 400 });
+    }
+    const restMemoCalls = calls;
+    calls = 0;
+    const pv = await doors.sealDoorRefusal(kst, { surface: "azos", door: "azos", code: "TRACKER-OK-ROOM", method: "GET", route: "/v1/x", status: 400 });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    return { first, firstCalls, agains, mcpMemoCalls, d1, d1Calls, dl, restMemoCalls, pv, peerCalls: calls };
+  });
+  assert.equal(memo.first.status, "rate_limited"); assert.equal(memo.first.cap_class, "mcp"); assert.ok(memo.firstCalls > 0, "first over-cap refusal asks the writer");
+  for (const again of memo.agains) assert.equal(again.status, "rate_limited"); assert.ok(memo.agains.every((row) => row.memo === true));
+  assert.equal(memo.mcpMemoCalls, 0, "class full: no writer DO calls for further mcp refusals");
+  assert.equal(memo.d1.status, "rate_limited"); assert.ok(memo.d1Calls > 0);
+  assert.equal(memo.restMemoCalls, 0, "rest class full: no writer DO calls");
+  assert.equal(memo.dl.status, "rate_limited"); assert.equal(memo.dl.cap_bucket, "door:mesh", "cap answers were not refunded: isolate door cap filled");
+  assert.equal(memo.pv.sealed, true); assert.ok(memo.peerCalls > 0, "peer class not full: writes");
   // (h) a real write failure IS refunded (MCP isolate slot given back).
   rgc._resetMcpSealCap();
   const before = rgc._mcpSealCapUsed();

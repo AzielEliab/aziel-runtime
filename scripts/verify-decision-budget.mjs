@@ -81,7 +81,7 @@ ok(
   "satellite relay stays HELD",
 );
 ok(boundary.paid_sat === "HELD" && boundary.paid_satellite_held === true && boundary.satellite_relay_live === false, "boundary cites HELD");
-ok(PUBLIC_MCP_TOOLS.length === 36 && !PUBLIC_MCP_TOOLS.includes("decision_budget"), "tools/list stays 36");
+ok(PUBLIC_MCP_TOOLS.length === 37 && PUBLIC_MCP_TOOLS.includes("fraggate_preview") && !PUBLIC_MCP_TOOLS.includes("decision_budget"), "tools/list is 37 and has no decision-budget tool");
 ok(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version === "2.0.0-rc1", "version stays 2.0.0-rc1");
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
