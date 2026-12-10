@@ -1,0 +1,333 @@
+/**
+ * Key folding for secret and username names.
+ *
+ * Same fold #395 uses for untrusted tool results (NFKC, format characters,
+ * confusable letters), kept here until that branch lands and the two can be one.
+ * Separators and camelCase suffixes are matched after the fold.
+ * Not LIVE. Cap-7 is not ICANN. Paid satellite stays HELD.
+ * Author: Aziel Eliab. Identity is Aziel Eliab only.
+ */
+
+/** Lowercase homoglyphs that still look like Latin after NFKC. */
+export const CONFUSABLE = Object.freeze({
+  "\u0430": "a", "\u0435": "e", "\u0456": "i", "\u0457": "i", "\u0455": "s",
+  "\u0442": "t", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y",
+  "\u04cf": "l", "\u0131": "i", "\u026a": "i", "\u029f": "l", "\u2113": "l",
+  "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u03af": "i", "\u03bf": "o",
+  "\u03c1": "p", "\u03c4": "t", "\u043d": "h", "\u04bb": "h",
+});
+
+const EXACT = new Set([
+  "username",
+  "submittinguser",
+  "offlineusername",
+  "issuerkey",
+  "runtimetoken",
+  "operatortoken",
+  "azielruntimetoken",
+  "password",
+  "passwd",
+  "passphrase",
+  "passcode",
+  "pwd",
+  "pw",
+  "secret",
+  "secretkey",
+  "seed",
+  "privatekey",
+  "authorization",
+  "signature",
+  "sig",
+  "signingkey",
+  "pkcs8",
+  "apikey",
+  "apikeys",
+  "privatekey",
+  "privatekeys",
+  "passphrase",
+  "passphrases",
+  "seed",
+  "seeds",
+  "cookie",
+  "setcookie",
+  "jwt",
+  "jwts",
+  "email",
+  "emailaddress",
+  "hmac",
+  "mnemonic",
+  "accesstoken",
+  "refreshtoken",
+  "idtoken",
+  "token",
+  "bearer",
+  "credential",
+  "credentials",
+  "ssn",
+  "creditcard",
+  "cardnumber",
+  "cvv",
+  "phone",
+  "dob",
+  "dateofbirth",
+]);
+
+const SEGMENT = new Set([
+  "username",
+  "usernames",
+  "login",
+  "logins",
+  "handle",
+  "handles",
+  "phone",
+  "phones",
+  "email",
+  "emails",
+  "pem",
+  "authorization",
+  "hmac",
+  "mnemonic",
+  "passwd",
+  "password",
+  "passphrase",
+  "passcode",
+  "pwd",
+  "secret",
+  "token",
+  "tokens",
+  "jwt",
+  "jwts",
+  "apikeys",
+  "privatekeys",
+  "passphrases",
+  "seeds",
+  "cookie",
+  "seed",
+  "bearer",
+  "credential",
+  "credentials",
+  "ssn",
+  "cvv",
+  "address",
+  "addresses",
+  "addr",
+  "passwords",
+  "secrets",
+  "cookies",
+  "csrf",
+  "otp",
+  "pin",
+  "tel",
+  "mobile",
+]);
+
+const DIGIT_STEMS = new Set([
+  "username",
+  "usernames",
+  "login",
+  "logins",
+  "handle",
+  "handles",
+  "phone",
+  "phones",
+  "email",
+  "emails",
+  "password",
+  "passwd",
+  "passphrase",
+  "passcode",
+  "pwd",
+  "token",
+  "tokens",
+  "jwt",
+  "jwts",
+  "apikeys",
+  "privatekeys",
+  "passphrases",
+  "seeds",
+  "secret",
+  "jwt",
+  "pem",
+  "hmac",
+  "mnemonic",
+  "seed",
+  "cookie",
+  "bearer",
+  "credential",
+  "credentials",
+  "authorization",
+  "address",
+  "addresses",
+  "addr",
+  "passwords",
+  "secrets",
+  "cookies",
+  "csrf",
+  "otp",
+  "pin",
+  "tel",
+  "mobile",
+  "cvv",
+  "ssn",
+]);
+
+const COMPOUND = new Set([
+  "cellphone",
+  "homephone",
+  "privkey",
+  "seedphrase",
+  "recoveryphrase",
+  "ipaddresses",
+  "mobilenumber",
+  "mobilephone",
+  "telnumber",
+  "csrftoken",
+  "otpcode",
+  "pincode",
+]);
+
+const SUFFIX = [
+  "username",
+  "usernames",
+  "login",
+  "logins",
+  "handle",
+  "handles",
+  "phonenumber",
+  "emailaddress",
+  "emailaddr",
+  "privatekeypem",
+  "privatekey",
+  "apikeyid",
+  "apikey",
+  "authorizationheader",
+  "authorization",
+  "password",
+  "passwd",
+  "passphrase",
+  "secretkey",
+  "secret",
+  "token",
+  "tokens",
+  "email",
+  "emails",
+  "phones",
+  "jwts",
+  "apikeys",
+  "privatekeys",
+  "passphrases",
+  "seeds",
+  "hmac",
+  "mnemonic",
+  "seed",
+  "cookie",
+  "jwt",
+  "bearer",
+  "credential",
+  "credentials",
+  "pem",
+  "address",
+  "addr",
+  "addresses",
+  "passwords",
+  "secrets",
+  "cookies",
+  "csrf",
+  "cellphone",
+  "homephone",
+  "privkey",
+  "seedphrase",
+  "recoveryphrase",
+];
+
+const TOKEN_TEXT = Object.freeze([
+  /bearer\s+[a-z0-9\-._~+/]{8,}/,
+  /basic\s+[a-z0-9+/=]{4,}/,
+  /\bsk-[a-z0-9]{8,}\b/,
+  /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/,
+  /\bghp_[a-z0-9]{8,}\b/,
+  /\bgithub_pat_[a-z0-9_]{8,}/,
+  /\bgho_[a-z0-9_]{8,}/,
+  /\bglpat-[a-z0-9_-]{8,}/,
+  /\bsk_live_[a-z0-9]{1,}/,
+  /-{4,5}begin (?!public key\b)[a-z0-9 ]+-{4,5}/,
+  /\bakia[0-9a-z]{16}\b/,
+  /\bxox[baprs]-[a-z0-9-]{10,}/,
+]);
+
+function folded(key) {
+  const raw = String(key == null ? "" : key)
+    .normalize("NFKC")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "")
+    .replace(/\s/gu, "")
+    .toLowerCase();
+  let out = "";
+  for (const ch of raw) out += CONFUSABLE[ch] || ch;
+  return out;
+}
+
+/** Fold a key to comparable letters. Separators are removed. */
+export function normalizeTaintKey(key) {
+  return folded(key).replace(/[._-]+/gu, "");
+}
+
+function segmentsOf(key) {
+  const raw = String(key == null ? "" : key)
+    .normalize("NFKC")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "");
+  const splitCamel = raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2");
+  let foldedText = "";
+  for (const ch of splitCamel.toLowerCase()) foldedText += CONFUSABLE[ch] || ch;
+  return foldedText.split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+function withoutTrailingDigits(text) {
+  return text.replace(/[0-9]+$/u, "");
+}
+
+/** True for a secret or identity name. Segments, adjacent pairs, and suffixes all count. Hash names stay. */
+export function isTaintedKey(key) {
+  const parts = segmentsOf(key);
+  if (!parts.length) return false;
+  const name = parts.join("");
+  if (name === "tokensused" || name === "maxtokens") return false;
+  if (parts.length > 1 && ["hash", "sha256", "digest", "present", "len", "bytes", "count", "mode"].includes(parts[parts.length - 1])) return false;
+  for (const part of parts) {
+    const stem = withoutTrailingDigits(part);
+    if (stem !== part && DIGIT_STEMS.has(stem)) return true;
+  }
+  const stemmed = withoutTrailingDigits(name);
+  if (stemmed !== name && DIGIT_STEMS.has(stemmed)) return true;
+  if (parts.some((part) => SEGMENT.has(part))) return true;
+  if (parts.some((part) => COMPOUND.has(part))) return true;
+  if (COMPOUND.has(name)) return true;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const pair = parts[i] + parts[i + 1];
+    if (pair === "username" || pair === "phonenumber" || pair === "emailaddr" || pair === "emailaddress" || pair === "privatekey" || pair === "apikey" || pair === "secretkey" || pair === "recoveryphrase" || pair === "seedphrase" || pair === "ipaddresses" || pair === "mobilenumber" || pair === "mobilephone" || pair === "telnumber" || pair === "csrftoken" || pair === "otpcode" || pair === "pincode") return true;
+    if (i + 2 < parts.length && parts[i] === "private" && parts[i + 1] === "key" && parts[i + 2] === "pem") return true;
+    if (i + 2 < parts.length && parts[i] === "api" && parts[i + 1] === "key" && parts[i + 2] === "id") return true;
+  }
+  if (!name) return false;
+  if (EXACT.has(name)) return true;
+  return SUFFIX.some((suffix) => name.endsWith(suffix));
+}
+
+/** True when text still carries a secret-shaped token. */
+export function hasTokenText(text) {
+  const s = String(text || "")
+    .normalize("NFKC")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "")
+    .toLowerCase();
+  return TOKEN_TEXT.some((re) => re.test(s));
+}

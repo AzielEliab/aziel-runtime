@@ -5,6 +5,7 @@
  */
 
 import { anchorRefNow } from "./anchor.js";
+import { anchorForProofExport, buildReceiptProof, parseSeq, proofExportAuth } from "./receipt-proof.js";
 import { contextOf, currentSchemaHash, expectSpecOf, guardToolCall, verdictOf } from "./receipt-guard.js";
 import { digestText, newSessionId, SESSION_ID_RE } from "./session-core.js";
 import { RUNTIME_VERSION } from "./runtime-api.js";
@@ -120,7 +121,6 @@ function gateSessionMutate(request, env, json) {
   return null;
 }
 
-/** Runtime-computed additive receipt fields. Callers never supply the anchor or schema hash. */
 function additiveForSession(_body) {
   const anchor = anchorRefNow();
   const schema_hash = currentSchemaHash();
@@ -186,7 +186,7 @@ export async function handleSessionRequest(request, env, deps) {
     return json(
       {
         error: "not a session route",
-        hint: "POST /v1/session/open  POST /v1/session/{id}/policy  POST /v1/session/{id}/exec  GET /v1/session/{id}/receipt  GET /v1/session/{id}/receipts  GET /v1/session/{id}/tip  POST /v1/session/{id}/tip  POST /v1/session/{id}/party  POST /v1/session/{id}/counterparty  POST /v1/session/{id}/probe  POST /v1/session/{id}/aer  GET /v1/session/{id}/aer  POST /v1/session/{id}/change  POST /v1/session/{id}/audit  POST /v1/session/{id}/stale  POST /v1/session/{id}/revoke  POST /v1/session/{id}/stop  GET /v1/session/{id}/spec  POST /v1/session/{id}/pause  POST /v1/session/{id}/resume  POST /v1/session/{id}/close",
+        hint: "POST /v1/session/open  POST /v1/session/{id}/policy  POST /v1/session/{id}/exec  GET /v1/session/{id}/receipt  GET /v1/session/{id}/receipts  GET /v1/session/{id}/proof  GET /v1/session/{id}/tip  POST /v1/session/{id}/tip  POST /v1/session/{id}/party  POST /v1/session/{id}/counterparty  POST /v1/session/{id}/probe  POST /v1/session/{id}/aer  GET /v1/session/{id}/aer  POST /v1/session/{id}/change  POST /v1/session/{id}/audit  POST /v1/session/{id}/stale  POST /v1/session/{id}/revoke  POST /v1/session/{id}/stop  GET /v1/session/{id}/spec  POST /v1/session/{id}/pause  POST /v1/session/{id}/resume  POST /v1/session/{id}/close",
       },
       404,
       extra ? extra(path) : {},
@@ -220,6 +220,44 @@ export async function handleSessionRequest(request, env, deps) {
   }
   if ((action === "receipt" || action === "receipts") && request.method === "GET") {
     return copyJson(await stubFetch(env, id, action, { method: "GET" }), json);
+  }
+  if (action === "proof" && request.method === "GET") {
+    const noStore = { "cache-control": "no-store" };
+    const auth = proofExportAuth(request, env);
+    if (!auth.ok) return json(auth.body, auth.status, noStore);
+    let body;
+    try {
+      const res = await stubFetch(env, id, "proof", { method: "GET" });
+      body = await res.json();
+      if (!res.ok) return json(body, res.status, noStore);
+    } catch {
+      return json({ ok: false, live: false, code: "PROOF-NOT-FOUND", error: "session proof could not be read" }, 404, noStore);
+    }
+    const seq = url.searchParams.get("seq");
+    const hash = url.searchParams.get("hash");
+    if (seq != null && seq !== "" && parseSeq(seq) == null) {
+      return json({ ok: false, live: false, code: "PROOF-BAD-QUERY", error: "seq must be a strict integer starting at 1" }, 400, noStore);
+    }
+    if (hash != null && hash !== "" && !/^[a-f0-9]{64}$/.test(hash)) {
+      return json({ ok: false, live: false, code: "PROOF-BAD-QUERY", error: "hash must be 64 hex characters" }, 400, noStore);
+    }
+    const { storeFor } = await import("./chainlock/store.js");
+    const store = env && (env.CHAINLOCK || env.__aziel_chainlock) ? storeFor(env) : null;
+    const covered = await anchorForProofExport(body, { store });
+    if (!covered.ok) return json({ ok: false, live: false, code: covered.code, error: covered.error }, covered.status, noStore);
+    const built = await buildReceiptProof({
+      receipts: body.receipts,
+      seq,
+      hash,
+      chain_id: id,
+      sealed: true,
+      anchor: covered.anchor,
+      tip: covered.tip,
+      witness: covered.witness,
+      witnessAuthority: "runtime",
+    });
+    if (!built.ok) return json({ ok: false, live: false, code: built.code, error: built.error }, built.status || 400, noStore);
+    return json({ ok: true, live: false, bundle: built.bundle }, 200, noStore);
   }
   if (action === "tip" && request.method === "GET") {
     return copyJson(await stubFetch(env, id, "tip", { method: "GET" }), json);
