@@ -32,6 +32,7 @@ import { MESH_SLUG, runMeshOp } from "../mesh.js";
 import { arkFirewall, arkKeysFor } from "../account/firewall.js";
 import { ARK_ACCOUNT_OPS, runArkAccountOp } from "../account/ops.js";
 import { azGeneratorCallRefuse, isAzGeneratorHallucSlug } from "../redline.js";
+import { scopeReceiptFields } from "../tool-scope.js";
 import {
   FG_GATE_REFUSE,
   FG_HALLUC_TOOL,
@@ -98,7 +99,7 @@ function gateView(gate) {
   };
 }
 
-async function refuse({ code, name, slug, op, message, gate, extra }) {
+async function refuse({ code, name, slug, op, message, gate, extra, mcpTool }) {
   const pinReceipt = extra && extra.refusal_receipt && typeof extra.refusal_receipt.hash === "string" ? extra.refusal_receipt.hash : null;
   const { tip } = await appendLedger({
     asked: true,
@@ -107,6 +108,7 @@ async function refuse({ code, name, slug, op, message, gate, extra }) {
     name: name || slug || null,
     op: op || null,
     gate: gate && gate.final_state,
+    ...scopeReceiptFields(mcpTool || "fraggate_call"),
     // RIB-073: hash of the sealed refusal, only when this refuse is a pin refusal.
     ...(pinReceipt ? { mcp_pin_receipt: pinReceipt } : {}),
   });
@@ -182,6 +184,7 @@ async function accept({ name, slug, op, result, gate, engine, env = null, regist
     gate: gate && gate.final_state,
     ...server,
     ...model,
+    ...scopeReceiptFields("fraggate_call"),
   });
   return {
     ok: true,
@@ -939,6 +942,7 @@ async function namedDecisiongateBody(payload, env) {
     gate: state || null,
     ...(await serverProvenance({ env, tool: "DecisionGATE", slug: "decisiongate", engine_digest: local && local.engine_digest ? local.engine_digest : null })),
     ...model,
+    ...scopeReceiptFields("decisiongate_check"),
   });
   return {
     ok: true,
@@ -992,6 +996,7 @@ async function libraryLookupBody(src, env) {
       name: "Aziel Digital Library",
       slug: "aziel-corpus",
       op,
+      mcpTool: "library_lookup",
       message: `library_lookup is read-only. Allowed ops: search, example, skill.`,
     });
   }
@@ -1019,6 +1024,7 @@ async function libraryLookupBody(src, env) {
     gate: "read-only",
     ...(await serverProvenance({ env, tool: "Aziel Digital Library", slug: "aziel-corpus", engine_digest: local && local.engine_digest ? local.engine_digest : null })),
     ...model,
+    ...scopeReceiptFields("library_lookup"),
   });
   return {
     ok: true,

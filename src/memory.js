@@ -38,6 +38,7 @@ import { isTruthyFlag } from "./mcp-safeguard.js";
 import { isOperator } from "./packed-catalog.js";
 import { advance as roseAdvance, ensureTip, tipOf } from "./roseclock/engine.js";
 import { canonicalize, sha256Hex } from "./session-core.js";
+import { routePath } from "./route-path.js";
 import {
   CALIBRATION_MANIFEST_VERSION,
   classifyUseCase,
@@ -1052,7 +1053,7 @@ export async function feedCalibratedCards(env, query, useCase) {
 
 export async function dispatchMemoryHttp(method, pathname, payload, env, request) {
   const m = String(method || "GET").toUpperCase();
-  const path = String(pathname || "").split("?")[0].replace(/\/+$/, "") || "/";
+  const path = routePath(pathname);
   const postOps = {
     "/v1/memory/observe": "observe",
     "/v1/memory/resolve": "resolve",
