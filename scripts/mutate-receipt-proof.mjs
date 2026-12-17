@@ -65,6 +65,7 @@ const mutants = [
   ["taint", "if (basicCredential(s) || bearerCredential(s)) return true;\n  return TOKEN_TEXT", "return TOKEN_TEXT"],
   ["taint", "if (token.length < 8 || token.length % 4 !== 0) continue;", "if (false) continue;"],
   ["taint", "if (looksLikeWord(token)) continue;", ""],
+  ["taint", "return ORDINARY_WORDS.has(token);", "return true;"],
   ["taint", "if (gluedScheme(text, match.index) || !looksLikeWord(token)) return true;", "if (!looksLikeWord(token)) return true;"],
   ["taint", "if (gluedScheme(text, match.index)) {\n      if (token.length >= 4) return true;", "if (false) {\n      if (token.length >= 4) return true;"],
   ["taint", "/\\bghs_[a-z0-9]{8,}\\b/,", "/(?!)/,"],
@@ -106,8 +107,10 @@ const mutants = [
   ["proof", 'paths: ["buildattest.authorizationeffective"]', 'paths: ["buildattest.authorizationeffective", "authorizationeffective"]'],
   ["proof", 'paths: ["buildattest.authorizationepoch"]', 'paths: ["buildattest.authorizationepoch", "authorizationepoch"]'],
   ["proof", 'paths: ["payload.intent.credentialbaseline"]', 'paths: ["payload.intent.credentialbaseline", "credentialbaseline"]'],
+  ["proof", 'paths: ["payload.intent.credentialbaseline"]', 'paths: ["payload.intent.credentialbaseline", "payload.intent.x.credentialbaseline"]'],
   ["proof", 'paths: ["payload.intent.credentialanomaly"]', 'paths: ["payload.intent.credentialanomaly", "credentialanomaly"]'],
   ["proof", 'paths: ["payload.lastlogin", "payload.result.lastlogin"]', 'paths: ["payload.lastlogin", "payload.result.lastlogin", "lastlogin"]'],
+  ["proof", 'paths: ["payload.lastlogin", "payload.result.lastlogin"]', 'paths: ["payload.lastlogin", "payload.result.lastlogin", "buildattest.lastlogin"]'],
   ["proof", 'paths: ["payload.loginat", "payload.result.loginat"]', 'paths: ["payload.loginat", "payload.result.loginat", "loginat"]'],
 ];
 

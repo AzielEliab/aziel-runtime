@@ -326,6 +326,8 @@ ok(redactRecord({ payload: { credential_baseline: baseline } }).payload.credenti
 ok(redactRecord({ payload: { credential_anomaly: anomalyOk } }).payload.credential_anomaly == null, "credential_anomaly rejects a wrong parent");
 ok(redactRecord({ payload: { note: { last_login: loginTime } } }).payload.note.last_login == null, "last_login rejects a wrong parent");
 ok(redactRecord({ payload: { note: { login_at: loginTime } } }).payload.note.login_at == null, "login_at rejects a wrong parent");
+ok(redactRecord({ build_attest: { last_login: loginTime } }).build_attest.last_login == null, "last_login is not under build_attest");
+ok(redactRecord({ payload: { intent: { x: { credential_baseline: baseline } } } }).payload.intent.x.credential_baseline == null, "credential_baseline is not under an extra intent key");
 ok(hasTokenText(jwt) && hasTokenText("ghp_abcdefghijklmnopqrst") && hasTokenText("github_pat_11AAAAAAA") && hasTokenText("gho_aaaaaaaa") && hasTokenText("glpat-aaaaaaaa") && hasTokenText("sk_live_ab") && hasTokenText("SK_LIVE_ab") && hasTokenText("-----BEGIN PRIVATE KEY-----") && hasTokenText("----BEGIN RSA PRIVATE KEY----"), "token text covers the extra prefixes");
 ok(hasTokenText("bearer aaaaaaaa") && hasTokenText("BEARER aaaaaaaa") && hasTokenText("Basic dG9rZW4=") && hasTokenText("ghp_\u200babcdefghijklmnopqrst") && hasTokenText("\uFF47hp_abcdefghijklmnopqrst"), "token text folds case and format characters");
 ok(hasTokenText("-----BEGIN PUBLIC KEY-----") === false && hasTokenText("----BEGIN PUBLIC KEY----") === false, "public key headers stay");
@@ -352,6 +354,22 @@ ok(hasTokenText("Basic dXNlcjpwYXNz") === true, "a basic credential without padd
 ok(hasTokenText("the bearer of this note") === false && hasTokenText("bearer rotation planned") === false && hasTokenText("bearer accepted") === false, "ordinary bearer prose stays");
 ok(hasTokenText("a certificate for the lab") === false, "ordinary certificate prose stays");
 ok(hasTokenText("basic aaaaaaaa") === true && hasTokenText("basic " + "a".repeat(10)) === true && hasTokenText("basic " + "a".repeat(14)) === true, "opaque letter basic tokens are refused");
+const opaquePhrases = [
+  "bearer deadbeef",
+  "bearer deadbeefcafebabe",
+  "bearer cafebabecafebabe",
+  "bearer facadefacade",
+  "bearer secretpassword",
+  "Bearer SuperSecretToken",
+  "bearer letmeinplease",
+  "bearer qwertyuiop",
+  "bearer correcthorsebattery",
+  "bearer cafebabe",
+  "Bearer huntersecret",
+  "bearer correcthorsebatterystaple",
+  "basic deadbeefcafe",
+];
+for (const phrase of opaquePhrases) ok(hasTokenText(phrase) === true, "refuses " + phrase);
 ok(hasTokenText("xbearer aaaaaaaa") === true && hasTokenText("XBearer aaaaaaaa") === true && hasTokenText("mybearer accepted") === true && hasTokenText("1bearer aaaaaaaa") === true && hasTokenText("_bearer accepted") === true, "glued bearer prefixes are refused");
 ok(hasTokenText("xbasic dG9rZW4=") === true && hasTokenText("xbasic auth") === true, "glued basic prefixes are refused");
 ok(hasTokenText("-----BEGIN CERTIFICATE-----") === true, "a certificate header is refused");
@@ -620,6 +638,21 @@ ok(authUsedExport.ok === true && JSON.stringify(authUsedExport.bundle).includes(
 const passwordProse = await rechain(["alpha", "basic password for the lab", "gamma"]);
 const passwordExport = await buildReceiptProof({ receipts: passwordProse, seq: "2", sealed: true, tip: tipOf(passwordProse), anchor: ANCHOR });
 ok(passwordExport.ok === true && JSON.stringify(passwordExport.bundle).includes("basic password for the lab"), "basic password for the lab exports");
+for (const phrase of opaquePhrases) {
+  const noted = await rechain(["alpha", phrase, "gamma"]);
+  const notedExport = await buildReceiptProof({ receipts: noted, seq: "2", sealed: true, tip: tipOf(noted), anchor: ANCHOR });
+  ok(notedExport.ok === false && notedExport.code === "PROOF-REDACT" && !JSON.stringify(notedExport).includes(phrase), "note refuses " + phrase);
+  let prev = ZERO_HASH;
+  const held = [];
+  for (const payload of [{ note: "alpha" }, { labels: [phrase], auth_note: phrase }, { note: "gamma" }]) {
+    const partial = { kind: "aziel-runtime.receipt", seq: held.length + 1, prev_hash: prev, event: "note", payload };
+    partial.hash = await chainHash(partial);
+    held.push(partial);
+    prev = partial.hash;
+  }
+  const heldExport = await buildReceiptProof({ receipts: held, seq: "2", sealed: true, tip: tipOf(held), anchor: ANCHOR });
+  ok(heldExport.ok === false && heldExport.code === "PROOF-REDACT" && !JSON.stringify(heldExport).includes(phrase), "array and auth_note refuse " + phrase);
+}
 const bearerProse = await rechain(["alpha", "the bearer of this note", "gamma"]);
 const bearerProseExport = await buildReceiptProof({ receipts: bearerProse, seq: "2", sealed: true, tip: tipOf(bearerProse), anchor: ANCHOR });
 ok(bearerProseExport.ok === true && JSON.stringify(bearerProseExport.bundle).includes("the bearer of this note"), "ordinary bearer prose exports");
@@ -727,12 +760,12 @@ async function http(path, init = {}) {
   return { status: res.status, data: await res.json(), cache: res.headers.get("cache-control") };
 }
 const operator = { authorization: "Bearer proof-operator-token" };
-const opened = await http("/v1/session/open", { method: "POST", body: "{}", headers: operator });
+const opened = await http("/v1/session/open", { method: "POST", body: "{\"confirm\":true}", headers: operator });
 ok(opened.status === 200 && opened.data.session && opened.data.session.id, "session opens");
 const sid = opened.data.session.id;
 const unsealed = await http(`/v1/session/${sid}/proof?seq=1`);
 ok(unsealed.status === 409 && unsealed.data.code === "PROOF-HEAD-UNSEALED" && unsealed.cache === "no-store", "http refuses an unsealed head");
-const closed = await http(`/v1/session/${sid}/close`, { method: "POST", body: "{}", headers: operator });
+const closed = await http(`/v1/session/${sid}/close`, { method: "POST", body: "{\"confirm\":true}", headers: operator });
 ok(closed.status === 200, "session seals");
 const uncovered = await http(`/v1/session/${sid}/proof?seq=1`);
 ok(uncovered.status === 409 && uncovered.data.code === "PROOF-WITNESS-UNCOVERED" && uncovered.cache === "no-store", "http does not cite an uncovered witness");

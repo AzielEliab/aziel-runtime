@@ -268,18 +268,26 @@ const TOKEN_TEXT = Object.freeze([
   /\bxox[baprs]-[a-z0-9-]{10,}/,
 ]);
 
-/** Letters with a vowel and a consonant, and no run of three identical letters. */
+/** Known ordinary words. A letters-only token is prose only when it is one of these. */
+const ORDINARY_WORDS = new Set([
+  "a", "about", "accepted", "after", "again", "all", "already", "also", "always",
+  "an", "and", "another", "any", "are", "as", "at", "auth", "be", "because",
+  "been", "before", "being", "but", "by", "can", "change", "changed", "for",
+  "from", "further", "has", "have", "here", "if", "in", "into", "is", "it",
+  "its", "just", "keep", "kept", "lab", "later", "like", "local", "made",
+  "make", "many", "may", "more", "most", "must", "need", "needed", "next",
+  "no", "not", "note", "now", "of", "on", "once", "only", "or", "ordinary",
+  "other", "our", "out", "over", "password", "planned", "please", "public",
+  "rather", "ready", "really", "rotation", "same", "setup", "should", "so",
+  "some", "soon", "still", "such", "than", "that", "the", "their", "them",
+  "then", "there", "these", "they", "this", "those", "through", "to", "today",
+  "under", "until", "up", "used", "using", "was", "we", "were", "what", "when",
+  "where", "which", "while", "will", "with", "within", "without", "would",
+  "you", "your",
+]);
+
 function looksLikeWord(token) {
-  if (!/^[a-z]+$/.test(token)) return false;
-  if (/(.)\1{2,}/.test(token)) return false;
-  let sequential = token.length >= 4;
-  for (let i = 1; i < token.length; i++) {
-    if (token.charCodeAt(i) !== token.charCodeAt(i - 1) + 1) sequential = false;
-  }
-  if (sequential) return false;
-  let vowels = 0;
-  for (const ch of token) if ("aeiou".includes(ch)) vowels += 1;
-  return vowels > 0 && vowels < token.length;
+  return ORDINARY_WORDS.has(token);
 }
 
 function gluedScheme(text, index) {

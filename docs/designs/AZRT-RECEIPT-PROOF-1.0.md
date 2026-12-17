@@ -52,6 +52,10 @@ Redaction of secret-shaped text is a pattern list, not a guarantee that every se
 
 A whole word basic or bearer followed by an ordinary word still exports. That includes "bearer rotation planned", "bearer accepted", "basic auth used", "basic setup for the lab", and "basic password for the lab". An opaque token, a glued prefix such as xbearer or xbasic, and a certificate PEM header still refuse the export. An allowed receipt field stays only at its own path.
 
+## 2026-12-17 known words
+
+An ordinary word after basic or bearer is one from a fixed list, including rotation, accepted, password, setup, and auth. A letters-only token that is not on that list still refuses, including hex-like and passphrase-like tokens, and including when that text is in an array or under `auth_note`.
+
 ## Honest limit
 
 Internal consistency is not publication. A pass without an independent head value does not show that a third party published that anchor, and it does not show the original entry was honest.
