@@ -400,7 +400,52 @@ const separatorPhrases = [
   ["basic correcthorsebatterystaple", "correcthorsebatterystaple"],
   ["basic auth deadbeefcafe", "deadbeefcafe"],
 ];
+const tokenMark = "deadbeefcafebabe";
+const basicMark = "deadbeefcafe";
+const sepChars = [
+  "\u2192", "\u2014", "\u2013", "\u00b7", "\u2022",
+  "\u201c", "\u201d", "\u2018", "\u2019", "\u00ab", "\u00bb",
+  "#", "*", "%", "!", "?", ".", "@", "&", "\u2026",
+  "\u00ad", "\u200e", "\u200f",
+  "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+  "\u2066", "\u2067", "\u2068", "\u2069", "\u2062",
+  "\u034f", "\u180b",
+];
+for (const sep of sepChars) {
+  separatorPhrases.push(["bearer" + sep + tokenMark, tokenMark]);
+  separatorPhrases.push(["bearer" + sep + " " + tokenMark, tokenMark]);
+  separatorPhrases.push(["basic" + sep + basicMark, basicMark]);
+  separatorPhrases.push(["basic" + sep + " " + basicMark, basicMark]);
+}
+for (const sep of ["%20", "&nbsp;"]) {
+  separatorPhrases.push(["bearer" + sep + tokenMark, tokenMark]);
+  separatorPhrases.push(["basic" + sep + basicMark, basicMark]);
+}
+separatorPhrases.push(
+  ["bearer! " + tokenMark, tokenMark],
+  ["bearer. " + tokenMark, tokenMark],
+  ["bearer rotation \u2014 " + tokenMark, tokenMark],
+  ["bearer the \u2014 " + tokenMark, tokenMark],
+  ["bearer accepted \u2014 secretpassword", "secretpassword"],
+  ["\u0412earer " + tokenMark, tokenMark],
+  ["\u0432earer " + tokenMark, tokenMark],
+  ["\u03b2earer " + tokenMark, tokenMark],
+  ["b\u1d07arer " + tokenMark, tokenMark],
+  ["\u0299earer " + tokenMark, tokenMark],
+  ["bea\u0280er " + tokenMark, tokenMark],
+  ["basi\u1d04 " + basicMark, basicMark],
+  ["\u03b2asic " + basicMark, basicMark],
+  ["bearer abc123", "abc123"],
+  ["bearer 12345", "12345"],
+  ["bearer a1b2c3", "a1b2c3"],
+  ["bearer the abc123", "abc123"],
+  ["bearer the 12345", "12345"],
+  ["bearer the a1b2c3", "a1b2c3"],
+  ["bearer the qwertyui", "qwertyui"],
+  ["bearer rotation qwertyui", "qwertyui"],
+);
 for (const [phrase] of separatorPhrases) ok(hasTokenText(phrase) === true, "refuses " + phrase);
+ok(hasTokenText("bearer the qwertyu") === false, "later token of length 7 stays prose");
 const ordinaryPhrases = [
   "bearer rotation planned",
   "bearer accepted",
@@ -411,7 +456,38 @@ const ordinaryPhrases = [
   "bearer token rotated",
   "bearer tokens rotate weekly",
   "bearer header missing",
+  "bearer rotation planned.",
+  "bearer token rotated.",
+  "bearer accepted.",
+  "bearer header missing.",
+  "bearer: rotation planned.",
+  "bearer token expired yesterday",
+  "Bearer rotation planned for Friday",
+  "the bearer of this note is Alice",
+  "the bearer is the holder of the note",
+  "the bearer of this bond may redeem it",
+  "bearer shares",
+  "basic needs and wants",
+  "bearer the qwertyu",
 ];
+const proseStems = [
+  "bearer rotation planned",
+  "bearer token rotated",
+  "bearer accepted",
+  "bearer header missing",
+  "bearer: rotation planned",
+];
+for (const stem of proseStems) {
+  ordinaryPhrases.push(stem + "...", stem + "\u2026", stem + "-ish", stem + "/");
+}
+ordinaryPhrases.push(
+  "bearer rotation/planned",
+  "bearer token/rotated",
+  "bearer header/missing",
+  "bearer: rotation/planned",
+  "bearer%20rotation planned",
+  "bearer&nbsp;rotation planned",
+);
 for (const phrase of ordinaryPhrases) ok(hasTokenText(phrase) === false, "ordinary stays " + phrase);
 ok(hasTokenText("bearer: rotation planned") === false && hasTokenText("bearer, accepted") === false && hasTokenText("basic: setup for the lab") === false && hasTokenText("basic: password for the lab") === false && hasTokenText("b\u0435arer rotation planned") === false && hasTokenText("bearer\u200brotation planned") === false, "separators do not refuse ordinary prose");
 ok(hasTokenText("xbearer aaaaaaaa") === true && hasTokenText("XBearer aaaaaaaa") === true && hasTokenText("mybearer accepted") === true && hasTokenText("1bearer aaaaaaaa") === true && hasTokenText("_bearer accepted") === true, "glued bearer prefixes are refused");

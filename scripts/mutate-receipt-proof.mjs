@@ -63,7 +63,7 @@ const mutants = [
   ["taint", "/\\bghp_[a-z0-9]{8,}\\b/,", "/(?!)/,"],
   ["taint", ".replace(/\\p{M}/gu, \"\")\n    .toLowerCase();", ".replace(/\\p{M}/gu, \"\");"],
   ["taint", "return /^[a-z]+$/u.test(token) && !looksLikeWord(token);", "return false;"],
-  ["taint", ".replace(/(bearer|basic)[\\u200b\\u200c\\u200d\\u2060\\u180e\\ufeff]+/g, (m, scheme) => scheme + \" \".repeat(m.length - scheme.length))\n", ""],
+  ["taint", ".replace(/(bearer|basic)\\p{Cf}+/gu, (m, scheme) => scheme + \" \".repeat(m.length - scheme.length))\n", ""],
   ["taint", "if (basicCredential(s) || bearerCredential(s)) return true;\n  return TOKEN_TEXT", "return TOKEN_TEXT"],
   ["taint", "if (token.length < 8 || token.length % 4 !== 0) continue;", "if (false) continue;"],
   ["taint", "if (looksLikeWord(token)) continue;", ""],

@@ -13,8 +13,9 @@ export const CONFUSABLE = Object.freeze({
   "\u0430": "a", "\u0435": "e", "\u0456": "i", "\u0457": "i", "\u0455": "s",
   "\u0442": "t", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y",
   "\u04cf": "l", "\u0131": "i", "\u026a": "i", "\u029f": "l", "\u2113": "l",
-  "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u03af": "i", "\u03bf": "o",
-  "\u03c1": "p", "\u03c4": "t", "\u043d": "h", "\u04bb": "h",
+  "\u03b1": "a", "\u03b2": "b", "\u03b5": "e", "\u03b9": "i", "\u03af": "i", "\u03bf": "o",
+  "\u03c1": "p", "\u03c4": "t", "\u0432": "b", "\u043d": "h", "\u04bb": "h",
+  "\u0299": "b", "\u0280": "r", "\u1d04": "c", "\u1d07": "e",
 });
 
 const EXACT = new Set([
@@ -270,20 +271,20 @@ const TOKEN_TEXT = Object.freeze([
 
 /** Known ordinary words. A letters-only token is prose only when it is one of these. */
 const ORDINARY_WORDS = new Set([
-  "a", "about", "accepted", "after", "again", "all", "already", "also", "always",
+  "a", "about", "accepted", "after", "again", "alice", "all", "already", "also", "always",
   "an", "and", "another", "any", "are", "as", "at", "auth", "be", "because",
-  "been", "before", "being", "but", "by", "can", "change", "changed", "for",
-  "from", "further", "has", "have", "header", "here", "if", "in", "into", "is", "it",
+  "been", "before", "being", "bond", "but", "by", "can", "change", "changed", "expired", "for",
+  "friday", "from", "further", "has", "have", "header", "here", "holder", "if", "in", "into", "is", "ish", "it",
   "its", "just", "keep", "kept", "lab", "later", "like", "local", "made",
-  "make", "many", "may", "missing", "more", "most", "must", "need", "needed", "next",
+  "make", "many", "may", "missing", "more", "most", "must", "need", "needed", "needs", "next",
   "no", "not", "note", "now", "of", "on", "once", "only", "or", "ordinary",
   "other", "our", "out", "over", "password", "planned", "please", "public",
-  "rather", "ready", "really", "rotate", "rotated", "rotation", "same", "setup", "should", "so",
+  "rather", "ready", "really", "redeem", "rotate", "rotated", "rotation", "same", "setup", "shares", "should", "so",
   "some", "soon", "still", "such", "than", "that", "the", "their", "them",
   "then", "there", "these", "they", "this", "those", "through", "to", "today", "token", "tokens",
-  "under", "until", "up", "used", "using", "was", "we", "were", "weekly", "what", "when",
+  "under", "until", "up", "used", "using", "wants", "was", "we", "were", "weekly", "what", "when",
   "where", "which", "while", "will", "with", "within", "without", "would",
-  "you", "your",
+  "yesterday", "you", "your",
 ]);
 
 function looksLikeWord(token) {
@@ -299,7 +300,7 @@ function gluedScheme(text, index) {
 }
 
 function isOpenSep(ch) {
-  return /[\s:;=,"'`()<>\[\]{}|\\]/u.test(ch);
+  return /[\s=<>|`]/u.test(ch) || /\p{P}/u.test(ch) || /[\u2190-\u21FF]/u.test(ch);
 }
 
 function isCloser(ch) {
@@ -326,17 +327,39 @@ function readTokens(text, start, tokenChar) {
 }
 
 function basicTokenChar(ch) {
-  return /[a-z0-9+/=]/u.test(ch);
+  return /[a-z0-9+=]/u.test(ch);
 }
 
 function bearerTokenChar(ch) {
-  return /[a-z0-9\-._~+/]/u.test(ch);
+  return /[a-z0-9\-._~+]/u.test(ch);
 }
 
+/** Sentence punctuation and a trailing -ish are not part of the word. */
+function canonToken(token) {
+  let t = token;
+  let prev;
+  do {
+    prev = t;
+    t = t.replace(/\.+$/u, "").replace(/-ish$/u, "");
+  } while (t !== prev);
+  return t;
+}
+
+function hexLike(token) {
+  return token.length >= 7 && /^[a-f0-9]+$/u.test(token) && /[a-f]/u.test(token);
+}
+
+function digitOrSymbol(token) {
+  return /[^a-z]/u.test(token);
+}
+
+/** A later token. The length limit is 8: a non-word of that length is a credential. */
 function bearerLater(token) {
-  if (looksLikeWord(token)) return false;
-  if (unknownLetterToken(token)) return true;
-  return token.length >= 8;
+  const t = canonToken(token);
+  if (!t || looksLikeWord(t)) return false;
+  if (hexLike(t)) return true;
+  if (t.length < 8 && digitOrSymbol(t)) return true;
+  return t.length >= 8;
 }
 
 /** A Basic credential is base64 or a letters-only token, not a known word after "basic". */
@@ -348,14 +371,18 @@ function basicCredential(text) {
     if (after < text.length && /[a-z0-9_]/u.test(text[after])) continue;
     const tokens = readTokens(text, after, basicTokenChar);
     if (!tokens.length) continue;
-    let token = tokens[0];
+    let token = canonToken(tokens[0]);
+    if (!token) continue;
     if (gluedScheme(text, match.index)) {
       if (token.length >= 4) return true;
       continue;
     }
     for (token of tokens) {
+      token = canonToken(token);
+      if (!token) continue;
       if (looksLikeWord(token)) continue;
-      if (unknownLetterToken(token)) return true;
+      if (unknownLetterToken(token) && token.length >= 8) return true;
+      if (hexLike(token)) return true;
       if (token.length === 8 || token.length === 10 || token.length === 14) return true;
       if (token.length < 8 || token.length % 4 !== 0) continue;
       if (!/^(?:[a-z0-9+/]{4}|[a-z0-9+/]{3}=|[a-z0-9+/]{2}==)+$/.test(token)) continue;
@@ -374,12 +401,20 @@ function bearerCredential(text) {
     if (after < text.length && /[a-z0-9_]/u.test(text[after])) continue;
     const tokens = readTokens(text, after, bearerTokenChar);
     if (!tokens.length) continue;
-    const token = tokens[0];
+    const token = canonToken(tokens[0]);
+    if (!token) continue;
     if (token.length < 8) {
-      if (unknownLetterToken(token)) return true;
+      if (hexLike(token) || digitOrSymbol(token)) return true;
     } else if (gluedScheme(text, match.index) || !looksLikeWord(token)) return true;
+    let run = unknownLetterToken(token) ? 1 : 0;
     for (let i = 1; i < tokens.length; i += 1) {
+      const later = canonToken(tokens[i]);
+      if (!later) continue;
       if (bearerLater(tokens[i])) return true;
+      if (unknownLetterToken(later)) {
+        run += 1;
+        if (run >= 4) return true;
+      } else run = 0;
     }
   }
   return false;
@@ -394,7 +429,9 @@ function foldConfusables(text) {
 /** Invisible separators after the scheme become spaces. Other format characters drop. */
 function foldSchemeSeparators(text) {
   return text
-    .replace(/(bearer|basic)[\u200b\u200c\u200d\u2060\u180e\ufeff]+/g, (m, scheme) => scheme + " ".repeat(m.length - scheme.length))
+    .replace(/%20/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/(bearer|basic)\p{Cf}+/gu, (m, scheme) => scheme + " ".repeat(m.length - scheme.length))
     .replace(/\p{Cf}/gu, "")
     .replace(/[\u{E0000}-\u{E007F}]/gu, "");
 }
@@ -469,6 +506,7 @@ export function hasTokenText(text) {
   const prepared = String(text || "")
     .normalize("NFKC")
     .normalize("NFKD")
+    .replace(/[\u034F\u180B]/g, " ")
     .replace(/\p{M}/gu, "")
     .toLowerCase();
   const s = foldSchemeSeparators(foldConfusables(prepared));

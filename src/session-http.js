@@ -163,6 +163,7 @@ function gateSessionMutate(request, env, json) {
   return null;
 }
 
+/** Runtime-computed additive receipt fields. Callers never supply the anchor or schema hash. */
 function additiveForSession(_body) {
   const anchor = anchorRefNow();
   const schema_hash = currentSchemaHash();
