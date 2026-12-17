@@ -52,6 +52,7 @@ import {
   applyRevoke,
   applyStale,
   applyStop,
+  applyVerify,
   canonicalize,
   commitExec,
   digestText,
@@ -1011,6 +1012,23 @@ async function commitPlain(session, when, payload) {
   await applyCounterparty(acted, "2026-12-02T21:50:03.000Z", { issuer: "other-lab", statement: "the deploy landed", act_receipt_hash: act.hash });
   await applyProbe(acted, "2026-12-02T21:50:04.000Z", { deliberately_wrong: true, premise: "the button is the form" });
   await applyAer(acted, "2026-12-02T21:50:05.000Z", { act_receipt_hash: act.hash }, "https://rt.example");
+  const named = await recordIntent(acted, {
+    slug: "azclce",
+    op: "score",
+    payload: { note: "named" },
+    payloadText: "{\"note\":\"named\"}",
+    knownSlugs: new Set(["azclce"]),
+    writerId: "desk-writer",
+  }, "2026-12-02T21:50:05.500Z");
+  const namedExec = await commitExec(acted, {
+    intent: named.intent,
+    status: 200,
+    latencyMs: 1,
+    requestDigest: "a",
+    responseDigest: "b",
+    engine: { mode: "local", true_engine_runtime: true, engine_digest: "ab".repeat(32), engine_slug: "azclce", engine_op: "score", ran_in: "aziel-runtime" },
+  }, "2026-12-02T21:50:05.500Z");
+  await applyVerify(acted, "2026-12-02T21:50:06.000Z", { target_receipt_hash: namedExec.hash, verifier_id: "lab-b", verifier_tier: "open" });
   note(acted.receipts);
   await exportChain(acted.receipts, "acts");
   const writers = [...new Set([...read("src/session-core.js").matchAll(/appendReceipt\(\s*session,\s*"([a-z_]+)"/g), ...read("src/resume-anchor.js").matchAll(/appendReceipt\(\s*session,\s*"([a-z_]+)"/g)].map((m) => m[1]))].sort();
