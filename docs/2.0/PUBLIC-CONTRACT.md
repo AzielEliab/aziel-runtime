@@ -147,7 +147,7 @@ Other public HTTP surfaces that stay in the contract:
 | `rate_fraggate_call_per_minute` | `240` |
 | `rate_fraggate_read_per_minute` | `360` |
 | `rate_mcp_per_minute` | `240` |
-| `token` | `required-on-privileged`. Privileged routes (session private state, tether push, lattice wrap) require the operator token in every configuration. `REQUIRE_TOKEN` does not reopen them. A missing `RUNTIME_TOKEN` fail-closes those routes. When `REQUIRE_TOKEN` is on and the secret is missing, `GET /v1/ready` is 503. Public read discovery and public FragGate call stay open. |
+| `token` | Read at serve time from `REQUIRE_TOKEN` (same reader as the session-mutate gate). Off, including a secret with the flag off: `optional-on-session-mutate`. On (`1` / `true` / `yes`): `required-on-session-mutate`. A missing `RUNTIME_TOKEN` still fail-closes `GET /v1/ready` (503). Public FragGate call stays open. |
 | `true_engine_slugs` / `engine_slugs` | catalog true-engine slugs |
 | `proxy_fallback_ops` | per-op only (see §6) |
 
@@ -230,3 +230,5 @@ Binding-only / unsupported isolate ops may still return `FG-LOCAL-ONLY` with mes
 - No flattening of `tools/list`.
 - No public SMTP, remote shell, VPN hop, deanonymize, Tor/phoenix, or unknown-tool fallback.
 - No invented OAuth IdP / Zenodo DOI / Framagit URL / Glama UUID / .
+
+Correction 2026-12-17: the earlier `token` row stays as written. `authoritySnapshot.token` is `required-on-privileged`. Privileged routes (session private state, tether push, lattice wrap) require the operator token in every configuration. `REQUIRE_TOKEN` does not reopen them. A missing `RUNTIME_TOKEN` fail-closes those routes. When `REQUIRE_TOKEN` is on and the secret is missing, `GET /v1/ready` is 503. Public read discovery and public FragGate call stay open. Identity Aziel Eliab only.
