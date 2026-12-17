@@ -246,6 +246,11 @@ export const CONFIRM_PROPS = Object.freeze({
     description:
       "Optional preview flag. When true, do not write and do not stamp a ledger tip. Allowlist, hallucination, stub, and local-only checks still run and return the same FragGate refuse code a confirm call would get. MCP-DRY-RUN is returned only when that call would have been allowed to proceed. confirm is consent, not tenant auth, and it does not upgrade shared public-demo isolation.",
   },
+  idempotency_key: {
+    type: "string",
+    description:
+      "Optional key for a side-effecting call. The runtime generates one when it is absent and stamps that same key on the intent receipt and the outcome receipt. A repeat of the same key is refused DUPLICATE-INTENT. After sent_no_ack the runtime reconciles before any new dispatch. Not a secret and not a bearer token.",
+  },
 });
 
 export const CONFIRM_PARAM_NOTE =
@@ -258,7 +263,7 @@ export const CONFIRM_PARAM_NOTE =
  */
 export function withConfirmProperties(schema) {
   const properties = { ...(schema.properties || {}), ...CONFIRM_PROPS };
-  const required = (schema.required || []).filter((key) => key !== "confirm" && key !== "dry_run");
+  const required = (schema.required || []).filter((key) => key !== "confirm" && key !== "dry_run" && key !== "idempotency_key");
   if (required.length) return { ...schema, properties, required };
   const next = { ...schema, properties };
   delete next.required;

@@ -30,6 +30,7 @@ import {
   semanticBridgeSkillMarkdown,
   semanticBridgeStatus,
 } from "../src/semantic-bridge.js";
+import { landCap7Shuffle } from "../src/cap7-shuffle.js";
 import { shouldIncrementUse } from "../src/uses.js";
 import { CRAWLER_LEAD_VERSION_RE, RUNTIME_ABSTRACT } from "../src/seo.js";
 
@@ -78,7 +79,8 @@ assert.equal(cite.resolves_to_hub, false);
 assert.equal(cite.design_of, "hub_designs");
 assert.equal(cite.inherit, "designs");
 assert.equal(cite.name_may_change, true);
-assert.equal(cite.canonical_hubs_immutable, true);
+assert.equal(cite.canonical_hubs_hash_linked, true);
+assert.equal(cite.canonical_hubs_immutable, undefined);
 assert.equal(cite.fifth_product, false);
 assert.deepEqual(cite.canonical_hubs.find((h) => h.host.includes("azielcorpuslibrary")).designs, [
   "azcorpus",
@@ -117,7 +119,11 @@ assert.equal(cite.az_domains.pool_size, 4);
 assert.equal(cite.az_domains.show, 1);
 assert.equal(cite.az_domains.policy, "shuffle-once");
 assert.equal(cite.az_domains.stand_alone, true);
-assert.equal(cite.az_domains.immutable_after_hub_down, true);
+assert.equal(cite.az_domains.tamper_evident_after_hub_down, true);
+assert.equal(cite.az_domains.immutable_after_hub_down, undefined);
+assert.equal(cite.az_domains.display.tamper_evident, false);
+assert.equal(cite.az_domains.display.immutable, undefined);
+assert.equal(JSON.stringify(cite).includes("immutable"), false);
 assert.equal(cite.az_domains.anchored_by, "live_nodes");
 assert.equal(cite.az_domains.icann_tld_az, false);
 assert.ok(cite.az_domains.pool.some((row) => row.display_name === "AZ.AzielEliab.AZ" && row.mirrors === "azieleliab.com"));
@@ -135,7 +141,8 @@ assert.equal(gen.body.code, "CAP7-CITE");
 assert.equal(gen.body.resolves_to_hub, false);
 assert.equal(gen.body.live_registrar, false);
 assert.equal(gen.body.name_may_change, true);
-assert.equal(gen.body.canonical_hubs_immutable, true);
+assert.equal(gen.body.canonical_hubs_hash_linked, true);
+assert.equal(gen.body.canonical_hubs_immutable, undefined);
 assert.equal(gen.body.fifth_product, false);
 assert.equal(gen.body.public_icann, false);
 
@@ -145,7 +152,8 @@ assert.equal(refused.body.ok, false);
 assert.equal(refused.body.code, "CAP7-CITE-ONLY");
 assert.equal(refused.body.mesh_get_never_enables, true);
 assert.equal(refused.body.name_may_change, true);
-assert.equal(refused.body.canonical_hubs_immutable, true);
+assert.equal(refused.body.canonical_hubs_hash_linked, true);
+assert.equal(refused.body.canonical_hubs_immutable, undefined);
 assert.equal(refused.body.fifth_product, false);
 assert.equal(refused.body.public_icann, false);
 
@@ -205,6 +213,11 @@ assert.equal(citeBody.semantic_bridge.resolves_to_hub, false);
 assert.equal(citeBody.semantic_bridge.design_of, "hub_designs");
 assert.equal(citeBody.semantic_bridge.inherit, "designs");
 assert.equal(citeBody.semantic_bridge.public_icann, false);
+assert.equal(citeBody.semantic_bridge.canonical_hubs_hash_linked, true);
+assert.equal(citeBody.semantic_bridge.canonical_hubs_immutable, undefined);
+assert.equal(citeBody.semantic_bridge.az_domains.tamper_evident_after_hub_down, true);
+assert.equal(citeBody.semantic_bridge.az_domains.immutable_after_hub_down, undefined);
+assert.equal(JSON.stringify(citeBody).includes("immutable"), false);
 assert.equal(citeBody.semantic_bridge.az_gen_live_registrar, false);
 assert.equal(citeBody.semantic_bridge.paths.miragegrid_bridge, `${MIRAGEGRID_WORKER_ORIGIN}/bridge`);
 assert.equal(citeBody.semantic_bridge.paths.mesh_az_generator, `${origin}/v1/mesh/az-generator`);
@@ -325,6 +338,30 @@ assert.match(citeDoc, /not\*\* aliases of the four ICANN hostnames/);
 
 const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 assert.match(readme, /resolves_to_hub: false/);
+
+const frozen = await landCap7Shuffle({ hubs_down: true, reshuffle: true });
+assert.equal(frozen.ok, false);
+assert.equal(frozen.injected, "tamper_evident");
+assert.notEqual(frozen.injected, "immutable");
+assert.match(frozen.message, /tamper-evident \(hash-linked\)/);
+assert.doesNotMatch(frozen.message, /immutable/);
+const rotated = await landCap7Shuffle({ hubs_down: true, rotate_display: true });
+assert.equal(rotated.injected, "tamper_evident");
+const shuffleSrc = await readFile(new URL("../src/cap7-shuffle.js", import.meta.url), "utf8");
+assert.match(shuffleSrc, /return "tamper_evident"/);
+assert.doesNotMatch(shuffleSrc, /return "immutable"/);
+assert.match(shuffleSrc, /injected: displayKind/);
+
+const rootLog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+const docsLog = await readFile(new URL("../docs/2.0/CHANGELOG.md", import.meta.url), "utf8");
+const nodeMesh = await readFile(new URL("../docs/NODE_MESH.md", import.meta.url), "utf8");
+assert.match(rootLog, /stand alone, immutable after hubs go down, anchored by live nodes/);
+assert.match(rootLog, /Canonical hubs immutable\./);
+assert.match(docsLog, /Canonical hubs immutable\./);
+assert.match(nodeMesh, /stand alone, immutable after hubs go down, live-node anchor/);
+assert.match(rootLog, /2026-12-10 correction/);
+assert.match(rootLog, /accurate term is tamper-evident \(hash-linked\)/);
+assert.match(rootLog, /`injected` changed from `immutable` to `tamper_evident`/);
 assert.match(readme, /ChatGPT \(GPT Actions \/ OpenAI\)/);
 
 console.log("ok Cap-7 semantic-bridge cite: inherit designs only, resolves_to_hub false, no ICANN aliases");

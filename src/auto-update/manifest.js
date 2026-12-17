@@ -21,6 +21,8 @@ export const UPDATE_CODES = Object.freeze({
   product: "UPDATE-PRODUCT", channel: "UPDATE-CHANNEL-REFUSED", sig: "UPDATE-SIG", downgrade: "UPDATE-DOWNGRADE", hash: "UPDATE-HASH",
   carrier: "UPDATE-CARRIER-ABSENT", state: "UPDATE-STATE", health: "UPDATE-HEALTH", ok: "UPDATE-OK",
   noRelease: "UPDATE-NO-RELEASE",
+  predecessor: "UPDATE-PREDECESSOR",
+  servedUnsigned: "UPDATE-SERVED-UNSIGNED",
 });
 /** Safe artifact filename: no slashes, no "..", no leading or trailing dot, no Windows reserved device name. */
 export const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -38,6 +40,7 @@ export function parseManifestJson(text) {
 }
 const HEX64 = /^[a-f0-9]{64}$/, HEX40 = /^[a-f0-9]{40}$/;
 const KEYS = ["artifact", "channel", "git_sha", "issued_at", "prev_manifest_hash", "product", "spec", "version", "version_seq"];
+export const MANIFEST_KEYS = Object.freeze([...KEYS]);
 
 const b64u = (s) => { const b = atob(String(s).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(s).length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
 
@@ -55,6 +58,52 @@ export function manifestShapeOk(m) {
 
 export const manifestHash = (m) => sha256Hex(canonicalize(m));
 
+/**
+ * Predecessor continuity. Shape (null or 64 hex) is not enough.
+ * A trusted manifest hash: prev_manifest_hash must equal it.
+ * No trusted hash is genesis only when installed_seq and floor_seq are both 0.
+ * A higher floor or installed seq with the hash missing is refused. Dropping manifest_hash
+ * does not make a null predecessor acceptable.
+ * state.recover_predecessor is ignored. Recovery is the recoverPredecessor argument,
+ * which the node host does not pass.
+ * A served manifest that does not hash to manifest_hash is UPDATE-STATE.
+ * A served manifest with no trusted hash is untrusted until the key in force
+ * (the pinned release key, unless the caller passed another) verifies its signature
+ * and its version_seq equals the floor. Otherwise it is not a predecessor.
+ */
+export async function predecessorContinuity(manifest, state, { recoverPredecessor = false, publicKey = RELEASE_PUBLIC_KEY } = {}) {
+  if (!manifest || !state) return { ok: false, code: UPDATE_CODES.predecessor };
+  if (recoverPredecessor === true) return { ok: true, recovery: "explicit" };
+  let trusted = typeof state.manifest_hash === "string" && HEX64.test(state.manifest_hash) ? state.manifest_hash : null;
+  const servedWrap = state.served_manifest;
+  const served = servedWrap && servedWrap.manifest;
+  if (served) {
+    if (!manifestShapeOk(served)) return { ok: false, code: UPDATE_CODES.state };
+    const recomputed = await manifestHash(served);
+    if (trusted && trusted !== recomputed) return { ok: false, code: UPDATE_CODES.state };
+    if (!trusted) {
+      const floorSeq = Math.max(
+        Number.isSafeInteger(state.installed_seq) ? state.installed_seq : 0,
+        Number.isSafeInteger(state.floor_seq) ? state.floor_seq : 0,
+      );
+      const servedSig = typeof servedWrap.signature === "string" ? servedWrap.signature : "";
+      if (!servedSig || !(await sigOk(publicKey || RELEASE_PUBLIC_KEY, served, servedSig))) {
+        return { ok: false, code: UPDATE_CODES.servedUnsigned };
+      }
+      if (served.version_seq !== floorSeq) return { ok: false, code: UPDATE_CODES.predecessor };
+      trusted = recomputed;
+    }
+  }
+  const prev = manifest.prev_manifest_hash;
+  if (!trusted) {
+    const installed = Number.isSafeInteger(state.installed_seq) ? state.installed_seq : 0;
+    const floor = Number.isSafeInteger(state.floor_seq) ? state.floor_seq : 0;
+    if (installed > 0 || floor > 0) return { ok: false, code: UPDATE_CODES.predecessor };
+    return prev == null ? { ok: true, recovery: "genesis" } : { ok: false, code: UPDATE_CODES.predecessor };
+  }
+  return prev === trusted ? { ok: true } : { ok: false, code: UPDATE_CODES.predecessor };
+}
+
 async function sigOk(pub, m, sig) {
   try {
     const key = await crypto.subtle.importKey("raw", b64u(pub), { name: "Ed25519" }, false, ["verify"]);
@@ -66,7 +115,7 @@ async function sigOk(pub, m, sig) {
  * Decide whether a manifest may be applied. Pure except for crypto. Returns {ok, code, manifest_hash?}.
  * state: { product, installed_seq, floor_seq }. publicKey defaults to the pinned key (null -> refuse).
  */
-export async function verifyManifest(manifest, signature, state, { publicKey = RELEASE_PUBLIC_KEY } = {}) {
+export async function verifyManifest(manifest, signature, state, { publicKey = RELEASE_PUBLIC_KEY, recoverPredecessor = false } = {}) {
   if (!publicKey) return { ok: false, code: UPDATE_CODES.noKey };
   if (!manifestShapeOk(manifest)) return { ok: false, code: UPDATE_CODES.shape };
   if (!state || manifest.product !== state.product) return { ok: false, code: UPDATE_CODES.product };
@@ -78,6 +127,9 @@ export async function verifyManifest(manifest, signature, state, { publicKey = R
   if (!seqOk(state.installed_seq) || !seqOk(state.floor_seq) || (!has(state.installed_seq) && !has(state.floor_seq))) return { ok: false, code: UPDATE_CODES.state };
   const floor = Math.max(state.installed_seq ?? 0, state.floor_seq ?? 0);
   if (manifest.version_seq <= floor) return { ok: false, code: UPDATE_CODES.downgrade };
+  if (floor > 0 && manifest.version_seq !== floor + 1) return { ok: false, code: UPDATE_CODES.predecessor };
+  const pred = await predecessorContinuity(manifest, state, { recoverPredecessor: recoverPredecessor === true, publicKey });
+  if (!pred.ok) return { ok: false, code: pred.code };
   return { ok: true, code: UPDATE_CODES.ok, manifest_hash: await manifestHash(manifest) };
 }
 

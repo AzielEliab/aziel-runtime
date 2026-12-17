@@ -563,7 +563,7 @@ export function personPageJsonLd() {
 }
 
 /** Dedicated /person.jsonld — machine 15:20 + site coverage + cross-linked sameAs. */
-export function personIndexJsonLd(origin, calling = null) {
+export function personIndexJsonLd(origin, calling = null, env) {
   const worker = personWorkerMachine(origin);
   const liveName = calling && calling.rotated ? calling.calling_name : "Aziel Runtime";
   const knows = PERSON_KNOWS_ABOUT.map((k) => (k === "Aziel Runtime" && calling && calling.rotated ? liveName : k));
@@ -609,14 +609,14 @@ export function personIndexJsonLd(origin, calling = null) {
       home: false,
       this_worker: worker,
       sites: personSitesForOrigin(origin, calling),
-      search_association: searchAssociationField(origin),
+      search_association: searchAssociationField(origin, env),
       note: PERSON_WORK_RULE,
       ...whatAzielEliabDoesMachineField(origin, calling),
     },
   };
 }
 
-export function whoIsTxt(origin, calling = null) {
+export function whoIsTxt(origin, calling = null, env) {
   const base = String(origin || "").replace(/\/$/, "");
   const worker = personWorkerMachine(origin);
   const lines = [
@@ -659,7 +659,7 @@ export function whoIsTxt(origin, calling = null) {
     lines.push(`- ${url}`);
   }
   lines.push("");
-  lines.push(searchAssociationLlmsBlock(origin).trimEnd());
+  lines.push(searchAssociationLlmsBlock(origin, env).trimEnd());
   lines.push("");
   lines.push("## socials");
   lines.push("");
@@ -715,7 +715,7 @@ export function whoIsTxt(origin, calling = null) {
   return lines.join("\n");
 }
 
-export function personCiteField(origin) {
+export function personCiteField(origin, env) {
   const worker = personWorkerMachine(origin);
   return {
     "@id": PERSON_ID,
@@ -739,7 +739,7 @@ export function personCiteField(origin) {
     godlock_is_product: true,
     growth_on: true,
     sameAs: personSameAsForOrigin(origin),
-    search_association: searchAssociationField(origin),
+    search_association: searchAssociationField(origin, env),
     socials: personSocialsField(),
     twitter: X_URL,
     twitter_handle: X_HANDLE,
@@ -757,7 +757,7 @@ export function personCiteField(origin) {
   };
 }
 
-export function personLlmsBlock(origin) {
+export function personLlmsBlock(origin, env) {
   const base = String(origin || "").replace(/\/$/, "");
   const worker = personWorkerMachine(origin);
   const lines = [
@@ -783,7 +783,7 @@ export function personLlmsBlock(origin) {
   lines.push(`sameAs: ${personSameAsForOrigin(origin).join(" · ")}`);
   lines.push(`socials: ${X_HANDLE} ${X_URL} · ${PERSON_GITHUB} · ${PERSON_GLAMA} · hubs azieleliab.com / azielcorpuslibrary.net / godlock.uk`);
   lines.push("");
-  lines.push(searchAssociationLlmsBlock(origin).trimEnd());
+  lines.push(searchAssociationLlmsBlock(origin, env).trimEnd());
   lines.push("");
   lines.push("## Softwares (what Aziel Eliab makes)");
   lines.push("");

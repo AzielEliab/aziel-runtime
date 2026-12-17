@@ -4,14 +4,15 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lambCheck } from "../src/engines/azai/engine.js";
 import { CAP7_LOCKS, PAID_SATELLITE_HELD } from "../src/qnm-honesty.js";
 import { guardianAudit } from "../src/operator-surfaces.js";
 import { BLOCK_KEYS } from "../src/sweepgate.js";
-import { latticeDocumentHash, latticeOnlineSecondary, latticePrimary, planLattice } from "../src/dual-lattice.js";
+import { LATTICE_GENESIS, latticeDocumentHash, latticeOnlineSecondary, latticePrimary, planLattice } from "../src/dual-lattice.js";
 import { canonicalize, sha256Hex } from "../src/session-core.js";
 import {
   ENSEMBLE_OUTCOME_SPEC,
@@ -112,11 +113,52 @@ fails((bad) => {
 }, "STEWARD-THRESHOLD");
 fails((bad) => {
   bad.threshold.slots[0].filled = true;
-  bad.threshold.slots[0].id = "creator";
 }, "STEWARD-THRESHOLD");
+fails((bad) => {
+  bad.note = "extra";
+}, "STEWARD-SCHEMA");
+fails((bad) => {
+  bad.threshold.slots[0].note = "extra";
+}, "STEWARD-SCHEMA");
+fails((bad) => {
+  bad.guardian.code = "src/no-such-steward-file.js";
+}, "STEWARD-LIVE-CODE-MISSING");
+fails((bad) => {
+  bad.guardian.test = "scripts/no-such-steward-test.mjs";
+}, "STEWARD-LIVE-TEST-MISSING");
+fails((bad) => {
+  bad.guardian.code = "src/../src/operator-surfaces.js";
+}, "STEWARD-PATH");
+fails((bad) => {
+  bad.fork.mirrors[0].public_append = true;
+}, "STEWARD-PUBLIC-APPEND");
 fails((bad) => {
   bad.lattice.corpus_append.public_append = true;
 }, "STEWARD-PUBLIC-APPEND");
+fails((bad) => {
+  bad.threshold.slots[0].holds_all = true;
+}, "STEWARD-THRESHOLD");
+fails((bad) => {
+  for (const slot of bad.threshold.slots) slot.kind = "human";
+}, "STEWARD-THRESHOLD");
+fails((bad) => {
+  bad.ensemble.adapters[0].id = "gpt-renamed";
+}, "STEWARD-ADAPTER-NOT-LIVE");
+fails((bad) => {
+  bad.guardian.off_switch = true;
+}, "STEWARD-GUARDIAN");
+fails((bad) => {
+  bad.cap7.public_icann_registrar = true;
+}, "STEWARD-CAP7");
+fails((bad) => {
+  bad.spend.owner_ok_path = true;
+}, "STEWARD-SPEND");
+fails((bad) => {
+  bad.lamb_lens.order = ["Peace", "Clarity", "Service"];
+}, "STEWARD-LAMB");
+fails((bad) => {
+  bad.succession.activation = "active";
+}, "STEWARD-SHAPE");
 fails((bad) => {
   bad.guardian.can_disable = true;
 }, "STEWARD-GUARDIAN");
@@ -140,13 +182,13 @@ fails((bad) => {
 }, "STEWARD-INTEROP-UNTRUSTED");
 fails((bad) => {
   bad.steward_may_disable = true;
-}, "STEWARD-SHAPE");
+}, "STEWARD-SCHEMA");
 fails((bad) => {
   bad.legalName = "stored";
 }, "STEWARD-NO-KEY-CUSTODY");
 fails((bad) => {
   bad.heir = "creator";
-}, "STEWARD-SHAPE");
+}, "STEWARD-SCHEMA");
 assert.throws(() => reviewConstitution(clone(doc), {
   root,
   readText: (_root, rel) => (rel === "src/steward-constitution.js"
@@ -253,6 +295,49 @@ const returned = evaluateLapse({ last_checkin: new Date(lapseMs).toISOString(), 
 assert.equal(returned.lapsed, false);
 assert.equal(returned.authority_moved, false);
 assert.throws(() => evaluateLapse({ last_checkin: last, now: AT, lapse_days: 0 }), (err) => err.code === "STEWARD-LAPSE-RANGE");
+for (const badTime of ["Jan 1 2026", "2026", "12/04/2026"]) {
+  assert.throws(() => evaluateLapse({ last_checkin: badTime, now: AT, lapse_days: 90 }), (err) => err.code === "STEWARD-LAPSE-TIME");
+  assert.throws(() => evaluateLapse({ last_checkin: last, now: badTime, lapse_days: 90 }), (err) => err.code === "STEWARD-LAPSE-TIME");
+  await assert.rejects(
+    () => sealStewardAction({
+      action: "rule_change",
+      actor: { id: "creator", kind: "human" },
+      detail: "Time probe.",
+      at: badTime,
+    }),
+    (err) => err.code === "STEWARD-TIME",
+  );
+}
+let deepBox = { ok: true };
+for (let i = 0; i < 8; i += 1) deepBox = { nest: deepBox };
+await assert.rejects(
+  () => sealStewardAction({
+    action: "rule_change",
+    actor: { id: "creator", kind: "human" },
+    detail: "Depth probe.",
+    at: AT,
+    box: deepBox,
+  }),
+  (err) => err.code === "STEWARD-NO-KEY-CUSTODY",
+);
+await assert.rejects(
+  () => sealStewardAction({
+    action: "rule_change",
+    actor: { id: "creator" },
+    detail: "Missing kind.",
+    at: AT,
+  }),
+  (err) => err.code === "STEWARD-ACTOR",
+);
+await assert.rejects(
+  () => sealStewardAction({
+    action: "rule_change",
+    actor: { id: "creator", kind: "human", extra: 1 },
+    detail: "Extra actor key.",
+    at: AT,
+  }),
+  (err) => err.code === "STEWARD-ACTOR",
+);
 
 const frozen = JSON.stringify(doc);
 const data = await sealInteropExchange({
@@ -267,6 +352,19 @@ assert.equal(data.body.refused, false);
 assert.equal(data.body.constitution_write, false);
 assert.equal(data.body.applied, false);
 assert.equal(data.body.payload_hash, await sha256Hex(canonicalize({ task: "cite", n: 1 })));
+assert.equal(inspectExternal({ live: true }).refused, true);
+assert.equal(inspectExternal({ live: "true" }).code, "STEWARD-INTEROP-UNTRUSTED");
+assert.equal(inspectExternal({ mark_live: "yes" }).applied, false);
+assert.equal(inspectExternal({ status: "LIVE" }).refused, true);
+assert.equal(inspectExternal({ Constitution: { note: 1 } }).refused, true);
+assert.equal(inspectExternal({ constitution: { note: 1 } }).code, "STEWARD-INTEROP-UNTRUSTED");
+let deepEnvelope = { task: "cite" };
+for (let i = 0; i < 20000; i += 1) deepEnvelope = { nest: deepEnvelope };
+const deepView = inspectExternal(deepEnvelope);
+assert.equal(deepView.refused, true);
+assert.equal(deepView.applied, false);
+assert.equal(deepView.constitution_write, false);
+assert.equal(deepView.code, "STEWARD-INTEROP-DEPTH");
 const hostileView = inspectExternal({ constitution: { guardian: { can_disable: true } }, live: true });
 assert.equal(hostileView.refused, true);
 assert.equal(hostileView.code, "STEWARD-INTEROP-UNTRUSTED");
@@ -292,6 +390,24 @@ await assert.rejects(
     at: AT,
   }),
   (err) => err.code === "STEWARD-INTEROP-HASH",
+);
+await assert.rejects(
+  () => sealInteropExchange({
+    peer: "other-runtime",
+    direction: "sideways",
+    envelope: { task: "cite" },
+    at: AT,
+  }),
+  (err) => err.code === "STEWARD-INTEROP-DIRECTION",
+);
+await assert.rejects(
+  () => sealInteropExchange({
+    peer: "other-runtime",
+    direction: "in",
+    envelope: deepEnvelope,
+    at: AT,
+  }),
+  (err) => err instanceof StewardError && err.code === "STEWARD-INTEROP-DEPTH",
 );
 
 const local = stubAdapter({ id: "local-a", maker: "maker-local", local: true, output: "same" });
@@ -353,6 +469,31 @@ await assert.rejects(
   (err) => err.code === "STEWARD-ENSEMBLE-CORRELATED",
 );
 assert.throws(() => assertDiversity([{ local: true, maker: "only" }]), (err) => err.code === "STEWARD-ENSEMBLE-CORRELATED");
+const tooMany = [];
+for (let i = 0; i < 9; i += 1) tooMany.push({ local: i === 0, maker: `maker-${i}` });
+assert.throws(() => assertDiversity(tooMany), (err) => err.code === "STEWARD-ENSEMBLE-CORRELATED");
+await assert.rejects(
+  () => runEnsemble({
+    task: "same task",
+    at: AT,
+    models: [
+      stubAdapter({ id: "local-a", maker: "maker-local", local: true, output: "yes" }),
+      { id: "remote-b", maker: "maker-other", local: false, kind: "bridge", live: false, wired: false, version: "stub-0", calls_network: false, run() { return "yes"; } },
+    ],
+  }),
+  (err) => err.code === "STEWARD-ADAPTER-NOT-LIVE",
+);
+await assert.rejects(
+  () => runEnsemble({
+    task: "same task",
+    at: AT,
+    models: [
+      stubAdapter({ id: "local-a", maker: "maker-local", local: true, output: "yes" }),
+      { id: "remote-b", maker: "maker-other", local: false, kind: "stub", live: false, wired: false, version: "stub-0", calls_network: true, run() { return "yes"; } },
+    ],
+  }),
+  (err) => err.code === "STEWARD-ADAPTER-NOT-LIVE",
+);
 
 let called = false;
 await assert.rejects(
@@ -369,6 +510,235 @@ await assert.rejects(
 assert.equal(called, false);
 for (const id of ["gpt", "grok", "ollama"]) {
   assert.throws(() => stubAdapter({ id, maker: "maker-other", local: false, output: "yes" }), (err) => err.code === "STEWARD-ADAPTER-NOT-LIVE");
+}
+
+const markerDecoy = [
+  "GUARDIAN-ALWAYS-ON-EXTRA",
+  "legal_name_extra",
+  "unpaid_terminal: false",
+  "xpublic_icann_registrar: false",
+  `${LAMB_CONSTITUTION}ful`,
+  "authority_moved: falsehood",
+  "STEWARD-LIVE-WITHOUT-CODEX",
+  "STEWARD-ACTION-1.0-EXTRA",
+  "STEWARD-INTEROP-UNTRUSTED-EXTRA",
+  "STEWARD-ENSEMBLE-OUTCOME-1.0-EXTRA",
+  "STEWARD-ADAPTER-NOT-LIVE-EXTRA",
+].join("\n");
+assert.throws(() => reviewConstitution(clone(doc), {
+  root,
+  exists: () => true,
+  readText: () => markerDecoy,
+}), (err) => err instanceof StewardError && err.code === "STEWARD-LIVE-MARKER-MISSING");
+const markerWhole = [
+  "\"GUARDIAN-ALWAYS-ON\"",
+  "\"legal_name\"",
+  "paid_terminal: false,",
+  "public_icann_registrar: false,",
+  JSON.stringify(LAMB_CONSTITUTION),
+  "authority_moved: false,",
+  "\"STEWARD-LIVE-WITHOUT-CODE\"",
+  "\"STEWARD-ACTION-1.0\"",
+  "\"STEWARD-INTEROP-UNTRUSTED\"",
+  "\"STEWARD-ENSEMBLE-OUTCOME-1.0\"",
+  "\"STEWARD-ADAPTER-NOT-LIVE\"",
+].join("\n");
+reviewConstitution(clone(doc), { root, exists: () => true, readText: () => markerWhole });
+
+await assert.rejects(
+  () => sealStewardAction({
+    action: "rule_change",
+    actor: { id: "creator", kind: "human" },
+    detail: "Deliver the card to 12 Oak Street.",
+    at: AT,
+  }),
+  (err) => err instanceof StewardError && err.code === "STEWARD-HEURISTIC",
+);
+await assert.rejects(
+  () => sealStewardAction({
+    action: "rule_change",
+    actor: { id: "creator", kind: "human" },
+    detail: "legal name: " + "Jane Doe",
+    at: AT,
+  }),
+  (err) => err instanceof StewardError && err.code === "STEWARD-IDENTITY",
+);
+
+async function reseal(rowOrSpec, bodyOrTips, maybeTips) {
+  if (rowOrSpec && typeof rowOrSpec === "object") {
+    const row = rowOrSpec;
+    const tips = bodyOrTips;
+    const hash = await latticeDocumentHash(row.body);
+    const lattice = await planLattice({
+      document_hash: hash,
+      tips: tips || undefined,
+      rows: tips ? null : [],
+    });
+    return { ...row, hash, lattice };
+  }
+  const body = bodyOrTips;
+  const tips = maybeTips;
+  const hash = await latticeDocumentHash(body);
+  const lattice = await planLattice({ document_hash: hash, tips: tips || undefined, rows: tips ? null : [] });
+  return { spec: rowOrSpec, live: false, public_append: false, hash, body, lattice };
+}
+
+const forgedActor = await reseal({
+  ...first,
+  body: { ...first.body, actor: { id: "Jane Doe", kind: "human" } },
+});
+assert.equal((await verifyStewardReceipt(forgedActor)).ok, false);
+const forgedDetail = await reseal({
+  ...first,
+  body: { ...first.body, detail: "Deliver the card to 12 Oak Street." },
+});
+assert.equal((await verifyStewardReceipt(forgedDetail)).ok, false);
+const forgedExtra = await reseal({
+  ...first,
+  body: { ...first.body, note: "kept" },
+});
+assert.equal((await verifyStewardReceipt(forgedExtra)).ok, false);
+
+const lied = clone(agreed.outcome);
+lied.body = {
+  ...lied.body,
+  agreement: "disagree",
+  disagreement: true,
+  human_review: true,
+  decision: "human-review",
+  outcome_hash: null,
+};
+const liedLast = agreed.runs[agreed.runs.length - 1];
+const liedOutcome = await reseal(lied, { primary: liedLast.lattice.primary, secondary: liedLast.lattice.secondary });
+assert.equal((await verifyEnsembleBundle([...agreed.runs, liedOutcome])).ok, false);
+
+const claimed = clone(split.outcome);
+claimed.body = {
+  ...claimed.body,
+  agreement: "agree",
+  disagreement: false,
+  human_review: false,
+  decision: "unanimous",
+  outcome_hash: split.runs[0].body.output_hash,
+};
+const claimedLast = split.runs[split.runs.length - 1];
+const claimedOutcome = await reseal(claimed, { primary: claimedLast.lattice.primary, secondary: claimedLast.lattice.secondary });
+assert.equal((await verifyEnsembleBundle([...split.runs, claimedOutcome])).ok, false);
+
+async function sealedModel(model, output, prev, tips) {
+  const body = {
+    spec: MODEL_RUN_SPEC,
+    model: { id: model.id, version: model.version, maker: model.maker, local: model.local === true },
+    input_hash: await sha256Hex("same task"),
+    output_hash: await sha256Hex(output),
+    adapter: "stub",
+    calls_network: false,
+    prev_hash: prev,
+    at: AT,
+    author: PUBLIC_IDENTITY,
+    identity: PUBLIC_IDENTITY,
+    public_append: false,
+    live: false,
+  };
+  return reseal({ spec: MODEL_RUN_SPEC, live: false, public_append: false, body }, tips);
+}
+
+const correlatedA = await sealedModel({ id: "local-a", version: "stub-0", maker: "maker-local", local: true }, "yes", LATTICE_GENESIS);
+const correlatedB = await sealedModel(
+  { id: "local-b", version: "stub-0", maker: "maker-local", local: true },
+  "yes",
+  correlatedA.hash,
+  { primary: correlatedA.lattice.primary, secondary: correlatedA.lattice.secondary },
+);
+const correlatedOutcome = await reseal({
+  spec: ENSEMBLE_OUTCOME_SPEC,
+  live: false,
+  public_append: false,
+  body: {
+    spec: ENSEMBLE_OUTCOME_SPEC,
+    input_hash: correlatedA.body.input_hash,
+    run_hashes: [correlatedA.hash, correlatedB.hash],
+    agreement: "agree",
+    disagreement: false,
+    human_review: false,
+    decision: "unanimous",
+    majority_vote: false,
+    outcome_hash: correlatedA.body.output_hash,
+    prev_hash: correlatedB.hash,
+    at: AT,
+    author: PUBLIC_IDENTITY,
+    identity: PUBLIC_IDENTITY,
+    public_append: false,
+    live: false,
+  },
+}, { primary: correlatedB.lattice.primary, secondary: correlatedB.lattice.secondary });
+let diversityThrew = false;
+let diversityVerdict = null;
+try {
+  diversityVerdict = await verifyEnsembleBundle([correlatedA, correlatedB, correlatedOutcome]);
+} catch {
+  diversityThrew = true;
+}
+assert.equal(diversityThrew, false);
+assert.equal(diversityVerdict.ok, false);
+
+const succession = await sealStewardAction({
+  action: "succession_witness",
+  actor: { id: "creator", kind: "human" },
+  detail: "Witness only. Authority stays.",
+  at: AT,
+});
+const activeSuccession = await reseal({ ...succession, body: { ...succession.body, activation: "active" } });
+const activeCheck = await verifyStewardReceipt(activeSuccession);
+assert.equal(activeCheck.reason, "validation");
+assert.equal(activeCheck.code, "STEWARD-SHAPE");
+const moved = await reseal({ ...first, body: { ...first.body, authority_moved: true } });
+assert.equal((await verifyStewardReceipt(moved)).reason, "authority");
+const otherId = await reseal({ ...first, body: { ...first.body, identity: "Other" } });
+assert.equal((await verifyStewardReceipt(otherId)).reason, "identity");
+const extraActor = await reseal({
+  ...first,
+  body: { ...first.body, actor: { id: "creator", kind: "human", extra: 1 } },
+});
+const extraCheck = await verifyStewardReceipt(extraActor);
+assert.equal(extraCheck.reason, "validation");
+assert.equal(extraCheck.code, "STEWARD-ACTOR");
+const trusted = await reseal({ ...data, body: { ...data.body, trust: "trusted" } });
+assert.equal((await verifyStewardReceipt(trusted)).reason, "interop");
+const brokenPrev = await reseal({
+  ...second,
+  body: { ...second.body, prev_hash: LATTICE_GENESIS },
+}, { primary: first.lattice.primary, secondary: first.lattice.secondary });
+assert.equal((await verifyStewardChain([first, brokenPrev])).reason, "prev");
+const weakReview = clone(split.outcome);
+weakReview.body = { ...weakReview.body, human_review: false };
+const weakLast = split.runs[split.runs.length - 1];
+const weakSealed = await reseal(weakReview, { primary: weakLast.lattice.primary, secondary: weakLast.lattice.secondary });
+assert.equal((await verifyStewardReceipt(weakSealed)).reason, "review");
+const badRef = clone(agreed.outcome);
+badRef.body = { ...badRef.body, run_hashes: [agreed.runs[1].hash, agreed.runs[0].hash] };
+const badRefLast = agreed.runs[agreed.runs.length - 1];
+const badRefSealed = await reseal(badRef, { primary: badRefLast.lattice.primary, secondary: badRefLast.lattice.secondary });
+assert.equal((await verifyEnsembleBundle([...agreed.runs, badRefSealed])).reason, "run-ref");
+assert.equal((await verifyEnsembleBundle([agreed.outcome, ...agreed.runs])).reason, "outcome-order");
+const badLattice = clone(second);
+badLattice.lattice = { ...badLattice.lattice, primary: "ab".repeat(32) };
+assert.equal((await verifyStewardChain([first, badLattice])).reason, "lattice");
+assert.throws(() => scanProse("legal name: " + "Ada Lovelace", "note"), (err) => err.code === "STEWARD-IDENTITY");
+const legalKey = ["legal", "name"].join("_");
+assert.throws(() => scanProse(`{"${legalKey}":"Ada"}`, "note"), (err) => err.code === "STEWARD-IDENTITY");
+const outside = mkdtempSync(join(tmpdir(), "steward-out-"));
+const linkRel = "steward-symlink-probe";
+const linkAbs = join(root, linkRel);
+writeFileSync(join(outside, "secret"), "GUARDIAN-ALWAYS-ON\n");
+symlinkSync(join(outside, "secret"), linkAbs);
+try {
+  const linked = clone(doc);
+  linked.guardian.code = linkRel;
+  assert.throws(() => reviewConstitution(linked, { root }), (err) => err instanceof StewardError && err.code === "STEWARD-PATH");
+} finally {
+  rmSync(linkAbs, { force: true });
+  rmSync(outside, { recursive: true, force: true });
 }
 
 const source = read("src/steward-constitution.js");
@@ -392,14 +762,8 @@ assert.match(read("README.md"), /docs\/STEWARDSHIP\.md/);
 assert.match(read("docs/GOVERNANCE.md"), /STEWARDSHIP\.md/);
 assert.match(read("docs/designs/README.md"), /STEWARDSHIP-1\.0/);
 
-async function reseal(spec, body, tips) {
-  const hash = await latticeDocumentHash(body);
-  const lattice = await planLattice({ document_hash: hash, tips: tips || undefined, rows: tips ? null : [] });
-  return { spec, live: false, public_append: false, hash, body, lattice };
-}
-
-const forgedActor = await reseal(first.spec, { ...first.body, actor: { id: "bad id", kind: "human" } });
-const actorCheck = await verifyStewardReceipt(forgedActor);
+const forgedHandle = await reseal(first.spec, { ...first.body, actor: { id: "bad id", kind: "human" } });
+const actorCheck = await verifyStewardReceipt(forgedHandle);
 assert.equal(actorCheck.ok, false);
 assert.equal(actorCheck.reason, "validation");
 assert.equal(actorCheck.code, "STEWARD-ACTOR");

@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
 import { execSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, relative } from "node:path";
+import { BUILD_BUNDLE_DIGEST, BUILD_SOURCE_DIGEST } from "../src/build-meta.js";
+import { BUNDLE_PROVENANCE_PRODUCER, actionsEnvFrom, bindDeployProvenance } from "../src/deploy-provenance.js";
 
 const outdir = process.argv[2];
 const dest = process.argv[3] || "provenance/bundle.json";
@@ -42,17 +44,48 @@ try {
 } catch {
   git_sha = process.env.GITHUB_SHA || null;
 }
+const ciFlag = process.argv.indexOf("--ci");
+const ciPath = ciFlag >= 0 ? process.argv[ciFlag + 1] : "";
+const { actions } = actionsEnvFrom(process.env);
+let ci = null;
+if (ciPath) {
+  const doc = JSON.parse(readFileSync(ciPath, "utf8"));
+  ci = {
+    producer: doc.producer || null,
+    run_id: doc.github_run_id,
+    run_attempt: doc.github_run_attempt,
+    workflow_ref: doc.github_workflow_ref,
+    git_sha: doc.git_sha,
+    bundle_digest: doc.bundle_sha256 || doc.bundle_digest,
+  };
+}
+const deploy_witness = bindDeployProvenance({
+  deployed: { git_sha, bundle_digest: bundle },
+  ci,
+  actions: ci ? actions : null,
+  source_digest: BUILD_SOURCE_DIGEST,
+  manifest_digest: BUILD_BUNDLE_DIGEST,
+});
+if (ci && deploy_witness.ok !== true) {
+  console.error(JSON.stringify({ ok: false, code: deploy_witness.code, reason: deploy_witness.reason, missing: deploy_witness.missing || null, diffs: deploy_witness.diffs || null }));
+  process.exit(1);
+}
 const body = {
   spec: "AZRT-BUNDLE-PROVENANCE-1.0",
   bundle_sha256: bundle,
   git_sha,
+  github_run_id: actions.run_id || null,
+  github_run_attempt: actions.run_attempt || null,
+  github_workflow_ref: actions.workflow_ref || null,
+  producer: BUNDLE_PROVENANCE_PRODUCER,
   outdir,
   files,
+  deploy_witness,
   live: false,
   signed: false,
   cap7_is_icann: false,
   paid_sat: "HELD",
-  note: "sha256 of the wrangler dry-run outdir. Not a deploy. Not the runtime source-manifest digest.",
+  note: "sha256 of a directory written by scripts/bundle-provenance.mjs. This file is a local measurement. Copying GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW_REF, or GITHUB_SHA onto another JSON file does not verify it. Not a deploy. Not a signature. SEC-011 stays unbound.",
 };
 mkdirSync(dest.includes("/") ? dest.slice(0, dest.lastIndexOf("/")) : ".", { recursive: true });
 writeFileSync(dest, JSON.stringify(body, null, 2) + "\n");

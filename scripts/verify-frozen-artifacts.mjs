@@ -41,7 +41,7 @@ for (const bad of [[], [{ path: "a" }], [{ id: "a", path: "b", sha256: sha("x") 
   const r1 = o.body.receipt;
   ok(Array.isArray(r1.frozen_artifacts) && r1.frozen_artifacts.length === 2 && /^[a-f0-9]{64}$/.test(r1.frozen_hash) && r1.expect_hash, "frozen sealed on stamp #1 with the spec");
   const id = o.body.session.id;
-  const c = await req("POST", `/v1/session/${id}/close`, { verdict: { pass: true }, delivered_artifacts: [{ path: "docs/spec.md", content: "spec v2 (silently edited)\n" }, { id: "logo", content: B }] });
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true,  verdict: { pass: true }, delivered_artifacts: [{ path: "docs/spec.md", content: "spec v2 (silently edited)\n" }, { id: "logo", content: B }] });
   ok(c.status === 409 && c.body.code === "FROZEN-ARTIFACT-SILENT-EDIT", "undeclared edit refused with code");
   const dc = c.body.delivery_check.delivery_check;
   ok(dc.written_by === "harness" && dc.refused.sealed === true && dc.verdict_allowed === false, "refusal sealed by harness");
@@ -80,7 +80,7 @@ for (const bad of [[], [{ path: "a" }], [{ id: "a", path: "b", sha256: sha("x") 
   ok(ch.status === 400 && ch.body.code === "FROZEN-CHANGE-INVALID", "reason required");
   ch = await req("POST", `/v1/session/${id}/change`, { artifact: "docs/spec.md", new_sha256: sha(NEW), reason: "fix typo per issuer" });
   ok(ch.status === 200 && ch.body.receipt.event === "artifact_change" && ch.body.receipt.artifact_change.reason === "fix typo per issuer", "declared change appended");
-  const c = await req("POST", `/v1/session/${id}/close`, { verdict: { pass: true }, delivered_artifacts: [{ path: "docs/spec.md", content: NEW }, { id: "logo", content_b64: Buffer.from(B).toString("base64") }] });
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true,  verdict: { pass: true }, delivered_artifacts: [{ path: "docs/spec.md", content: NEW }, { id: "logo", content_b64: Buffer.from(B).toString("base64") }] });
   ok(c.status === 200 && c.body.ok === true, "declared edit passes");
   const row = c.body.delivery_check.delivery_check.artifacts[0];
   ok(row.status === "changed" && row.declared === true && row.change.reason === "fix typo per issuer" && row.change.receipt_hash === ch.body.receipt.hash, "declared change shows in receipt");
@@ -90,7 +90,7 @@ for (const bad of [[], [{ path: "a" }], [{ id: "a", path: "b", sha256: sha("x") 
   const o2 = await req("POST", "/v1/session/open", { frozen_artifacts: FROZEN });
   const id2 = o2.body.session.id;
   await req("POST", `/v1/session/${id2}/change`, { artifact: "logo", new_sha256: sha("other"), reason: "r" });
-  const c2 = await req("POST", `/v1/session/${id2}/close`, { delivered_artifacts: [{ path: "docs/spec.md", content: A }, { id: "logo", content: "something else" }] });
+  const c2 = await req("POST", `/v1/session/${id2}/close`, { confirm: true,  delivered_artifacts: [{ path: "docs/spec.md", content: A }, { id: "logo", content: "something else" }] });
   ok(c2.status === 409 && c2.body.code === "FROZEN-ARTIFACT-SILENT-EDIT", "digest mismatch vs declaration is silent edit");
 }
 
@@ -98,7 +98,7 @@ for (const bad of [[], [{ path: "a" }], [{ id: "a", path: "b", sha256: sha("x") 
 {
   const o = await req("POST", "/v1/session/open", { frozen_artifacts: FROZEN });
   const id = o.body.session.id;
-  const c = await req("POST", `/v1/session/${id}/close`, { verdict: { pass: true } });
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true,  verdict: { pass: true } });
   ok(c.status === 409 && c.body.code === "FROZEN-ARTIFACT-MISSING", "missing refuses verdict");
   ok(c.body.delivery_check.delivery_check.counts.missing === 2, "both missing");
   ok(c.body.refusal_receipt && c.body.refusal_receipt.code === "FROZEN-ARTIFACT-MISSING" && c.body.refusal_receipt.sealed === true, "MISSING sealed on refusals chain");
@@ -109,7 +109,7 @@ for (const bad of [[], [{ path: "a" }], [{ id: "a", path: "b", sha256: sha("x") 
   ok(!v.ok && v.errors.some((e) => e.code === "FROZEN-CHECK-MISSING"), "skipped check fails closed");
   // Bad delivery input refuses with nothing written; session stays open.
   const o3 = await req("POST", "/v1/session/open", { frozen_artifacts: FROZEN });
-  const bad = await req("POST", `/v1/session/${o3.body.session.id}/close`, { delivered_artifacts: [{ id: "logo", sha256: sha(B) }] });
+  const bad = await req("POST", `/v1/session/${o3.body.session.id}/close`, { confirm: true,  delivered_artifacts: [{ id: "logo", sha256: sha(B) }] });
   ok(bad.status === 400 && bad.body.code === "FROZEN-DELIVERY-INVALID", "digest-only delivery refused (bytes only)");
   ok((await receipts(o3.body.session.id)).receipts.length === 1, "nothing written on bad delivery");
 }
@@ -132,7 +132,7 @@ for (const bad of [[], [{ path: "a" }], [{ id: "a", path: "b", sha256: sha("x") 
   ok(o.body.receipt.frozen_artifacts === undefined && o.body.receipt.frozen_hash === undefined, "no frozen fields on old opens");
   const ch = await req("POST", `/v1/session/${id}/change`, { artifact: "x", new_sha256: sha("x"), reason: "r" });
   ok(ch.status === 409 && ch.body.code === "FROZEN-ARTIFACT-NONE", "change without frozen refused");
-  const c = await req("POST", `/v1/session/${id}/close`, { verdict: { pass: true } });
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true,  verdict: { pass: true } });
   ok(c.status === 200 && c.body.delivery_check === undefined && c.body.receipt.verdict.pass === true, "close as today");
   ok(c.body.verified.ok === true && c.body.verified.frozen_artifacts.status === "no_frozen", "verify unchanged");
   const all = (await receipts(id)).receipts;

@@ -70,6 +70,9 @@ Hash is SHA-256 of `canonicalize(unsigned)` where `unsigned` is the receipt **wi
 - `MODEL-VERSION-SWAP` (RIB-068: provider `model_version` changed under the same `requested_alias`)
 - `MODEL-FINDING-TAMPER` (a sealed model finding on the receipt does not match the recomputed finding)
 - `MODEL-PROVENANCE-PARTIAL` (some model fields are present and the triple is not valid)
+- `HARNESS-FINGERPRINT-MISMATCH` (RIB-071: stored prompt or schema does not recompute to the stamped `harness_fingerprint` hashes)
+- `HARNESS-FINGERPRINT-MALFORMED` (the fingerprint is not the four-field hash object)
+- `HARNESS-FINGERPRINT-PROMPT-TEXT` (prompt text was copied onto the fingerprint)
 
 Model fields are additive and only on model-backed receipts. A receipt with none of `requested_alias`, `model_id`, and `model_version` is unchanged. The spec is not LIVE until AZBot CLEAR. Findings are hash-linked and not signed. Cap-7 and `.aziel` strings in those fields are names only. Cap-7 is not ICANN. Paid satellite stays HELD.
 
@@ -309,5 +312,94 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 | `aer` | AZRT-AER1-EXPORT-1.0 (RIB-025, `draft-zambo-aer1-08`) | Portable receipt. Canonical bytes cover tool call, inputs, and outputs. |
 
 `GET /v1/session/{id}/aer` requires no account. `aer1_conformance` is `draft-zambo-aer1-08` with kit `v1.4.0` result `43/43`. `aer1_chain_corpus` is `not_in_v1.4.0_tag`. Paper: [AZRT-RIB-021-022-025](../designs/AZRT-RIB-021-022-025.md).
+
+---
+
+## 12. Decision-level error budget (AZRT-DECISION-BUDGET-1.0, not live)
+
+Kind: `aziel-runtime.decision-budget`. Spec: `AZRT-DECISION-BUDGET-1.0`. Code: `src/decision-budget.js`. Tests: `scripts/verify-decision-budget.mjs`. Paper: [AZRT-DECISION-BUDGET-1.0](../designs/AZRT-DECISION-BUDGET-1.0.md).
+
+This is its own hash-linked log. It is not a session receipt, not a ForgeReceipts body, not a ChainLock stamp, and not a FragGate ledger row. Hash is SHA-256 of `canonicalize(receipt without hash)`, the same canonicalizer as session receipts. The receipt is sealed and tamper-evident. `live` is false. `spec_status` is `not-live`.
+
+A row sealed before this kind exists is unchanged. This kind does not add keys to those canonical bytes.
+
+Events: `decision`, `budget_report`, `cap_drop`.
+
+A `decision` row records `agent_version`, `decision_class` (`action`, `refusal`, `rollback`, `checkpoint_miss`, `reversed`), and `ts_ms`. `policy_checkpoint_miss` is the checkpoint-miss class. `readBudget` is read-only. Per agent version and per `window_ms` window it counts `total_actions`, `actions`, `refusals`, `rollbacks`, `checkpoint_misses`, and `reversed` from decision rows only. A budget-report row is not an action. A caller-supplied tally is not a count.
+
+Caps are parts per million: `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, `max_reversed_rate`. At least one cap is required. A missing or empty budget is `BUDGET-BAD-BUDGET`. A class is over budget when `count * 1_000_000 > cap_ppm * total_actions`. Equal to the cap stays within budget.
+
+`canaryGate` holds on any doubt and does not throw (`BUDGET-GATE-HOLD`). It recomputes every body hash. The caller must pass `expected_tip` and `expected_length`. They have to match the stored anchor and a fresh verify. Omitting either one is `BUDGET-TIP-REQUIRED`. A wrong tip or length is `BUDGET-TIP-MISMATCH`. `ledger.tip` is a same-object record. An append is refused unless that stored tip and sealed length already equal the verified chain, so a dropped tail is not repaired by a later seal. `readBudget().promote` is a row summary, not a promotion decision. When a `budget_report` for the window is sealed, the gate reads the caps from that receipt. With no sealed report, the caps stay caller-asserted. The evaluation clock stays caller-asserted either way. A time string needs `Z` or a numeric offset. The version needs decisions in the window that contains `now`. An over-budget window at or before that clock holds, and so does a later over-budget window. The chain cap holds every version. The total seal cap holds every version for that evaluation minute. A dropped refusal, rollback, checkpoint miss, or reversed record seals a cap-exempt `cap_drop` marker for that version only. The marker window is the decision time. A later minute does not clear it. A marker dated ahead of the gate, within the seal skew, holds the current window. The gate caps are the per-key minimum of the caller caps and every sealed report for that window. `ledger.tip` is a field on the ledger object, not an independent shelf. One version at its own cap, with no drop, does not hold the others, and the next minute can promote.
+
+Seals on one ledger are serialized. A `decision_id` is not scoped to a version. An exact replay (same id, class, version, and `ts_ms`) is idempotent. Any other reuse by a refusal, rollback, checkpoint miss, or reversed action seals one `cap_drop` marker (`cap: "id"`) for that id and version. Repeats do not append. `clearCapDrop` is a tip-guarded ledger-holder clear. It names that marker seq, must present the stored tip, and records a caller-asserted `actor` and `reason` with `operator_identity` `none`. A cleared marker is ignored, so the next collision seals a new marker. The first retry that omits `ts` seals one marker and holds. Only a later repeat of that id and version appends nothing, and that repeat still holds. A chain at 180 rotates by opening a new ledger. An action reuse returns `BUDGET-DUP-ID` and writes nothing. `ledger.tip` and `sealed_length` stay fields on the ledger object. They are not an independent shelf. A budget report spends the total cap, the `budget_report` class, and each version it names. The same window, budget, and decision tip is `BUDGET-DEDUPE`. Counts come from the receipts. `DECISION_SEAL_CAP.total` is 170 and `per_class` is 160, both below `DECISION_CHAIN_CAP` 180. Verify refuses a chain longer than 180 before the walk. It hashes each receipt once and folds each decision into a window once per distinct window, not once per report. A chain that does not verify holds the canary and seals nothing further.
+
+`sealBudgetReport` recomputes the rows and appends one `budget_report`. Verify recomputes those rows from the decision receipts before the report. A mismatch is `BUDGET-REPORT-DIVERGE`.
+
+A rollback row records that an agent action was rolled back. It does not remove or rewrite a receipt.
+
+Cap-7 and `.aziel` strings on a row stay names (`name_resolved: false`). The sealed `boundary` says Cap-7 is not ICANN and not a public egress IP. `paid_sat` is `HELD`. Not a Softwares card. Not an MCP tool. Not a public door.
+
+---
+
+## 13. Harness fingerprint (AZRT-HARNESS-FINGERPRINT-1.0, not live)
+
+RIB-071 adds `harness_fingerprint` on new session receipts and new FragGate ledger rows after the isolate registers its inputs: `system_prompt_hash` (MCP initialize instructions, not an LLM prompt), `tool_schema_hash`, `harness_version`, and `model_id` (self-reported; session extras do not set it). Hashes only. An uninitialized isolate stamps nothing. Canonical key order does not change `tool_schema_hash`. `POST /v1/harness/diff` reports which validated fields changed and does not echo a bad shape. Production `retain` is false and the instructions exceed 2048 bytes, so production receipts carry no `harness_stored`. Verify status is `not_recomputed` (shape-only) until a stored copy is recomputed, and `recomputed_match` only after every receipt in the window was recomputed and matched. `recomputed_match` means the stored copy matches the stamp. It is self-consistent only, not an outside check. `partial` means at least one receipt was recomputed and another was not: a leading row may have no stamp, or a stamp may have no `harness_stored`. `partial` has `ok` null. A receipt with no fingerprint after a stamped one is advisory (`HARNESS-FINGERPRINT-ABSENT`) and does not by itself fail the hash chain. With no `harness_stored`, a well-formed stamp stays `not_recomputed`. `schema_hash` is sha256 of `{ spec: "AZRT-SCHEMA-PIN-1.0", tools }`. `tool_schema_hash` is sha256 of the tools array alone, so the two digests differ. Production fingerprint `model_id` is null. `session-do.js` does not register harness inputs, so production Durable Object session receipts are unstamped. A partial model triple is still stored and verify reports `MODEL-PROVENANCE-PARTIAL`. `harness_stored` must include both fields. The spec is not LIVE.
+
+## 14. Tool scope on the call receipt (AZRT-TOOL-SCOPE-1.0, not live)
+
+`risk_tier` and `cost_incurring` are additive. A new MCP result, a new FragGate ledger row for that call, a sealed refusal of that call, and a new session exec receipt carry both. Older rows omit them and still verify. Putting those fields on each tool changes the tools schema hash at deploy. A session that pinned the previous hash refuses `SCHEMA-DRIFT` until it opens again. The hash covers the fields when they are present, so a later edit is visible. The receipt is hash-linked, sealed, and tamper-evident.
+
+A sealed `requested_tool` is at most 128 characters. `requested_tool_sha256` is the sha256 of the full name the caller sent.
+
+`risk_tier` is `read_only`, `low_risk_write`, or `high_risk`. `cost_incurring` is boolean. Listed tools are `cost_incurring: false`. No paid provider path is enabled. Paid satellite stays HELD. Cap-7 is not ICANN.
+
+This is not the ack-clock log in section 10. That log also carries the label RIB-066. Paper: [AZRT-TOOL-SCOPE-1.0](../designs/AZRT-TOOL-SCOPE-1.0.md).
+
+## 15. Independent verification (AZRT-INDEPENDENT-VERIFY-1.0, not live)
+
+Kind stays `aziel-runtime.receipt`. New event `verify` is an additive row on the session chain. Old chains that lack it stay `unverified` and still verify. No key is minted.
+
+Correction 2026-12-10: N counts name strings, not authenticated parties. `verifier_identity` is `unauthenticated-name`. `verifier_ids_authenticated` is false. The runtime computes `result`.
+
+Correction 2026-12-10, caller identity: the sealed set is seven id fields (`receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, `attribution.agent_id`, `intent.attribution.agent_id`) plus `caller_identity` on the receipt, the payload, and attribution, and the name after the first colon.
+
+Correction 2026-12-17: the sealed caller set also includes `intent.caller_identity` and `intent.attribution.caller_identity`. A verifier name does not recompute the target. The runtime does. The name fold is partial. It is not the full default Unicode case fold.
+
+| Event | Spec | What is sealed |
+|-------|------|----------------|
+| `verify` | AZRT-INDEPENDENT-VERIFY-1.0 (RIB-072) | `{target_receipt_hash, verifier_id, verifier_tier, result, checked_at}`, hash-linked to the target. |
+| `refused` | AZRT-REFUSAL-RECEIPT-1.0 | `SELF-CERTIFY-REFUSED` when `verifier_id` matches any sealed writer identity. The verification row is not appended. |
+
+Status is `unverified` or `verified-by-N-names`. The check is tamper-evident. `verifier_id` is an unauthenticated name and is not bound to an Ed25519 key. A confusable letter in another script is a different name. Paper: [AZRT-INDEPENDENT-VERIFY-1.0](../designs/AZRT-INDEPENDENT-VERIFY-1.0.md).
+
+---
+
+## 16. Intent and outcome receipts (AZRT-INTENT-OUTCOME-1.0, not live)
+
+Kind: `aziel-runtime.intent-outcome`. Spec: `AZRT-INTENT-OUTCOME-1.0`. Code: `src/intent-outcome.js`. Tests: `scripts/verify-intent-outcome.mjs`. Paper: [AZRT-INTENT-OUTCOME-1.0](../designs/AZRT-INTENT-OUTCOME-1.0.md).
+
+2026-12-10 correction. An earlier draft of this section said the outcome was a seal and that production reconciled with a downstream system. Production does not. `dispatchSideEffect` calls `productionReconcile`, which returns `downstream: "none"`, and it does not pass `dispatch_timeout_ms`.
+
+2026-12-17 correction. A sentence later in this section said `src/session-core.js` adds `verifyIntentOutcomes` inside `verifyChainStrict`, and that #413's head does not edit that function. That sentence was false. `verifyChainStrict` does not walk this log. `verifyLedger` checks the live in-memory rows. The same cut said a bad key and a finished call could fill all 64 rows until the isolate restarted. That was the lock. A bad key writes no row. An auth refusal drops its intent when that intent is still the tail. A finished pair, including `sent_no_ack`, rolls off the front when a new call needs room. A recompute that passes is `recomputed`. The hash is unkeyed, so that pass is not tamper-evident.
+
+2026-12-17, second correction. A later sentence in this section said a presented token or `mcp-session-id` is hashed into `caller_scope`. That split keys by an unverified header. The same caller could repeat a finished key by changing `Authorization`, `X-Aziel-Runtime-Token`, or `mcp-session-id`, and the call dispatched again. The public door has no verified caller identity, so every key is one scope. A header change is the same key. One anonymous caller can still occupy a key another caller wanted. The same cut capped the finished-key index at 64. After the index forgot a key, a replay dispatched again. That index is not capped. A finished key, including `failed` and `sent_no_ack`, does not dispatch again while this isolate is up. The index is still in memory and is lost on restart. After restart the isolate no longer has the key, so a replay can dispatch. The receipt window stays 64 rows. Rollover records the dropped tip. A recompute of the live rows uses that tip. A copy that drops a leading pair and does not carry the tip does not recompute.
+
+2026-12-17, third correction. This is not exactly-once. The finished-key index lives in one isolate. After a restart the same key dispatches again. The same key sent to a different isolate dispatches again. "Per isolate" means the other isolate does not see the first isolate's key. There is no shared store for this index. A refusal that cites an intent is not left behind when that intent rolls off. The prefix that leaves includes the finished pairs between that intent and the refusal. Rows already in the window are not rewritten, and a hole is not cut in the middle. If an in-flight intent sits in that prefix, the intent stays and the refusal stays with it.
+
+2026-12-17, fourth correction. The third correction said the finished pairs between an intent and a later refusal leave with them. When that refusal is the newest row, dropping those pairs emptied the window. The next receipt then started at seq 1 with a zero prev_hash while the anchor still held the old tip, and verify stayed flagged until the window refilled. Those pairs stay. The refusal still leaves in that rollover, from the tail. The rows that stay are not rewritten, and a hole is not cut in the middle. The chain does not restart at seq 1.
+
+2026-12-17, sixth correction. Two overlapping calls could leave an intent whose outcome was not the next row. Eviction stopped, and later side-effecting calls stayed `INTENT-CHAIN-CAP` until the isolate restarted. A finished intent now leaves with its outcome even when another intent sits between them. A refusal re-reads the intent in the same chain step that seals it, so it cannot cite an intent that already left. Stored rows are not rewritten, and a hole is not cut in the middle. An in-flight intent still stops the prefix. Restart and another isolate still dispatch the same key.
+
+2026-12-17, fifth correction. The third correction said a refusal that cites an intent is not left behind when that intent rolls off. That was still wrong for a later key whose pair sat inside the head intent's prefix and whose own refusal sat further on. The prefix stopped at the head's refusal, that later pair left, and the later key's `DUPLICATE-INTENT` stayed at the head of the window. Verify stayed `INTENT-LINK-BROKEN` until the window refilled. The prefix now runs through that later refusal as well. Stored rows are not rewritten, and a hole is not cut in the middle. An in-flight intent still stops the prefix. When the citing refusal is the newest row, the pairs between it and the head stay. Restart and another isolate still dispatch the same key.
+
+RIB-070. This is its own hash-linked log. It is not a session receipt and not a FragGate ledger row. Hash is SHA-256 of `canonicalize(receipt without hash)`. The hash is unkeyed. A row that is rewritten and re-hashed, with later `prev_hash` links rewritten to match, still recomputes. That is not a seal. `live` is false. `tamper_evident` is false. `store` is `memory`. `per_isolate` is true. `durable` is false. `lost_on_restart` is true. The receipt window holds 64 rows. Finished pairs, including `sent_no_ack`, leave from the front when a new call needs the intent row and the outcome row. A refusal that cites an intent leaves in that same rollover. When something newer than the refusal is in the window, the prefix through the refusal leaves, including the finished pairs between them. When the refusal is the newest row, those pairs stay and the refusal leaves from the tail. An in-flight intent in that span stays, and so does the refusal. Hashes of rows that stay are not rewritten. The next receipt does not restart at seq 1 with a zero prev_hash while the anchor still holds the old tip. The dropped tip is kept beside the window. `verifyLedger` recomputes the live rows against that tip. A copy that drops a leading pair without the tip does not recompute. If the two new rows still will not fit, the call is refused `INTENT-CHAIN-CAP` before dispatch and nothing is appended. The log is not checked by `verifyChainStrict`.
+
+A side-effecting tool (`side_effecting: true`) stamps one `idempotency_key` on the intent receipt and on the outcome receipt. The key is generated when the caller omits it, and that `idem_` key is returned on the call result. `binding_hash` is the sha256 of canonical `{ tool, slug, op, args }`. `args` is the argument object with the key and the routing fields removed. The arguments are not stored. Reusing the key with a different binding is refused `IDEMPOTENCY-BINDING`. The outcome is `ok`, `failed`, or `sent_no_ack`, and `intent_hash` is the intent receipt hash. A recompute reports `BINDING-MISMATCH` when the outcome's tool, slug, or op does not match that intent. Every caller shares one key scope. `Authorization`, `X-Aziel-Runtime-Token`, and `mcp-session-id` are not a scope. A repeat key is refused `DUPLICATE-INTENT`. The finished-key index is not capped at 64. It keeps `ok`, `failed`, and `sent_no_ack` until this isolate restarts. After `sent_no_ack`, production refuses `RECONCILE-UNCONFIRMED` and does not dispatch again. A caller-supplied reconcile report of success records `ok` without dispatch. That path is not what `src/index.js` uses. One caller can still occupy a key another caller wanted, because the public door does not have a verified caller identity.
+
+`INTENT-NO-OUTCOME` applies only when the intent has no linked outcome, this isolate is not currently dispatching that key, and the intent's `at` is at least 30s old. A call that is still running is not flagged, however long it takes. A `sent_no_ack` outcome is a linked outcome, so the window does not fire. There is no second dispatch to hang.
+
+`POST /v1/memory/observe`, `/resolve`, `/calibrate`, and `/rebuild-index` are on this chain even when `confirm` is absent, because that HTTP path dispatches without the MCP confirm gate. `POST /v1/memory/recall` is a read and is not on this chain.
+
+Non-side-effecting tools do not write this chain. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not a new MCP tool. A hand merge with another branch that edits `src/fraggate/ledger.js`, `package.json` `test:suite`, or `src/build-bundle-digest.js` re-emits the bundle digest. `verifyChainStrict` does not walk this log.
 
 ---

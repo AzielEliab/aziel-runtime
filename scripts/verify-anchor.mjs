@@ -116,6 +116,8 @@ const w3 = signRow({ spec: A.ANCHOR_SPEC, n: 1, prev_statement_hash: "0".repeat(
 A.seedAnchorMemo("anchors", { ok: true, n: 1, latest: w3, entries: [w3] });
 const chk = await A.checkStatementAgainstRuntime(env, w3.statement, { storeFor });
 assert.equal(chk.ok, true);
+assert.ok(chk.results.length > 0 && chk.results.every((row) => row.ok && row.code === A.HEAD_MATCH));
+assert.equal(JSON.stringify(chk).includes("ANCHOR-OK"), false);
 const ri = await A.rowIntegrity(env, "acts", 1, { storeFor, fetchImpl: async () => { throw new Error("offline"); } });
 assert.equal(ri.integrity.level, "externally_anchored", JSON.stringify(ri));
 assert.equal(dsRows.stamp_sha256, actsHead.h);
