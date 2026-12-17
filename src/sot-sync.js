@@ -18,7 +18,7 @@
 import { check as decisiongateCheck } from "./engines/decisiongate/engine.js";
 import { JEEVES_SUITE_HELP } from "./engines/aziel-corpus/jeeves.js";
 import { appendActReceipt, mintActReceipt } from "./library-receipts.js";
-import { isTruthyFlag } from "./mcp-safeguard.js";
+import { isExplicitConfirm, isTruthyFlag } from "./mcp-safeguard.js";
 import { RUNTIME_VERSION } from "./runtime-api.js";
 import {
   AUTHOR_SITE_ORIGIN,
@@ -844,7 +844,7 @@ export async function runSotMeshOp(op, payload, env, ctx = {}) {
   }
 
   const dry = isTruthyFlag(src.dry_run);
-  const confirm = isTruthyFlag(src.confirm);
+  const confirm = isExplicitConfirm(src.confirm);
   if (!dry && !confirm) {
     const rows = probed.map(({ outlet, saved, probe }) => publicOutlet(outlet, probe, saved, "not-run"));
     return {

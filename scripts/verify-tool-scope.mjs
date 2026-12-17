@@ -272,7 +272,8 @@ const job = await http(opEnv, "POST", "/v1/fraggate/call", {
 assert.equal(job.data.code, TOOL_OUT_OF_SCOPE);
 assert.equal(job.data.refusal_receipt.sealed, true);
 
-const opened = await http(opEnv, "POST", "/v1/session/open", {});
+const operatorHeaders = { authorization: `Bearer ${OPERATOR}` };
+const opened = await http(opEnv, "POST", "/v1/session/open", {}, operatorHeaders);
 assert.equal(opened.status, 200, JSON.stringify(opened.data).slice(0, 200));
 const sid = opened.data.session.id;
 const readExec = await http(opEnv, "POST", `/v1/session/${sid}/exec`, {
@@ -288,43 +289,48 @@ const readClose = await http(opEnv, "POST", `/v1/session/${sid}/close`, { confir
 assert.equal(readClose.data.code, TOOL_OUT_OF_SCOPE);
 assert.equal(readClose.data.refusal_receipt.sealed, true);
 
-const plain = await http(anonEnv, "POST", "/v1/session/open", {});
-const plainExec = await http(anonEnv, "POST", `/v1/session/${plain.data.session.id}/exec`, {
+const absentToken = await http(anonEnv, "POST", "/v1/session/open", {});
+assert.equal(absentToken.status, 503);
+assert.equal(absentToken.data.code, "token_not_configured");
+assert.equal(absentToken.data.privileged_fail_closed, true);
+const plain = await http(opEnv, "POST", "/v1/session/open", {}, operatorHeaders);
+assert.equal(plain.status, 200);
+const plainExec = await http(opEnv, "POST", `/v1/session/${plain.data.session.id}/exec`, {
   slug: "foldlock",
   op: "health",
   payload: {},
-});
+}, operatorHeaders);
 assert.equal(plainExec.data.code, CONFIRM_REQUIRED);
 assert.equal(plainExec.data.refusal_receipt.sealed, true);
-const plainClose = await http(anonEnv, "POST", `/v1/session/${plain.data.session.id}/close`, {});
+const plainClose = await http(opEnv, "POST", `/v1/session/${plain.data.session.id}/close`, {}, operatorHeaders);
 assert.equal(plainClose.data.code, CONFIRM_REQUIRED);
 const drySid = plain.data.session.id;
-const receiptsBeforeDry = (await http(anonEnv, "GET", `/v1/session/${drySid}/receipts`)).data.receipts.length;
-const dryExec = await http(anonEnv, "POST", `/v1/session/${drySid}/exec`, {
+const receiptsBeforeDry = (await http(opEnv, "GET", `/v1/session/${drySid}/receipts`, undefined, operatorHeaders)).data.receipts.length;
+const dryExec = await http(opEnv, "POST", `/v1/session/${drySid}/exec`, {
   slug: "foldlock",
   op: "health",
   payload: {},
   dry_run: true,
-});
+}, operatorHeaders);
 assert.equal(dryExec.status, 400);
 assert.equal(dryExec.data.code, CONFIRM_REQUIRED);
 assert.equal(dryExec.data.refusal_receipt.sealed, true);
 assert.equal(dryExec.data.mutated, false);
-assert.equal((await http(anonEnv, "GET", `/v1/session/${drySid}/receipts`)).data.receipts.length, receiptsBeforeDry);
-const dryClose = await http(anonEnv, "POST", `/v1/session/${drySid}/close`, { dry_run: true });
+assert.equal((await http(opEnv, "GET", `/v1/session/${drySid}/receipts`, undefined, operatorHeaders)).data.receipts.length, receiptsBeforeDry);
+const dryClose = await http(opEnv, "POST", `/v1/session/${drySid}/close`, { dry_run: true }, operatorHeaders);
 assert.equal(dryClose.status, 400);
 assert.equal(dryClose.data.code, CONFIRM_REQUIRED);
 assert.notEqual(dryClose.data.session && dryClose.data.session.closed, true);
-const stillOpen = await http(anonEnv, "GET", `/v1/session/${drySid}`);
+const stillOpen = await http(opEnv, "GET", `/v1/session/${drySid}`, undefined, operatorHeaders);
 assert.equal(stillOpen.data.session.closed, false);
-const confirmedClose = await http(anonEnv, "POST", `/v1/session/${drySid}/close`, { confirm: true });
+const confirmedClose = await http(opEnv, "POST", `/v1/session/${drySid}/close`, { confirm: true }, operatorHeaders);
 assert.equal(confirmedClose.data.session.closed, true);
 const nulSession = await http(anonEnv, "POST", "/v1/session/open%00", {});
 assert.equal(nulSession.status, 404);
 assert.notEqual(nulSession.status, 500);
 
-const latinSid = (await http(anonEnv, "POST", "/v1/session/open", {})).data.session.id;
-const latinBefore = (await http(anonEnv, "GET", `/v1/session/${latinSid}/receipts`)).data.receipts.length;
+const latinSid = (await http(opEnv, "POST", "/v1/session/open", {}, operatorHeaders)).data.session.id;
+const latinBefore = (await http(opEnv, "GET", `/v1/session/${latinSid}/receipts`, undefined, operatorHeaders)).data.receipts.length;
 const latinPaths = [
   "/v1/session/open%E2%80%A8",
   "/v1/session/open%E4%B8%AD",
@@ -342,8 +348,8 @@ for (const path of latinPaths) {
     assert.equal(res.status, 404, `${method} ${path} ${res.status}`);
   }
 }
-assert.equal((await http(anonEnv, "GET", `/v1/session/${latinSid}/receipts`)).data.receipts.length, latinBefore);
-assert.equal((await http(anonEnv, "GET", `/v1/session/${latinSid}`)).data.session.closed, false);
+assert.equal((await http(opEnv, "GET", `/v1/session/${latinSid}/receipts`, undefined, operatorHeaders)).data.receipts.length, latinBefore);
+assert.equal((await http(opEnv, "GET", `/v1/session/${latinSid}`, undefined, operatorHeaders)).data.session.closed, false);
 
 const gated = envFor({
   REQUIRE_TOKEN: "1",

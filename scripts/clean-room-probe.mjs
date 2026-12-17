@@ -9,13 +9,14 @@ import { verifyChainStrict } from "../src/session-core.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
-const env = { SESSION: memorySessionNamespace({}) };
+const OPERATOR = "clean-room-operator-token";
+const env = { SESSION: memorySessionNamespace({}), RUNTIME_TOKEN: OPERATOR };
 
 async function mcp(method, params = {}, id = 1) {
   const res = await handler(
     new Request(origin + "/mcp", {
       method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
+      headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0", Authorization: "Bearer " + OPERATOR },
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     }),
     env,
@@ -30,7 +31,7 @@ async function mcp(method, params = {}, id = 1) {
 }
 
 async function json(path, method = "GET", body) {
-  const init = { method, headers: { "user-agent": "Mozilla/5.0" } };
+  const init = { method, headers: { "user-agent": "Mozilla/5.0", Authorization: "Bearer " + OPERATOR } };
   if (body !== undefined) {
     init.headers["content-type"] = "application/json";
     init.body = JSON.stringify(body);
