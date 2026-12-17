@@ -8,6 +8,8 @@ Status: **not LIVE**. The check runs. It is not an AZBot CLEAR and it is not a L
 
 2026-12-17, second correction. Unverified request headers are not a key scope. The finished-key index is not capped. A finished key does not dispatch again until the isolate restarts.
 
+2026-12-17, third correction. This is not exactly-once. A restart dispatches the same key again. Another isolate dispatches the same key again. The index is not shared across isolates.
+
 Side-effecting tool calls record two hash-linked receipts. The intent receipt is recorded before dispatch. The outcome receipt is recorded after, with `outcome` of `ok`, `failed`, or `sent_no_ack`, and `intent_hash` set to the intent receipt hash. Both receipts carry the same `idempotency_key` and `binding_hash`. A missing key is generated and returned to the caller. It is not a secret.
 
 | field | meaning |

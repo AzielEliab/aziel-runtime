@@ -106,35 +106,61 @@ function noteDropped(row) {
   windowAnchor = { seq: row.seq, prev_hash: row.hash };
 }
 
+function intentIsInFlight(row) {
+  return row && row.type === "intent" && inFlight.has(flightId(row.caller_scope, row.idempotency_key));
+}
+
+/**
+ * How many leading rows can leave together. A refusal that cites the head
+ * intent leaves in the same prefix, including the finished pairs between
+ * them. Nothing is rewritten, and a hole is not cut in the middle. An
+ * in-flight intent stops the prefix. 0 means nothing can leave.
+ */
+function evictionSpan() {
+  const head = receipts[0];
+  if (!head || intentIsInFlight(head)) return 0;
+  if (head.type === "outcome") return 1;
+  if (head.type === "refusal") {
+    const still = head.intent_hash && receipts.some((row, index) => index > 0 && row.type === "intent" && row.hash === head.intent_hash);
+    return still ? 0 : 1;
+  }
+  if (head.type !== "intent") return 0;
+  const next = receipts[1];
+  if (!next || next.type !== "outcome" || next.intent_hash !== head.hash) return 0;
+  let lastCite = 1;
+  for (let i = 2; i < receipts.length; i++) {
+    if (receipts[i].type === "refusal" && receipts[i].intent_hash === head.hash) lastCite = i;
+  }
+  if (lastCite === 1) return 2;
+  for (let i = 2; i <= lastCite; i++) {
+    const row = receipts[i];
+    if (intentIsInFlight(row)) return 0;
+    if (row.type === "intent") {
+      const paired = receipts[i + 1];
+      if (!paired || paired.type !== "outcome" || paired.intent_hash !== row.hash) return 0;
+      continue;
+    }
+    if (row.type === "outcome") {
+      const prev = receipts[i - 1];
+      if (!prev || prev.type !== "intent" || row.intent_hash !== prev.hash) return 0;
+      continue;
+    }
+    if (row.type === "refusal") continue;
+    return 0;
+  }
+  return lastCite + 1;
+}
+
 /**
  * Drop a prefix until `need` slots are free. Finished pairs, including
- * sent_no_ack, leave from the front. A refusal whose intent just left leaves
- * with it, so the head is not an unlinked refusal. The anchor remembers the
- * last dropped hash. In-flight intents stay.
+ * sent_no_ack, leave from the front. The anchor remembers the last dropped
+ * hash. In-flight intents stay.
  */
 function evictCompleted(need) {
   while (slotsLeft() < need && receipts.length) {
-    const head = receipts[0];
-    if (head.type === "intent") {
-      if (inFlight.has(flightId(head.caller_scope, head.idempotency_key))) return false;
-      const next = receipts[1];
-      if (!next || next.type !== "outcome" || next.intent_hash !== head.hash) return false;
-      const intentHash = head.hash;
-      receipts.shift();
-      receipts.shift();
-      noteDropped(next);
-      while (receipts[0] && receipts[0].type === "refusal" && receipts[0].intent_hash === intentHash) {
-        noteDropped(receipts.shift());
-      }
-      continue;
-    }
-    if (head.type === "refusal" || head.type === "outcome") {
-      const stillThere = head.intent_hash && receipts.some((row, index) => index > 0 && row.type === "intent" && row.hash === head.intent_hash);
-      if (stillThere) return false;
-      noteDropped(receipts.shift());
-      continue;
-    }
-    return false;
+    const span = evictionSpan();
+    if (span <= 0) return false;
+    for (let i = 0; i < span; i++) noteDropped(receipts.shift());
   }
   return slotsLeft() >= need;
 }
