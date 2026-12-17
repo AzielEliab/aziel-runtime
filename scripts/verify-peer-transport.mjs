@@ -117,14 +117,23 @@ const broken = {
 };
 const first = await takeDistributedRateSlot(broken, "mesh_mutate", "203.0.113.9", 1);
 const second = await takeDistributedRateSlot(broken, "mesh_mutate", "203.0.113.9", 1);
-assert.equal(first.enforcement, "isolate");
-assert.equal(first.rate_backend, "isolate-fallback");
+assert.equal(first.ok, false);
+assert.equal(first.enforcement, "fail-closed");
+assert.equal(first.rate_backend, "durable-object-unavailable");
 assert.equal(first.rate_error, "RATE-UNAVAILABLE");
+assert.equal(first.degraded, true);
+assert.equal(first.degradation_explicit, true);
 assert.equal(first.shared_across_isolates, false);
 assert.equal(first.global_quota, false);
 assert.equal(first.cf_overwrite_proven, false);
 assert.equal(second.ok, false);
-assert.equal(second.enforcement, "isolate");
+assert.equal(second.enforcement, "fail-closed");
+const readFallback = await takeDistributedRateSlot(broken, "fraggate_read", "203.0.113.9", 1);
+assert.equal(readFallback.ok, true);
+assert.equal(readFallback.enforcement, "isolate");
+assert.equal(readFallback.rate_backend, "isolate-fallback");
+assert.equal(readFallback.degraded, true);
+assert.equal(readFallback.degradation_explicit, true);
 
 const healthy = { RATE: memoryRateQuotaNamespace({}), __aziel_rate_limits: { mesh_mutate: 1 } };
 const bound = await takeDistributedRateSlot(healthy, "mesh_mutate", "203.0.113.10", 1);

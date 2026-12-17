@@ -403,10 +403,11 @@ async function kill(id, rel, pairs, probe) {
 {
   assert.equal(isSessionMutatePath("/v1/session/" + "sess_" + "a".repeat(32) + "/verify", "POST"), true);
   const handler = (await import("../src/index.js")).default.fetch;
-  const env = { SESSION: memorySessionNamespace({}) };
+  const TOKEN = "rib072-operator-token";
+  const env = { SESSION: memorySessionNamespace({}), RUNTIME_TOKEN: TOKEN };
   const call = (method, path, body) => handler(new Request("https://rt.example" + path, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", Authorization: "Bearer " + TOKEN },
     ...(method === "POST" ? { body: JSON.stringify(body || {}) } : {}),
   }), env);
   const open = await (await call("POST", "/v1/session/open", {})).json();
@@ -776,12 +777,13 @@ function localJson(body, status = 200, headers = {}) {
 }
 
 async function sessionCall(mod, method, path, body) {
+  const TOKEN = "rib072-operator-token";
   const handler = mod ? mod.handleSessionRequest : handleSessionRequest;
   const res = await handler(new Request("https://rt.example" + path, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", Authorization: "Bearer " + TOKEN },
     ...(method === "POST" ? { body: JSON.stringify(body || {}) } : {}),
-  }), { SESSION: memorySessionNamespace({}) }, {
+  }), { SESSION: memorySessionNamespace({}), RUNTIME_TOKEN: TOKEN }, {
     json: localJson,
     extra: () => ({}),
     PRODUCTS: [],
