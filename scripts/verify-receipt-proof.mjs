@@ -288,9 +288,42 @@ const badAnomaly = {
   finding_hash: "ab".repeat(32),
 };
 ok(redactRecord({ payload: { intent: { credential_anomaly: badAnomaly } } }).payload.intent.credential_anomaly == null, "anomaly class list is closed");
+ok(redactRecord({ payload: { intent: { credential_baseline: { ...baseline, spec: "other" } } } }).payload.intent.credential_baseline == null, "baseline spec is pinned");
+ok(redactRecord({ payload: { intent: { credential_baseline: { ...baseline, identity_hash: "zz" } } } }).payload.intent.credential_baseline == null, "baseline identity hash is 64 hex");
+ok(redactRecord({ payload: { intent: { credential_baseline: { ...baseline, extra: "x" } } } }).payload.intent.credential_baseline == null, "baseline rejects an extra key");
+ok(redactRecord({ payload: { intent: { credential_baseline: { ...baseline, classes: ["nope"] } } } }).payload.intent.credential_baseline == null, "baseline class list is closed");
+ok(redactRecord({ payload: { intent: { credential_anomaly: { ...badAnomaly, baseline: ["nope"], out_of_baseline: ["password"] } } } }).payload.intent.credential_anomaly == null, "anomaly baseline class list is closed");
+ok(redactRecord({ payload: { intent: { credential_anomaly: { ...badAnomaly, touched: ["nope"], out_of_baseline: ["password"] } } } }).payload.intent.credential_anomaly == null, "anomaly touched class list is closed");
+ok(redactRecord({ payload: { intent: { credential_anomaly: { ...badAnomaly, out_of_baseline: ["password"], finding_hash: "zz" } } } }).payload.intent.credential_anomaly == null, "anomaly finding hash is 64 hex");
+ok(redactRecord({ payload: { intent: { credential_anomaly: { ...badAnomaly, identity_hash: "zz", out_of_baseline: ["password"] } } } }).payload.intent.credential_anomaly == null, "anomaly identity hash is 64 hex");
+ok(redactRecord({ build_attest: { authorization_effective: { writer_epoch: -1, policy_hash: authShape.policy_hash } } }).build_attest.authorization_effective == null, "auth epoch cannot be negative");
+ok(redactRecord({ build_attest: { authorization_effective: { writer_epoch: 1, policy_hash: "zz" } } }).build_attest.authorization_effective == null, "auth policy hash is 64 hex");
 ok(hasTokenText(jwt) && hasTokenText("ghp_abcdefghijklmnopqrst") && hasTokenText("github_pat_11AAAAAAA") && hasTokenText("gho_aaaaaaaa") && hasTokenText("glpat-aaaaaaaa") && hasTokenText("sk_live_ab") && hasTokenText("SK_LIVE_ab") && hasTokenText("-----BEGIN PRIVATE KEY-----") && hasTokenText("----BEGIN RSA PRIVATE KEY----"), "token text covers the extra prefixes");
 ok(hasTokenText("bearer aaaaaaaa") && hasTokenText("BEARER aaaaaaaa") && hasTokenText("Basic dG9rZW4=") && hasTokenText("ghp_\u200babcdefghijklmnopqrst") && hasTokenText("\uFF47hp_abcdefghijklmnopqrst"), "token text folds case and format characters");
 ok(hasTokenText("-----BEGIN PUBLIC KEY-----") === false && hasTokenText("----BEGIN PUBLIC KEY----") === false, "public key headers stay");
+const tokenShapes = [
+  "ghs_abcdefgh",
+  "ghu_abcdefgh",
+  "ghr_abcdefgh",
+  "ASIAIOSFODNN7EXAMPLE",
+  "xoxe-1234567890",
+  "xapp-1234567890",
+  "sk-proj-abcdefgh",
+  "sk-ant-abcdefgh",
+  "sk_test_ab",
+  "rk_live_ab",
+  "npm_abcdefgh",
+  "hf_abcdefgh",
+  "AIzaSyA1234567890",
+  "shpat_abcdefgh",
+  "SG.abcdefghij.klmnopqrst",
+];
+for (const shape of tokenShapes) ok(hasTokenText(shape) === true, "refused shape " + shape);
+ok(hasTokenText("basic setup for the lab") === false && hasTokenText("basic password for the lab") === false && hasTokenText("basic ab1=") === false, "ordinary basic prose stays");
+ok(hasTokenText("Basic dXNlcjpwYXNz") === true, "a basic credential without padding is refused");
+ok(hasTokenText("the bearer of this note") === false, "ordinary bearer prose stays");
+ok(hasTokenText("a certificate for the lab") === false, "ordinary certificate prose stays");
+ok(hasTokenText("-----BEGIN CERTIFICATE-----") === true, "a certificate header is refused");
 ok(isTaintedKey("tokens_used") === false && isTaintedKey("max_tokens") === false, "token counters stay");
 ok(isTaintedKey("api_keys") && isTaintedKey("private_keys") && isTaintedKey("passphrases") && isTaintedKey("seeds") && isTaintedKey("jwts"), "plural secret stems are tainted");
 ok(isTaintedKey("authorization") === true && isTaintedKey("authorizationHeader") === true, "authorization itself stays tainted");
@@ -485,6 +518,35 @@ const broken = structuredClone(receipts);
 broken[1] = { ...broken[1], prev_hash: ZERO_HASH };
 const brokenExport = await buildReceiptProof({ receipts: broken, seq: "2", sealed: true, tip: tipOf(receipts), anchor: ANCHOR });
 ok(brokenExport.ok === false && brokenExport.code === "PROOF-CHAIN-BROKEN", "broken chain is refused");
+const tipMismatch = await buildReceiptProof({
+  receipts,
+  seq: "2",
+  sealed: true,
+  tip: { ...tipOf(receipts), hash: "ab".repeat(32) },
+  anchor: ANCHOR,
+});
+ok(tipMismatch.ok === false && tipMismatch.code === "PROOF-TIP-ABSENT" && /does not match/.test(tipMismatch.error), "tip hash that is not the chain head is refused");
+const seqMismatch = await buildReceiptProof({
+  receipts,
+  seq: "2",
+  sealed: true,
+  tip: { ...tipOf(receipts), seq: 1 },
+  anchor: ANCHOR,
+});
+ok(seqMismatch.ok === false && seqMismatch.code === "PROOF-TIP-ABSENT" && /does not match/.test(seqMismatch.error), "tip seq that is not the chain length is refused");
+const shaped = tipOf(receipts);
+const badChainTip = await buildReceiptProof({ receipts, seq: "2", sealed: true, tip: { ...shaped, chain: 1 }, anchor: ANCHOR });
+ok(badChainTip.ok === false && badChainTip.code === "PROOF-TIP-ABSENT" && /required/.test(badChainTip.error), "tip chain must be a string");
+const badHexTip = await buildReceiptProof({ receipts, seq: "2", sealed: true, tip: { ...shaped, hash: shaped.hash.toUpperCase() }, anchor: ANCHOR });
+ok(badHexTip.ok === false && badHexTip.code === "PROOF-TIP-ABSENT" && /required/.test(badHexTip.error), "tip hash must be lowercase hex");
+const badSeqTip = await buildReceiptProof({ receipts, seq: "2", sealed: true, tip: { ...shaped, seq: "2.0" }, anchor: ANCHOR });
+ok(badSeqTip.ok === false && badSeqTip.code === "PROOF-TIP-ABSENT" && /required/.test(badSeqTip.error), "tip seq must be a strict integer");
+const nullTip = await buildReceiptProof({ receipts, seq: "2", sealed: true, tip: null, anchor: ANCHOR });
+ok(nullTip.ok === false && nullTip.code === "PROOF-TIP-ABSENT" && /required/.test(nullTip.error), "a missing tip is refused");
+const editedPayload = structuredClone(receipts);
+editedPayload[1] = { ...editedPayload[1], payload: { note: "edited-payload" } };
+const payloadExport = await buildReceiptProof({ receipts: editedPayload, seq: "2", sealed: true, tip: tipOf(receipts), anchor: ANCHOR });
+ok(payloadExport.ok === false && payloadExport.code === "PROOF-CHAIN-BROKEN" && /recompute/.test(payloadExport.error), "payload edit with prev intact is refused");
 
 const leaked = structuredClone(receipts);
 leaked[1] = { ...leaked[1], username: "offline-handle" };
@@ -512,6 +574,20 @@ ok(namedExport.ok === false && !JSON.stringify(namedExport).includes("hidden-log
 const tokenNotes = await rechain(["alpha", "Bearer aaaaaaaa", "gamma"]);
 const tokenExport = await buildReceiptProof({ receipts: tokenNotes, seq: "2", sealed: true, tip: tipOf(tokenNotes), anchor: ANCHOR });
 ok(tokenExport.ok === false && tokenExport.code === "PROOF-REDACT", "token-shaped value is refused");
+const prose = await rechain(["alpha", "basic setup for the lab", "gamma"]);
+const proseExport = await buildReceiptProof({ receipts: prose, seq: "2", sealed: true, tip: tipOf(prose), anchor: ANCHOR });
+ok(proseExport.ok === true && JSON.stringify(proseExport.bundle).includes("basic setup for the lab"), "basic setup for the lab exports");
+const bearerProse = await rechain(["alpha", "the bearer of this note", "gamma"]);
+const bearerProseExport = await buildReceiptProof({ receipts: bearerProse, seq: "2", sealed: true, tip: tipOf(bearerProse), anchor: ANCHOR });
+ok(bearerProseExport.ok === true && JSON.stringify(bearerProseExport.bundle).includes("the bearer of this note"), "ordinary bearer prose exports");
+const certProse = await rechain(["alpha", "a certificate for the lab", "gamma"]);
+const certProseExport = await buildReceiptProof({ receipts: certProse, seq: "2", sealed: true, tip: tipOf(certProse), anchor: ANCHOR });
+ok(certProseExport.ok === true && JSON.stringify(certProseExport.bundle).includes("a certificate for the lab"), "ordinary certificate prose exports");
+for (const shape of tokenShapes) {
+  const rows = await rechain(["alpha", shape, "gamma"]);
+  const exp = await buildReceiptProof({ receipts: rows, seq: "2", sealed: true, tip: tipOf(rows), anchor: ANCHOR });
+  ok(exp.ok === false && exp.code === "PROOF-REDACT" && !JSON.stringify(exp).includes(shape), "shape refused on export " + shape.slice(0, 16));
+}
 
 const witness = {
   chain: "session",

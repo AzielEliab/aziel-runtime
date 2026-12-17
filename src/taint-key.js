@@ -241,19 +241,46 @@ const SUFFIX = [
 ];
 
 const TOKEN_TEXT = Object.freeze([
-  /bearer\s+[a-z0-9\-._~+/]{8,}/,
-  /basic\s+[a-z0-9+/=]{4,}/,
+  /\bbearer\s+[a-z0-9\-._~+/]{8,}/,
   /\bsk-[a-z0-9]{8,}\b/,
+  /\bsk-proj-[a-z0-9_-]{8,}/,
+  /\bsk-ant-[a-z0-9_-]{8,}/,
   /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/,
   /\bghp_[a-z0-9]{8,}\b/,
+  /\bghs_[a-z0-9]{8,}\b/,
+  /\bghu_[a-z0-9]{8,}\b/,
+  /\bghr_[a-z0-9]{8,}\b/,
   /\bgithub_pat_[a-z0-9_]{8,}/,
   /\bgho_[a-z0-9_]{8,}/,
   /\bglpat-[a-z0-9_-]{8,}/,
   /\bsk_live_[a-z0-9]{1,}/,
+  /\bsk_test_[a-z0-9]{1,}/,
+  /\brk_live_[a-z0-9]{1,}/,
+  /\bnpm_[a-z0-9]{8,}\b/,
+  /\bhf_[a-z0-9]{8,}\b/,
+  /\bshpat_[a-z0-9]{8,}\b/,
+  /\baiza[a-z0-9_-]{10,}\b/,
+  /\basia[a-z0-9]{16}\b/,
+  /\bsg\.[a-z0-9_-]{10,}\.[a-z0-9_-]{10,}/,
+  /\bxoxe-[a-z0-9-]{10,}/,
+  /\bxapp-[a-z0-9-]{10,}/,
   /-{4,5}begin (?!public key\b)[a-z0-9 ]+-{4,5}/,
   /\bakia[0-9a-z]{16}\b/,
   /\bxox[baprs]-[a-z0-9-]{10,}/,
 ]);
+
+/** A Basic credential is base64, not the word after "basic" in a sentence. */
+function basicCredential(text) {
+  const re = /\bbasic\s+([a-z0-9+/=]+)/g;
+  let match;
+  while ((match = re.exec(text))) {
+    const token = match[1];
+    if (token.length < 8 || token.length % 4 !== 0) continue;
+    if (!/^(?:[a-z0-9+/]{4}|[a-z0-9+/]{3}=|[a-z0-9+/]{2}==)+$/.test(token)) continue;
+    if (/[0-9+/=]/.test(token) || token.length >= 12) return true;
+  }
+  return false;
+}
 
 function folded(key) {
   const raw = String(key == null ? "" : key)
@@ -329,5 +356,6 @@ export function hasTokenText(text) {
     .replace(/\p{Cf}/gu, "")
     .replace(/[\u{E0000}-\u{E007F}]/gu, "")
     .toLowerCase();
+  if (basicCredential(s)) return true;
   return TOKEN_TEXT.some((re) => re.test(s));
 }

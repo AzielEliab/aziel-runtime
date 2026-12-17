@@ -44,6 +44,10 @@ Offline usernames and secret fields are removed before export. Names are folded 
 
 The session must be sealed. The freeze head must match the last receipt. Without a covering witness entry the route refuses `PROOF-WITNESS-UNCOVERED` and does not invent a witness URL. `seq` is a strict integer (`1`, `2`, …). `2.0`, `2e1`, and a positional fallback are refused. This is not a new MCP tool. `tools/list` is 37 because `fraggate_preview` is already public; this proof adds none. Softwares stay 42. Version stays 2.0.0-rc1.
 
+## 2026-12-17 pattern list
+
+Redaction of secret-shaped text is a pattern list, not a guarantee that every secret form is caught. The list also matches `ghs_`, `ghu_`, `ghr_`, `ASIA` plus 16 characters, `xoxe-`, `xapp-`, `sk-proj-`, `sk-ant-`, `sk_test_`, `rk_live_`, `npm_`, `hf_`, `AIza`, `shpat_`, and an `SG.` key with two parts. A real Basic credential is base64, not a short word after basic. A real Bearer credential is that word plus a token of 8 or more characters. Ordinary prose that only contains the word basic, bearer, or certificate does not match, including a policy note that says basic setup for the lab. A PEM header other than a public key header still matches, including a certificate header.
+
 ## Honest limit
 
 Internal consistency is not publication. A pass without an independent head value does not show that a third party published that anchor, and it does not show the original entry was honest.
