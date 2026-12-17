@@ -72,9 +72,11 @@ A privileged action is one of: `deploy`, `key_rotation`, `rule_change`, `steward
 
 The body carries the action, a short actor handle (`human` or `bot`), the detail sentence, the time the caller supplies, and `prev_hash`. `authority_moved` is false. `signatures_checked` is false. `quorum` is `spec-only`. A caller who sends a signature, a private key, or `authority_moved: true` does not get those fields sealed. A signature or a private key refuses the seal (`STEWARD-NO-KEY-CUSTODY`).
 
-The receipt is online. The username is empty. Actor ids are short handles. A handle is not a scan for personal names.
+The receipt is online. The username is empty. A legal name is not a handle.
 
-Free-text scanning is best-effort. It looks for an email at any length, a phone number, a PO Box line, a numbered street (including an abbreviation or a hyphen, even when another word follows), and some name shapes (title case, all capitals, a dotted pair, or a name after "name is"). An allowlist keeps suite terms such as Digital Guardian and Lamb Lens. Lowercase names with no cue still pass. Do not rely on this scan before any public append. Public append of these receipts stays spec. A heuristic hit refuses with `STEWARD-HEURISTIC`. An email, a phone number, or a key block refuses with `STEWARD-IDENTITY`.
+2026-12-17. Actor ids are short handles. A handle is not a scan for personal names.
+
+2026-12-17. Free-text scanning is best-effort. It looks for an email at any length, a phone number, a PO Box line, a numbered street (including an abbreviation or a hyphen, even when another word follows), and some name shapes (title case, all capitals, a dotted pair, or a name after "name is"). An allowlist keeps suite terms such as Digital Guardian and Lamb Lens. Lowercase names with no cue still pass. Do not rely on this scan before any public append. Public append of these receipts stays spec. A heuristic hit refuses with `STEWARD-HEURISTIC`. An email, a phone number, or a key block refuses with `STEWARD-IDENTITY`.
 
 This seal does not append https://www.azielcorpuslibrary.net/receipts . ACT-RECEIPT-1.0 remains the public four-field chain. Writing steward rows there is the spec for a later slice. Fail-open append stays as that paper already states. This slice does not set `RECEIPT_APPEND_TOKEN`.
 
@@ -157,7 +159,9 @@ Outcome receipt `STEWARD-ENSEMBLE-OUTCOME-1.0` carries:
 - `majority_vote: false` always
 - `outcome_hash` set to the shared output hash only when every hash matches, otherwise null
 
-A 2-of-3 split is disagreement. The outcome hash stays null. The hash of the larger group is not chosen. `verifyStewardReceipt` accepts one typed set. Agree is `agreement: "agree"`, `disagreement: false`, `human_review: false`, `decision: "unanimous"`, and a 64-hex `outcome_hash`. Disagree is `agreement: "disagree"`, `disagreement: true`, `human_review: true`, `decision: "human-review"`, and `outcome_hash: null`. A string or a number does not stand in for those booleans. It refuses a disagreement that still carries an outcome hash. `verifyStewardChain` does the same. `verifyEnsembleBundle` recomputes agreement, that hash, and the input hash from the per-model receipts before it trusts the chain. A unanimous label on a split fails. A thrown diversity miss returns `{ ok: false }`.
+A 2-of-3 split is disagreement. The outcome hash stays null. The hash of the larger group is not chosen.
+
+2026-12-17. `verifyStewardReceipt` accepts one typed set. Agree is `agreement: "agree"`, `disagreement: false`, `human_review: false`, `decision: "unanimous"`, and a 64-hex `outcome_hash`. Disagree is `agreement: "disagree"`, `disagreement: true`, `human_review: true`, `decision: "human-review"`, and `outcome_hash: null`. A string or a number does not stand in for those booleans. It refuses a disagreement that still carries an outcome hash. `verifyStewardChain` does the same. `verifyEnsembleBundle` recomputes agreement, that hash, and the input hash from the per-model receipts before it trusts the chain. A unanimous label on a split fails. A thrown diversity miss returns `{ ok: false }`. `run_hashes` names two to eight runs. An interop `refused` value is a boolean, and `code` is a non-empty string.
 
 Correlated-error rule, checked before any receipt is sealed: the run has two to eight models, at least one with `local: true`, and at least two makers. A set that fails the rule throws `STEWARD-ENSEMBLE-CORRELATED` and seals nothing.
 
@@ -203,6 +207,7 @@ The author's presence is not an input to `verifyStewardChain` or `verifyEnsemble
 - Lamb, Cap-7, paid-satellite, and SweepGate block keys bind to the existing modules
 - a steward receipt recomputes, chains primary and secondary, and ignores an authority claim
 - `verifyStewardReceipt` repeats the sealer checks on a rehashed body, so a matching hash still fails for a bad actor, a garbage time, `activation: "live"`, a forbidden or unknown key, or a name, address, or email in the detail
+- a rehashed outcome with `agreement` other than `agree` or `disagree`, an agreed `decision` of `human-review`, or fewer than two `run_hashes` fails, and a rehashed interop receipt with a non-boolean `refused` or an empty `code` fails
 - a comment-only marker fails, and an unknown constitution key (`steward_may_disable`, `legalName`, `heir`) fails
 - a key or a signature refuses the seal
 - lapse at 90 days reports lapsed and moves nothing; a return clears the lapse flag and still moves nothing

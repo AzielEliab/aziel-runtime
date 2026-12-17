@@ -1060,6 +1060,46 @@ assert.equal(inspectExternal({ live: 1 }).refused, true);
 assert.equal(inspectExternal({ task: "cite" }).refused, false);
 assert.throws(() => evaluateLapse(), (err) => err instanceof StewardError && err.code === "STEWARD-LAPSE-TIME");
 assert.throws(() => evaluateLapse({ lapse_days: 99999, last_checkin: AT, now: AT }), (err) => err.code === "STEWARD-LAPSE-RANGE");
+
+const agreedTips = {
+  primary: agreed.runs[agreed.runs.length - 1].lattice.primary,
+  secondary: agreed.runs[agreed.runs.length - 1].lattice.secondary,
+};
+const maybeAgreement = await reseal(ENSEMBLE_OUTCOME_SPEC, { ...agreed.outcome.body, agreement: "maybe" }, agreedTips);
+const maybeReceipt = await verifyStewardReceipt(maybeAgreement);
+assert.equal(maybeReceipt.ok, false);
+assert.equal(maybeReceipt.reason, "review");
+assert.equal((await verifyStewardChain([...agreed.runs, maybeAgreement])).reason, "review");
+const missingAgreementBody = { ...agreed.outcome.body };
+delete missingAgreementBody.agreement;
+const missingAgreement = await reseal(ENSEMBLE_OUTCOME_SPEC, missingAgreementBody, agreedTips);
+const missingReceipt = await verifyStewardReceipt(missingAgreement);
+assert.equal(missingReceipt.ok, false);
+assert.equal(missingReceipt.reason, "review");
+assert.equal((await verifyStewardChain([...agreed.runs, missingAgreement])).reason, "review");
+const agreedReview = await reseal(ENSEMBLE_OUTCOME_SPEC, { ...agreed.outcome.body, decision: "human-review" }, agreedTips);
+assert.equal((await verifyStewardReceipt(agreedReview)).reason, "agreement");
+assert.equal((await verifyStewardChain([...agreed.runs, agreedReview])).reason, "agreement");
+const shortRuns = await reseal(ENSEMBLE_OUTCOME_SPEC, { ...agreed.outcome.body, run_hashes: [agreed.runs[0].hash] }, agreedTips);
+const shortReceipt = await verifyStewardReceipt(shortRuns);
+assert.equal(shortReceipt.ok, false);
+assert.equal(shortReceipt.reason, "validation");
+assert.equal(shortReceipt.code, "STEWARD-SHAPE");
+assert.equal((await verifyStewardChain([...agreed.runs, shortRuns])).code, "STEWARD-SHAPE");
+for (const refused of ["yes", 1]) {
+  const looseRefused = await reseal(data.spec, { ...data.body, refused });
+  const looseReceipt = await verifyStewardReceipt(looseRefused);
+  assert.equal(looseReceipt.ok, false, `refused ${refused}`);
+  assert.equal(looseReceipt.reason, "validation");
+  assert.equal(looseReceipt.code, "STEWARD-INTEROP-UNTRUSTED");
+  assert.equal((await verifyStewardChain([looseRefused])).code, "STEWARD-INTEROP-UNTRUSTED");
+}
+const emptyCode = await reseal(data.spec, { ...data.body, code: "" });
+const emptyCodeReceipt = await verifyStewardReceipt(emptyCode);
+assert.equal(emptyCodeReceipt.ok, false);
+assert.equal(emptyCodeReceipt.reason, "validation");
+assert.equal(emptyCodeReceipt.code, "STEWARD-INTEROP-UNTRUSTED");
+assert.equal((await verifyStewardChain([emptyCode])).code, "STEWARD-INTEROP-UNTRUSTED");
 const throwing = {};
 Object.defineProperty(throwing, "detail", { enumerable: true, get() { throw new Error("boom"); } });
 await assert.rejects(() => sealStewardAction(throwing), (err) => err instanceof StewardError && err.code === "STEWARD-SHAPE");

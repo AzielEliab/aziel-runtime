@@ -1048,6 +1048,9 @@ function recheckBody(body) {
     if (!HANDLE_RE.test(String(body.peer || ""))) throw new StewardError("STEWARD-ACTOR", "A peer id is a short handle.");
     if (body.direction !== "in" && body.direction !== "out") throw new StewardError("STEWARD-INTEROP-DIRECTION", "Direction is in or out.");
     if (!isHex64(body.payload_hash)) throw new StewardError("STEWARD-PREV", "The payload hash is 64 hex characters.");
+    if ((body.refused !== true && body.refused !== false) || typeof body.code !== "string" || !body.code) {
+      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An external runtime stays untrusted.");
+    }
   }
   if (body.spec === MODEL_RUN_SPEC) {
     const model = body.model;
@@ -1060,6 +1063,9 @@ function recheckBody(body) {
   if (body.spec === ENSEMBLE_OUTCOME_SPEC) {
     if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.some((hash) => !isHex64(hash))) {
       throw new StewardError("STEWARD-PREV", "The outcome names 64-hex receipt hashes.");
+    }
+    if (body.run_hashes.length < 2 || body.run_hashes.length > 8) {
+      throw new StewardError("STEWARD-SHAPE", "The outcome names the sealed runs.");
     }
   }}
 
