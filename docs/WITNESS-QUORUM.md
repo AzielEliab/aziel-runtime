@@ -16,7 +16,7 @@ Goal: the anchor should survive the first outside log going down at the same tim
 ## Quorum
 `GET /v1/anchor/verify` returns `witness_quorum { witnesses: [slot1, slot2], quorum: { required, have, level } }` with `level` = `none` | `single` | `dual`. Slot 1's own `code` is `HEAD-MATCH` when its heads match. That is a per-slot check, not the verdict. Top-level `ANCHOR-OK` is reserved for when every gate passes.
 - Default `required = 1`: the current behavior, so slot 1 alone passes.
-- Require-quorum mode: env `WITNESS_QUORUM="2"` or `?require_quorum=1` (or `=2`) sets `required = 2`. Anything less than two verified slots is `409 WITNESS-QUORUM-NOT-MET`. An unknown policy value is `WITNESS-QUORUM-BAD-POLICY` (fail closed).
+- Require-quorum mode: env `WITNESS_QUORUM="2"` or `?require_quorum=1` (or `=2`) sets `required = 2`. Anything less than two verified slots is `409 WITNESS-QUORUM-NOT-MET`. An unknown policy value is `WITNESS-QUORUM-BAD-POLICY` (fail closed). On `GET /v1/anchor`, that code sits in `blocking` after slot-1 and the build witness. If quorum's code is the same string slot-1 already listed, it is not repeated.
 - A configured slot 2 that **disagrees** fails verify even at quorum 1. A slot 2 that is merely down does not, unless quorum 2 is required.
 
 ## Honest limits

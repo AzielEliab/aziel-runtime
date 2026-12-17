@@ -87,7 +87,8 @@ export const HEAD_MATCH = "HEAD-MATCH";
  * deploy is 503 BUILD-WITNESS-PENDING even when the auditor also says AUDIT-FAIL, and
  * blocking still includes ANCHOR-AUDIT-FAIL. It does not stay 409 ANCHOR-AUDIT-FAIL
  * during that window. After the window, a mismatch is 409. An audit fail with the other
- * gates passing is 409 ANCHOR-AUDIT-FAIL.
+ * gates passing is 409 ANCHOR-AUDIT-FAIL. A code is listed once, first-seen order.
+ * Slot-1 and quorum can name the same code; the later copy is not repeated.
  */
 export function anchorGateVerdict({ primaryOk, anchors, buildBlocks, buildWitness, witnessQuorum, auditGate: gate } = {}) {
   const blocking = [];
@@ -95,6 +96,15 @@ export function anchorGateVerdict({ primaryOk, anchors, buildBlocks, buildWitnes
   if (buildBlocks) blocking.push((buildWitness && buildWitness.code) || "BUILD-WITNESS-MISMATCH");
   if (!witnessQuorum || witnessQuorum.ok !== true) blocking.push((witnessQuorum && witnessQuorum.code) || "WITNESS-QUORUM-NOT-MET");
   if (gate && gate.blocks) blocking.push(ANCHOR_CODES.auditFail);
+  // Slot-1 and quorum can name the same code. Keep the first sighting so blocking stays unique.
+  const seen = new Set();
+  let write = 0;
+  for (let i = 0; i < blocking.length; i++) {
+    if (seen.has(blocking[i])) continue;
+    seen.add(blocking[i]);
+    blocking[write++] = blocking[i];
+  }
+  blocking.length = write;
   const ok = blocking.length === 0;
   return { ok, code: ok ? "ANCHOR-OK" : blocking[0], blocking: ok ? [] : blocking.slice() };
 }

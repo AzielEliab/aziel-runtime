@@ -298,9 +298,10 @@ const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 const VERSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Tip hold for cite.json search_association. A live claim needs this isolate's GIT_SHA
- * deploy var and CF_VERSION_METADATA.id together. Anything else is absent: no baked
- * commit, no invented version, and match is not "live Softwares".
+ * Tip hold for cite.json search_association. Both strings are checked for shape only:
+ * GIT_SHA as a hex sha, CF_VERSION_METADATA.id as a UUID. That is shape_checked.
+ * It is not a comparison to the served Softwares catalog, and it is not a live claim.
+ * Anything else is absent: no baked commit, no invented version.
  */
 export function searchAssociationTipHold(env) {
   const gitRaw = env && typeof env.GIT_SHA === "string" ? env.GIT_SHA.trim() : "";
@@ -310,15 +311,15 @@ export function searchAssociationTipHold(env) {
   const version_id = VERSION_ID_RE.test(vidRaw) ? vidRaw.toLowerCase() : null;
   if (git_sha && version_id) {
     return {
-      match: "live Softwares",
+      match: "shape_checked",
       git_sha,
       version_id,
       git_sha_source: "deploy_var",
       version_id_source: "cf_version_metadata",
       source: "env.GIT_SHA + env.CF_VERSION_METADATA.id",
       invented: false,
-      live: true,
-      note: "Tip hold is this isolate's deploy stamp. It does not mint a tip.",
+      shape_checked: true,
+      note: "GIT_SHA and CF_VERSION_METADATA.id matched the expected shapes. This does not compare them to the served Softwares catalog. It does not mint a tip.",
     };
   }
   return {
@@ -329,8 +330,8 @@ export function searchAssociationTipHold(env) {
     version_id_source: version_id ? "cf_version_metadata" : null,
     source: "https://aziel-runtime.vibelock.workers.dev/v1/software",
     invented: false,
-    live: false,
-    note: "No deploy stamp was observed in this isolate. GIT_SHA and CF_VERSION_METADATA.id were not both present. Nothing was invented.",
+    shape_checked: false,
+    note: "No deploy stamp was observed in this isolate. GIT_SHA and CF_VERSION_METADATA.id were not both present in the expected shapes. Nothing was invented.",
   };
 }
 
@@ -340,8 +341,8 @@ function tipHold(env) {
 
 function tipHoldLine(env) {
   const hold = tipHold(env);
-  if (hold.live && hold.git_sha && hold.version_id) {
-    return `Tip hold matches this deploy stamp ${hold.git_sha.slice(0, 8)} / vid ${hold.version_id.slice(0, 8)}. No new tip.`;
+  if (hold.shape_checked && hold.git_sha && hold.version_id) {
+    return `Tip hold shape_checked ${hold.git_sha.slice(0, 8)} / vid ${hold.version_id.slice(0, 8)}. Shapes only. No new tip.`;
   }
   return "Tip hold: no deploy stamp in this isolate. Nothing was invented.";
 }

@@ -347,7 +347,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
 // Heads, session stop, writer fence, and harness seal through the HTTP / MCP door.
 // REQUIRE_TOKEN stays on. No token is 401. No secret is 503. The issuer key stays required.
 {
-  const { BUILD_BUNDLE_DIGEST } = await import("../src/build-meta.js");
+  const { BUILD_BUNDLE_DIGEST, BUILD_SOURCE_DIGEST } = await import("../src/build-meta.js");
   const { memorySessionNamespace } = await import("../src/session-do.js");
   const { memoryChainWriterNamespace } = await import("../src/chainlock/writer-do.js");
   const { resetAnchorMemo, seedAnchorMemo } = await import("../src/anchor.js");
@@ -356,11 +356,15 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
   assert.equal(isSessionMutatePath("/v1/session/" + "sess_" + "a".repeat(32) + "/stop", "POST"), true);
   assert.equal(isSessionMutatePath("/v1/session/" + "sess_" + "a".repeat(32) + "/stop", "GET"), false);
   assert.match(BUILD_BUNDLE_DIGEST, /^[a-f0-9]{64}$/);
+  assert.match(BUILD_SOURCE_DIGEST, /^[a-f0-9]{64}$/);
   const attestEnv = { ...process.env };
   delete attestEnv.GITHUB_WORKFLOW;
   delete attestEnv.GITHUB_RUN_ID;
   const emitted = JSON.parse(execSync("node scripts/build-attest.mjs", { encoding: "utf8", env: attestEnv }));
-  assert.equal(emitted.artifact_digest, BUILD_BUNDLE_DIGEST);
+  assert.equal(emitted.manifest_digest, BUILD_BUNDLE_DIGEST);
+  assert.equal(emitted.artifact_digest, BUILD_SOURCE_DIGEST);
+  assert.notEqual(emitted.artifact_digest, emitted.manifest_digest);
+  assert.ok(emitted.artifact_files.includes("src/index.js"));
   n++;
 
   const TOKEN = "rt_" + "d".repeat(40);
@@ -399,13 +403,13 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
   assert.equal(heads.build_attest.ok, null);
   assert.equal(heads.build_attest.live, false);
   assert.equal(heads.build_attest.checked, true);
-  assert.equal(heads.build_attest.artifact_digest, BUILD_BUNDLE_DIGEST);
+  assert.equal(heads.build_attest.artifact_digest, BUILD_SOURCE_DIGEST);
   assert.equal(heads.receipt_key.key_id, keyA);
   assert.equal((await import("../src/second-mint.js")).secondMintRefusals().length, beforeRows, "heads does not append a refusal");
   n++;
 
   // Matching witnessed digest: the check decides verified. One changed byte is failed.
-  seed({ n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "4" } }, receipt_key: { key_id: keyA } });
+  seed({ n: 1, build_attest: { artifact_digest: BUILD_SOURCE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "4" } }, receipt_key: { key_id: keyA } });
   heads = await (await call({ RECEIPT_SIGNING_KEY: A.priv, RECEIPT_SIGNING_PUBLIC_KEY: A.pub }, "GET", "/v1/anchor/heads")).json();
   assert.equal(heads.build_attest.status, "self_consistent");
   assert.equal(heads.build_attest.ok, null);
@@ -465,7 +469,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     assert.equal(heads.second_mint.live, false);
     assert.equal(heads.second_mint.checked, false);
     assert.equal(heads.second_mint.reason, "witness log was not read");
-    assert.equal(heads.build_attest.artifact_digest, BUILD_BUNDLE_DIGEST);
+    assert.equal(heads.build_attest.artifact_digest, BUILD_SOURCE_DIGEST);
   } finally {
     globalThis.fetch = origFetch;
     resetAnchorMemo();
@@ -538,7 +542,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
   // A witnessed matching digest lets exec run. The receipt is harness-sealed and records the check.
   {
     const env = sessEnv();
-    seed({ n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "4" } } });
+    seed({ n: 1, build_attest: { artifact_digest: BUILD_SOURCE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "4" } } });
     const o = await opened(env);
     const id = o.session.id;
     const r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
@@ -560,7 +564,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
   // Stop is runtime-enforced. The next exec is SESSION-STOPPED. Side effects are not undone.
   {
     const env = sessEnv();
-    seed({ n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST } });
+    seed({ n: 1, build_attest: { artifact_digest: BUILD_SOURCE_DIGEST } });
     const o = await opened(env);
     const id = o.session.id;
     const ik = o.issuer_key;
@@ -590,7 +594,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
   // Revoke bumps the epoch. An older writer_epoch is fenced at the session door. The issuer key is still required.
   {
     const env = sessEnv();
-    seed({ n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST } });
+    seed({ n: 1, build_attest: { artifact_digest: BUILD_SOURCE_DIGEST } });
     const o = await opened(env);
     const id = o.session.id;
     const ik = o.issuer_key;
@@ -645,12 +649,12 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     resetAnchorMemo();
     let calls = 0;
     const boom = async () => { calls += 1; throw new Error("offline"); };
-    const state = { ok: true, n: 1, latest: { statement: { n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST } } }, entries: [] };
+    const state = { ok: true, n: 1, latest: { statement: { n: 1, build_attest: { artifact_digest: BUILD_SOURCE_DIGEST } } }, entries: [] };
     seedAt("anchors", state, Date.now());
     let view = await readGroupD(boom);
     assert.equal(calls, 0);
     assert.equal(view.checked, true);
-    assert.equal(view.attest.artifact_digest, BUILD_BUNDLE_DIGEST);
+    assert.equal(view.attest.artifact_digest, BUILD_SOURCE_DIGEST);
     seedAt("anchors", state, Date.now() - ANCHOR_CACHE_MS - 1);
     view = await readGroupD(boom);
     assert.equal(calls, 1);
@@ -665,7 +669,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
   {
     const { ANCHOR_CACHE_MS, seedAnchorMemo: seedAt } = await import("../src/anchor.js");
     const env = sessEnv();
-    seed({ n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "4" } } });
+    seed({ n: 1, build_attest: { artifact_digest: BUILD_SOURCE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "4" } } });
     const o = await opened(env);
     const id = o.session.id;
     let r = await call(env, "POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} }, auth);
@@ -678,7 +682,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     assert.equal(r.status, 409, JSON.stringify(body));
     assert.equal(body.code, "BUILD-ATTEST-MISMATCH");
     assert.equal(body.executed, false);
-    const state = { ok: true, n: 1, latest: { statement: { n: 1, build_attest: { artifact_digest: BUILD_BUNDLE_DIGEST } } }, entries: [] };
+    const state = { ok: true, n: 1, latest: { statement: { n: 1, build_attest: { artifact_digest: BUILD_SOURCE_DIGEST } } }, entries: [] };
     seedAt("anchors", state, Date.now() - ANCHOR_CACHE_MS - 1);
     const orig = globalThis.fetch;
     let calls = 0;
@@ -703,12 +707,12 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     const { assertBuildAttestForExec, setWitnessedBuildAttest, witnessedBuildAttest } = await import("../src/build-attest.js");
     resetAnchorMemo();
     resetBuildAttestState();
-    setWitnessedBuildAttest({ artifact_digest: BUILD_BUNDLE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "1" } });
+    setWitnessedBuildAttest({ artifact_digest: BUILD_SOURCE_DIGEST, builder_identity: { workflow: "ci.yml", run_id: "1" } });
     let release;
     const wait = new Promise((resolve) => { release = resolve; });
     const inflight = withGroupD(async () => { await wait; throw new Error("slow"); }, async (view) => view);
     await Promise.resolve();
-    assert.equal(witnessedBuildAttest().artifact_digest, BUILD_BUNDLE_DIGEST);
+    assert.equal(witnessedBuildAttest().artifact_digest, BUILD_SOURCE_DIGEST);
     const explicit = await assertBuildAttestForExec({ policy: {}, writer_epoch: 1 }, { witnessed: null });
     assert.equal(explicit.view.status, "not_checked");
     assert.equal(explicit.view.live, false);
@@ -719,7 +723,7 @@ const intent = (s, extra = {}) => recordIntent(s, { slug: "foldlock", op: "healt
     const view = await inflight;
     assert.equal(view.checked, false);
     assert.equal(view.log_ok, false);
-    assert.equal(witnessedBuildAttest().artifact_digest, BUILD_BUNDLE_DIGEST);
+    assert.equal(witnessedBuildAttest().artifact_digest, BUILD_SOURCE_DIGEST);
     resetBuildAttestState();
     resetAnchorMemo();
     n++;

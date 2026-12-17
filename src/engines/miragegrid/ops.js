@@ -45,7 +45,7 @@ function envelope() {
       az_domains_resolves_to_hub: true,
       false_site_count: 3,
       name_may_change: true,
-      canonical_hubs_immutable: true,
+      canonical_hubs_hash_linked: true,
       fifth_product: false,
       suite_vpn: "azvpn",
       cap7_plane: {

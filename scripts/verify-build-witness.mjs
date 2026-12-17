@@ -143,14 +143,45 @@ const chk = (anchors, live) => checkBuildWitness(anchors, live, { now: NOW });
     if (blocking.includes("ANCHOR-AUDIT-FAIL")) assert.equal(body.audit_gate.blocks, true);
     if (blocking.length) assert.equal(JSON.stringify(body).includes("ANCHOR-OK"), false);
   }
+  function verdictSource(body) {
+    const logOk = Boolean(body.witness && body.witness.log_verified);
+    const checkOk = Boolean(body.latest && body.latest.runtime_check && body.latest.runtime_check.ok);
+    return {
+      primaryOk: logOk && checkOk,
+      anchors: logOk ? { ok: true } : { ok: false, code: (body.witness && body.witness.log_code) || "ANCHOR-MISSING" },
+      buildBlocks: Boolean(body.build_witness && (body.build_witness.status === "failed" || body.build_witness.status === "pending")),
+      buildWitness: body.build_witness,
+      witnessQuorum: body.witness_quorum,
+      auditGate: body.audit_gate,
+    };
+  }
+  function withoutGate(source, code) {
+    const slot1 = source.primaryOk ? null : (source.anchors && source.anchors.ok ? "ANCHOR-MISMATCH" : (source.anchors && source.anchors.code) || "ANCHOR-MISSING");
+    const build = source.buildBlocks ? ((source.buildWitness && source.buildWitness.code) || "BUILD-WITNESS-MISMATCH") : null;
+    const quorum = !source.witnessQuorum || source.witnessQuorum.ok !== true ? ((source.witnessQuorum && source.witnessQuorum.code) || "WITNESS-QUORUM-NOT-MET") : null;
+    const audit = source.auditGate && source.auditGate.blocks ? "ANCHOR-AUDIT-FAIL" : null;
+    const next = {
+      ...source,
+      witnessQuorum: source.witnessQuorum ? { ...source.witnessQuorum } : source.witnessQuorum,
+      auditGate: source.auditGate ? { ...source.auditGate } : source.auditGate,
+    };
+    if (slot1 === code) next.primaryOk = true;
+    if (build === code) next.buildBlocks = false;
+    if (quorum === code) next.witnessQuorum = { ...(source.witnessQuorum || {}), ok: true, code: "WITNESS-QUORUM-OK" };
+    if (audit === code) next.auditGate = { ...(source.auditGate || {}), blocks: false };
+    return next;
+  }
   function assertDropFails(body, blocking) {
+    const source = verdictSource(body);
+    const full = A.anchorGateVerdict(source);
+    assert.deepEqual(full.blocking, body.blocking, "live blocking must come from anchorGateVerdict");
+    assert.deepEqual(full.blocking, blocking);
     for (const code of blocking) {
-      const mutant = {
-        ...body,
-        blocking: body.blocking.filter((c) => c !== code),
-        audit_gate: code === "ANCHOR-AUDIT-FAIL" ? { ...(body.audit_gate || {}), blocks: false } : body.audit_gate,
-      };
-      assert.throws(() => assertBlocking(mutant, blocking), code);
+      const got = A.anchorGateVerdict(withoutGate(source, code));
+      assert.equal(got.blocking.includes(code), false, code);
+      assert.deepEqual(got.blocking, blocking.filter((c) => c !== code), code);
+      const mutant = { ...body, ok: got.ok, code: got.code, blocking: got.blocking, audit_gate: code === "ANCHOR-AUDIT-FAIL" ? { ...(body.audit_gate || {}), blocks: false } : body.audit_gate };
+      assert.throws(() => assertBlocking(mutant, blocking), (err) => err instanceof assert.AssertionError);
     }
   }
   const env = { CHAINLOCK: CL, GIT_SHA: SHA, CF_VERSION_METADATA: { id: VID, tag: "", timestamp: "2026-10-01T00:00:00Z" } };

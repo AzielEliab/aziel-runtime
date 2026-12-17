@@ -32,7 +32,7 @@ rollbacks and old uploads:
 Pending reports `pending_since`, `pending_until`, `pending_max_minutes`, `pending_max_source` and `last_witnessed`.
 Pending is `ok:null`, HTTP 503 with `Retry-After` (30–600 s), never 200 or `ANCHOR-OK`.
 Gate order on `GET /v1/anchor` is slot-1, then this build witness, then witness quorum, then the auditor.
-`code` is only the first failing gate. `blocking` lists every failing gate in that order, or `[]` when every gate passes.
+`code` is only the first failing gate. `blocking` lists every failing gate in that order, or `[]` when every gate passes. Each code appears once, in first-seen order. Slot-1 and quorum can name the same code; the later copy is not repeated.
 `ok` is true only then, and only then is `code` `ANCHOR-OK`.
 A pending build together with `AUDIT-FAIL` is still 503. `code` is `BUILD-WITNESS-PENDING`. `blocking` is `["BUILD-WITNESS-PENDING","ANCHOR-AUDIT-FAIL"]`.
 That response does not stay 409 `ANCHOR-AUDIT-FAIL` during the window.
