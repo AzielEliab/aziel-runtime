@@ -151,16 +151,68 @@ function evictionSpan() {
   return lastCite + 1;
 }
 
+function dropPrefix(count) {
+  for (let i = 0; i < count; i++) noteDropped(receipts.shift());
+}
+
+function leadingPairEnd() {
+  const head = receipts[0];
+  if (!head || head.type !== "intent" || intentIsInFlight(head)) return 0;
+  const next = receipts[1];
+  if (!next || next.type !== "outcome" || next.intent_hash !== head.hash) return 0;
+  let end = 2;
+  while (receipts[end] && receipts[end].type === "refusal" && receipts[end].intent_hash === head.hash) end += 1;
+  return end;
+}
+
+function tailCiteCount(intentHash) {
+  let count = 0;
+  for (let i = receipts.length - 1; i >= 0; i--) {
+    const row = receipts[i];
+    if (row.type === "refusal" && row.intent_hash === intentHash) count += 1;
+    else break;
+  }
+  return count;
+}
+
+/**
+ * The citing refusal is the newest row, so a single prefix through it would
+ * take the whole window and the next receipt would restart at seq 1. Drop the
+ * head pair and remove that tail refusal. The finished pairs between them stay.
+ * Their hashes are not rewritten.
+ */
+function trimTailRefusal() {
+  const lead = leadingPairEnd();
+  const head = receipts[0];
+  if (!head || lead <= 0) return false;
+  const tails = tailCiteCount(head.hash);
+  if (tails <= 0) return false;
+  const tailStart = receipts.length - tails;
+  if (lead + tails >= receipts.length) return false;
+  for (let i = lead; i < tailStart; i++) {
+    if (intentIsInFlight(receipts[i])) return false;
+    if (receipts[i].type === "refusal" && receipts[i].intent_hash === head.hash) return false;
+  }
+  dropPrefix(lead);
+  for (let i = 0; i < tails; i++) receipts.pop();
+  return receipts.length > 0;
+}
+
 /**
  * Drop a prefix until `need` slots are free. Finished pairs, including
  * sent_no_ack, leave from the front. The anchor remembers the last dropped
- * hash. In-flight intents stay.
+ * hash that the new head still links to. In-flight intents stay.
  */
 function evictCompleted(need) {
   while (slotsLeft() < need && receipts.length) {
     const span = evictionSpan();
     if (span <= 0) return false;
-    for (let i = 0; i < span; i++) noteDropped(receipts.shift());
+    if (span < receipts.length) {
+      dropPrefix(span);
+      continue;
+    }
+    if (trimTailRefusal()) continue;
+    dropPrefix(span);
   }
   return slotsLeft() >= need;
 }
@@ -423,8 +475,8 @@ async function appendReceipt(fields, opts = {}) {
   const using = opts.fromReserve === true ? 1 : 0;
   const hold = reserved - using;
   if (receipts.length + hold >= INTENT_OUTCOME_CAP) return { capped: true, code: INTENT_CHAIN_CAP };
-  const seq = (receipts.length ? receipts[receipts.length - 1].seq : 0) + 1;
-  const prev = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;
+  const seq = (receipts.length ? receipts[receipts.length - 1].seq : windowAnchor.seq) + 1;
+  const prev = receipts.length ? receipts[receipts.length - 1].hash : windowAnchor.prev_hash;
   await Promise.resolve();
   const body = {
     kind: INTENT_OUTCOME_KIND,

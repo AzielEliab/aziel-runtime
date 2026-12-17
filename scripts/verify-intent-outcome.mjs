@@ -1011,6 +1011,8 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   await inFlightHead(live);
   await inFlightBlocksRefusal(live);
   await orphanHeadOutcome(live);
+  await inFlightTailRefusal(live);
+  await doorTailRefusal();
   n += 1;
 }
 
@@ -1152,6 +1154,82 @@ async function inFlightBlocksRefusal(mod) {
   release();
   const done = await slow;
   assert.equal(done.outcome && done.outcome.outcome, "ok");
+}
+
+async function inFlightTailRefusal(mod) {
+  mod.resetIntentOutcomes();
+  const key = "tail-slow-0001";
+  assert.equal((await callOk(mod, key, { n: 1 })).dispatched, true);
+  for (let i = 0; i < 30; i++) {
+    assert.equal((await callOk(mod, "tail-fill-" + String(i).padStart(4, "0"), { i })).dispatched, true);
+  }
+  const dup = await mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: key, payload: { n: 1 } },
+    dispatch: async () => ({ ok: true }),
+  });
+  assert.equal(dup.refusal && dup.refusal.code, "DUPLICATE-INTENT");
+  assert.equal(mod.intentOutcomeReceipts().at(-1).type, "refusal");
+  let release;
+  const hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  let entered = false;
+  const slow = mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "tail-open-0001", payload: { n: 9 } },
+    dispatch: async () => {
+      entered = true;
+      await hold;
+      return { ok: true };
+    },
+  });
+  while (!entered) await new Promise((resolve) => setTimeout(resolve, 5));
+  const rows = mod.intentOutcomeReceipts();
+  assert.ok(rows.length > 20, String(rows.length));
+  assert.notEqual(rows[0].seq, 1);
+  assert.notEqual(rows[0].prev_hash, "0".repeat(64));
+  const checked = await mod.verifyIntentOutcomes(rows, { anchor: mod.intentOutcomeAnchor() });
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
+  const ledger = await verifyLedger({ kind: "aziel-runtime.fraggate.ledger", seq: 0, tip: "0".repeat(64), entries: [] });
+  assert.equal(ledger.intent_outcome.ok, true, JSON.stringify(ledger.intent_outcome.errors));
+  assert.equal(ledger.ok, true);
+  release();
+  const done = await slow;
+  assert.equal(done.outcome && done.outcome.outcome, "ok");
+  const after = await mod.verifyIntentOutcomes(mod.intentOutcomeReceipts(), { anchor: mod.intentOutcomeAnchor() });
+  assert.equal(after.ok, true, JSON.stringify(after.errors));
+}
+
+async function doorTailRefusal() {
+  resetIntentOutcomes();
+  const handler = (await import("../src/index.js")).default.fetch;
+  const call = async (body) => {
+    const res = await handler(new Request("https://rt.example/v1/fraggate/call", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }), {});
+    return res.json();
+  };
+  const key = "door-tail-0001";
+  await call({ slug: "memory", op: "observe", confirm: true, idempotency_key: key, payload: { fact: "a" } });
+  for (let i = 0; i < 30; i++) {
+    await call({ slug: "memory", op: "observe", confirm: true, idempotency_key: "door-more-" + String(i).padStart(4, "0"), payload: { fact: "f" + i } });
+  }
+  const dup = await call({ slug: "memory", op: "observe", confirm: true, idempotency_key: key, payload: { fact: "a" } });
+  assert.equal(dup.code, DUPLICATE_INTENT, JSON.stringify(dup).slice(0, 240));
+  const before = intentOutcomeReceipts().length;
+  await call({ slug: "memory", op: "observe", confirm: true, idempotency_key: "door-after-0001", payload: { fact: "after" } });
+  const rows = intentOutcomeReceipts();
+  assert.ok(rows.length > 20, String(rows.length) + " from " + before);
+  assert.notEqual(rows[0].seq, 1);
+  assert.notEqual(rows[0].prev_hash, "0".repeat(64));
+  const checked = await verifyIntentOutcomes(rows, { anchor: intentOutcomeAnchor() });
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
+  const ledger = await verifyLedger({ kind: "aziel-runtime.fraggate.ledger", seq: 0, tip: "0".repeat(64), entries: [] });
+  assert.equal(ledger.intent_outcome.ok, true, JSON.stringify(ledger.intent_outcome.errors));
+  assert.equal(ledger.ok, true);
 }
 
 async function orphanHeadOutcome(mod) {
@@ -1625,7 +1703,7 @@ const mutants = [
   { id: "A27 bad-key cap path", from: "if (parsed.rejected) return badKeyResult();", to: "if (false && parsed.rejected) return badKeyResult();", run: badKeyNoDispatch },
   { id: "A28 sent_no_ack code", from: 'call_code: call_code || "sent_no_ack"', to: "call_code: call_code", run: sentNoAckCode },
   { id: "M15 chain lock", from: "const run = chainLock.then(fn, fn);\n  chainLock = run.then(() => {}, () => {});\n  return run;", to: "return Promise.resolve().then(fn);", run: chainLock },
-  { id: "M17 seq", from: "const seq = (receipts.length ? receipts[receipts.length - 1].seq : 0) + 1;", to: "const seq = (receipts.length ? receipts[receipts.length - 1].seq : 0);", run: seqStartsAtOne },
+  { id: "M17 seq", from: "const seq = (receipts.length ? receipts[receipts.length - 1].seq : windowAnchor.seq) + 1;", to: "const seq = (receipts.length ? receipts[receipts.length - 1].seq : windowAnchor.seq);", run: seqStartsAtOne },
   { id: "M19 seq", from: 'if (row.seq !== origin + i) errors.push({ seq, error: "seq_mismatch" });', to: 'if (false && row.seq !== origin + i) errors.push({ seq, error: "seq_mismatch" });', run: seqGap },
   { id: "X05 later refusal", from: 'if (receipts[i].type === "refusal" && receipts[i].intent_hash === head.hash) lastCite = i;', to: 'if (false && receipts[i].type === "refusal" && receipts[i].intent_hash === head.hash) lastCite = i;', run: laterRefusal },
   { id: "X06 in-flight blocks prefix", from: "if (intentIsInFlight(row)) return 0;\n    if (row.type === \"intent\") {\n      const paired = receipts[i + 1];\n      if (!paired || paired.type !== \"outcome\" || paired.intent_hash !== row.hash) return 0;", to: "if (row.type === \"intent\") {\n      const paired = receipts[i + 1];\n      if (false && (!paired || paired.type !== \"outcome\" || paired.intent_hash !== row.hash)) return 0;", run: inFlightBlocksRefusal },

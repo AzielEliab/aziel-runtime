@@ -12,6 +12,8 @@ Sources: RIB-070 (@vishwanath_tns, 2026-12-10). Code: `src/intent-outcome.js`. T
 
 2026-12-17, third correction. This is not exactly-once. After restart the same key dispatches again. A replay that lands on another isolate dispatches again. The index is not shared. A refusal behind other finished pairs rolls off in the same prefix as its intent. Those rows are not rewritten.
 
+2026-12-17, fourth correction. When that refusal is the newest row, the pairs between it and its intent stay. The refusal leaves from the tail. The chain does not restart at seq 1. Restart and another isolate still dispatch the same key.
+
 A side-effecting tool call carries one idempotency key. The runtime records an intent receipt before dispatch and an outcome receipt after it. The outcome is `ok`, `failed`, or `sent_no_ack`. The outcome receipt's `intent_hash` is the intent receipt hash, and `prev_hash` links the chain. Both receipts carry the same key and the same `binding_hash` (sha256 of canonical tool, slug, op, and the remaining arguments). When the caller omits the key, the runtime generates an `idem_` key and returns it on the result.
 
 The log is in memory in this isolate. It is lost on restart. It holds 64 rows. Completed pairs leave from the front when a new call needs room. The hash is unkeyed. Rewriting a row and re-hashing it, then rewriting later links to match, still recomputes. That is not a seal. `tamper_evident` is false.
