@@ -237,6 +237,7 @@ function trimmedSecret(raw) {
  * the worker entry does not import. Unset, every door stays closed.
  */
 export function scopeMutantSkips(id) {
+  if (process.env.AZIEL_SCOPE_PROBES !== "1") return false;
   const scopeMutant = globalThis[Symbol.for("aziel.scopeMutant")] || null;
   return scopeMutant != null && (scopeMutant === id || scopeMutant === "*");
 }

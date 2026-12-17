@@ -37,3 +37,5 @@ A test can mark `fraggate_call` cost-incurring for one call. That mark is not a 
 No paid provider path is enabled. `cost_incurring` is false on every listed tool. A cost-incurring declaration stays refused: missing confirm is `CONFIRM-REQUIRED`, and confirm still refuses `COST-HELD`. Paid satellite stays HELD. Cap-7 is not ICANN. Remain-OFF stays untouched.
 
 Not a Softwares card. This gate adds no MCP tool. `fraggate_preview` is the catalog name from main, so `tools/list` is 37 for an unauthenticated caller and for the operator token. Version stays 2.0.0-rc1. Receipts are hash-linked, sealed, and tamper-evident.
+
+Correction 2026-12-17: the sentence above that says `dry_run: true` on a `high_risk` tool still previews and writes nothing stays as written for tools whose dry-run path writes nothing, such as `chainlock_seal`. It is wrong for session exec and session close. Those two run on the HTTP door when dry-run is set. A call without boolean `confirm: true` refuses `CONFIRM-REQUIRED` and writes nothing, including when `dry_run` is true. Mesh and memory POST limits use the same path normalizer as dispatch. Not live.

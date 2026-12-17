@@ -1454,9 +1454,19 @@ async function servePackedSoftware(request, env, origin, extra = {}) {
   return json(body, 200, catalogLinkHeaders(origin, path));
 }
 
+function pathFitsHeader(value) {
+  const path = String(value || "");
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f) return false;
+  }
+  return true;
+}
+
 function linkHeaders(origin, canonicalPath = "/") {
   const base = origin.replace(/\/$/, "") || CATALOG_HOST;
-  const canonical = base + (canonicalPath.startsWith("/") ? canonicalPath : "/" + canonicalPath);
+  const safePath = pathFitsHeader(canonicalPath) ? canonicalPath : "/";
+  const canonical = base + (safePath.startsWith("/") ? safePath : "/" + safePath);
   return {
     "X-Robots-Tag": "index, follow, max-snippet:-1, max-image-preview:large",
     Link: `<${canonical}>; rel="canonical", <${base}/openapi.json>; rel="service-doc", <${base}/sitemap.xml>; rel="describedby"`,
@@ -4975,6 +4985,10 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (routePath(url.pathname) === "/v1/session/open" || routePath(url.pathname).startsWith("/v1/session/")) {
+      // A decoded NUL or other control (open%00) must not reach Headers.append.
+      if (!pathFitsHeader(routePath(url.pathname)) || !pathFitsHeader(url.pathname)) {
+        return json({ error: "not found" }, 404);
+      }
       await toolsSchemaHash();
       return handleSessionRequest(request, env, { json, extra, PRODUCTS, BY_SLUG, upstreamFetch });
     }
@@ -5180,8 +5194,10 @@ async function handleRequest(request, env, ctx) {
       // Public requests carry cf-connecting-ip; a peer (AZ-OS / azinterface) over the service binding has
       // none and may forward its own visitor's hash in x-azrt-visitor-ip-h.
       let meshMeta = {};
-      if (url.pathname.startsWith("/v1/mesh/agents")) {
+      if (routePath(url.pathname).startsWith("/v1/mesh/agents")) {
         // IPv6 is cut to its /64 first (agentIpKey). No cf-connecting-ip means a Worker service binding.
+        // The same normalized path the dispatcher uses, so // and one percent-decode
+        // still carry this visitor's hashed IP instead of the shared "none" bucket.
         meshMeta = await (await import("./agent-subnet.js")).agentMetaOf(request);
       }
       const out = await dispatchMeshHttp(request.method, url.pathname, payload, env, origin, url.searchParams, meshMeta);
@@ -5614,8 +5630,17 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (routePath(url.pathname) === "/v1/lattice/wrap" || routePath(url.pathname) === "/v1/lattice/pull") {
+      // Trailing slash, //, case, and %2F normalize to the real path and used to
+      // call the handler, which returns null for a non-exact pathname and then
+      // throws on out.body. Main answers 404. Do not run the wrap or the pull.
+      if (url.pathname !== "/v1/lattice/wrap" && url.pathname !== "/v1/lattice/pull") {
+        return json({ error: "not found" }, 404);
+      }
       const { handleLatticeRemote } = await import("./lattice-remote.js");
       const out = await handleLatticeRemote(request, env);
+      if (!out || out.body == null) {
+        return json({ error: "not found" }, 404);
+      }
       return asHead(request, json(out.body, out.status, authorityLinkHeaders(origin, url.pathname)));
     }
 

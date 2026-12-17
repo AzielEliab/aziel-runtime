@@ -99,7 +99,7 @@ export function riskTierFor(name) {
 
 export function costIncurringFor(name) {
   const n = resolvePublicToolName(name);
-  const hooked = globalThis[Symbol.for("aziel.testCostTool")] || null;
+  const hooked = process.env.AZIEL_SCOPE_PROBES === "1" ? globalThis[Symbol.for("aziel.testCostTool")] || null : null;
   if (hooked && n === hooked) return true;
   return COST_INCURRING_TOOLS.includes(n);
 }
@@ -200,10 +200,10 @@ export function fraggateCallTier(args) {
 export function dispatchableSlugOps() {
   const out = [];
   for (const [slug, ops] of Object.entries(LIVE_OPS)) {
-    for (const op of ops) out.push({ slug, op, live: true });
+    for (const op of ops) out.push({ slug, op, stub: false });
   }
   for (const [slug, ops] of Object.entries(STUB_OPS)) {
-    for (const op of ops) out.push({ slug, op, live: false });
+    for (const op of ops) out.push({ slug, op, stub: true });
   }
   return out;
 }
@@ -314,10 +314,18 @@ export function toolsForCaller(tools, request, env) {
 }
 
 /**
- * Decision for one tools/call. confirm and dry_run use the same truthy
- * reader as the existing mutate gate. dry_run of a high_risk tool still
- * previews and writes nothing. A cost_incurring tool never runs.
+ * Decision for one tools/call. confirm is the boolean true only.
+ * dry_run skips that confirm only when that tool's dry_run path writes nothing.
+ * Session exec and session close do not: dry_run still runs them on the HTTP
+ * door. A high_risk call on those two without confirm refuses CONFIRM-REQUIRED.
+ * A cost_incurring tool never runs.
  */
+function dryRunWritesNothing(requested, dry_run) {
+  if (dry_run !== true) return false;
+  const name = resolvePublicToolName(requested) || requested;
+  return name !== "runtime_session_exec" && name !== "runtime_session_close";
+}
+
 export function assessDeclared({
   requested_tool,
   risk_tier,
@@ -359,7 +367,7 @@ export function assessDeclared({
       paid_satellite: "HELD",
     };
   }
-  if (tier === RISK_HIGH && confirm !== true && dry_run !== true) {
+  if (tier === RISK_HIGH && confirm !== true && !dryRunWritesNothing(requested, dry_run)) {
     return {
       ok: false,
       code: CONFIRM_REQUIRED,

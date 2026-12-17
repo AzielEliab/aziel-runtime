@@ -290,6 +290,30 @@ assert.equal(plainExec.data.code, CONFIRM_REQUIRED);
 assert.equal(plainExec.data.refusal_receipt.sealed, true);
 const plainClose = await http(anonEnv, "POST", `/v1/session/${plain.data.session.id}/close`, {});
 assert.equal(plainClose.data.code, CONFIRM_REQUIRED);
+const drySid = plain.data.session.id;
+const receiptsBeforeDry = (await http(anonEnv, "GET", `/v1/session/${drySid}/receipts`)).data.receipts.length;
+const dryExec = await http(anonEnv, "POST", `/v1/session/${drySid}/exec`, {
+  slug: "foldlock",
+  op: "health",
+  payload: {},
+  dry_run: true,
+});
+assert.equal(dryExec.status, 400);
+assert.equal(dryExec.data.code, CONFIRM_REQUIRED);
+assert.equal(dryExec.data.refusal_receipt.sealed, true);
+assert.equal(dryExec.data.mutated, false);
+assert.equal((await http(anonEnv, "GET", `/v1/session/${drySid}/receipts`)).data.receipts.length, receiptsBeforeDry);
+const dryClose = await http(anonEnv, "POST", `/v1/session/${drySid}/close`, { dry_run: true });
+assert.equal(dryClose.status, 400);
+assert.equal(dryClose.data.code, CONFIRM_REQUIRED);
+assert.notEqual(dryClose.data.session && dryClose.data.session.closed, true);
+const stillOpen = await http(anonEnv, "GET", `/v1/session/${drySid}`);
+assert.equal(stillOpen.data.session.closed, false);
+const confirmedClose = await http(anonEnv, "POST", `/v1/session/${drySid}/close`, { confirm: true });
+assert.equal(confirmedClose.data.session.closed, true);
+const nulSession = await http(anonEnv, "POST", "/v1/session/open%00", {});
+assert.equal(nulSession.status, 404);
+assert.notEqual(nulSession.status, 500);
 
 const gated = envFor({
   REQUIRE_TOKEN: "1",
@@ -545,7 +569,7 @@ assert.notEqual(stringConfirm.data.executed, true);
 assert.notEqual(stringConfirm.data.door && stringConfirm.data.door.code, "FG-OK");
 
 gated.INTERFACE_LEDGER_CAP = 1000000;
-const interfaceOps = dispatchableSlugOps().filter((pair) => pair.live && uiDomainForSlug(pair.slug) && (LIVE_OPS[pair.slug] || []).includes(pair.op));
+const interfaceOps = dispatchableSlugOps().filter((pair) => pair.stub !== true && uiDomainForSlug(pair.slug) && (LIVE_OPS[pair.slug] || []).includes(pair.op));
 for (let i = 0; i < interfaceOps.length; i += 8) {
   const steps = interfaceOps.slice(i, i + 8).map((pair) => ({ slug: pair.slug, op: pair.op }));
   const planned = await http(gated, "POST", "/v1/interface", { call: "worker_plan", steps });

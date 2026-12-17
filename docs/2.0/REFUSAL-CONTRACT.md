@@ -246,3 +246,5 @@ Rollup rows spend their own reserved `rollup` share (9/min) of the writer's refu
 In-scope read calls are unchanged. Unauthenticated and operator `tools/list` stay 36. A read-only token's listing has no write tools. Cap-7 is not ICANN. Remain-OFF stays untouched. Receipts are hash-linked, sealed, and tamper-evident.
 
 Correction 2026-12-10: unauthenticated and operator `tools/list` are 37. Main added `fraggate_preview`. The sentence above that says 36 is the earlier contract text and is not rewritten. `TARGET-CONFLICT` refuses a `fraggate_call` or session exec whose `name`, `slug`, `product`, and `tool` do not resolve to one target, or whose `op` and `verb` do not name one op. Aliases that resolve to the same catalog target are not a conflict. Nothing ran.
+
+Correction 2026-12-17: `CONFIRM-REQUIRED` on session exec and session close also covers `dry_run: true` without boolean `confirm: true`. Nothing ran.

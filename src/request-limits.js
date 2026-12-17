@@ -4,6 +4,7 @@
  * plus BODY_TOO_DEEP and REQUEST_DEADLINE. Not a second door.
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
+import { routePath } from "./route-path.js";
 
 export const MAX_BODY_BYTES = 256 * 1024;
 export const MAX_JSON_DEPTH = 12;
@@ -33,7 +34,10 @@ export function deadlineExceeded(startedAt, now, budgetMs) {
 }
 
 function meshRoute(pathname) {
-  const path = String(pathname || "").replace(/\/+$/, "").toLowerCase() || "/";
+  // Same normalizer the mesh, memory, and session dispatchers use. Lowercase
+  // and a trailing slash are not enough: // and one percent-decode must match
+  // or a variant of a limited POST skips the bucket.
+  const path = routePath(pathname);
   if (path === "/v1/fedmesh" || path.startsWith("/v1/fedmesh/")) {
     return "/v1/mesh/relay" + path.slice("/v1/fedmesh".length);
   }
