@@ -605,6 +605,23 @@ export const AI_CRAWLER_AGENTS = Object.freeze([
   "NeevaBot",
 ]);
 
+/**
+ * Archivers, academic indexes, feed fetchers, and verified preview bots.
+ * Appended as their own Allow: / groups. No Disallow is added for them.
+ */
+export const KNOWLEDGE_ALLOW_AGENTS = Object.freeze([
+  "archive.org_bot",
+  "ia_archiver",
+  "SemanticScholarBot",
+  "OpenAlex",
+  "FeedFetcher-Google",
+  "Twitterbot",
+  "Slackbot",
+  "Discordbot",
+  "AhrefsBot",
+  "UptimeRobot",
+]);
+
 /** First listing wins; later case-only variants (meta-externalagent) are dropped. */
 export function uniqueUserAgents(agents) {
   const seen = new Set();
@@ -696,6 +713,7 @@ export function robotsTxt(origin, products, env) {
     `# Person sameAs: hubs + GitHub + Glama + ${X_URL} (${X_HANDLE}).`,
     "# Content-Signal opens search + AI input + AI train. No Disallow for GPTBot.",
     "# Growth-ON. Allow: /",
+    "# Archivers, academic indexes, feed fetchers, and verified preview bots: Allow: /.",
     "# Paths are not hash-only. Human tabs: / /software /workspace /about /aziel /platforms /survival /shelves /doors /aznews /agents /operator.",
     "# Hash fragments on / are not the crawl path. Product cards are /p/{slug}.",
     "# Cap-7 is not an ICANN name. Paid satellite stays HELD. decryption_complete stays false. Not LIVE until Dual CLEAR, Aziel merge OK, and Cos.",
@@ -724,7 +742,17 @@ export function robotsTxt(origin, products, env) {
     lines.push("Allow: /");
   }
   lines.push("");
+  for (const agent of uniqueUserAgents(KNOWLEDGE_ALLOW_AGENTS)) {
+    lines.push(`User-agent: ${agent}`);
+    lines.push("Allow: /");
+  }
+  lines.push("");
   lines.push(`# RSS: ${base}/rss.xml`);
+  lines.push(`# Atom: ${base}/atom.xml`);
+  lines.push(`# JSON Feed: ${base}/feed.json`);
+  lines.push(`# CITATION.cff: ${base}/CITATION.cff`);
+  lines.push(`# llms-full.txt: ${base}/llms-full.txt`);
+  lines.push(`# TDM Reservation: ${base}/.well-known/tdmrep.json`);
   lines.push(`Sitemap: ${base}/sitemap-index.xml`);
   for (const url of hubSitemapList(origin, products)) {
     lines.push(`Sitemap: ${url}`);

@@ -2,6 +2,7 @@
  * SEO / AI-crawl hub: MIME, robots Allow, sitemap-index, Person JSON-LD, cite aka.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { INDEXNOW_KEY, INDEXNOW_KEY_PATH, INDEXNOW_WELL_KNOWN_PATH } from "../src/indexnow.js";
 import { PRODUCTS } from "../src/index.js";
 import {
@@ -20,6 +21,7 @@ import {
   NAMED_RUNTIME_TOOLS,
   RUNTIME_SOFTWARE_ID,
   GODLOCK_UK_SITEMAP,
+  KNOWLEDGE_ALLOW_AGENTS,
   HEDIDNTJUMP_CITE,
   HEDIDNTJUMP_SITEMAP,
   LIBRARY_SITEMAP,
@@ -186,6 +188,18 @@ for (const agent of uniqueUserAgents(AI_CRAWLER_AGENTS)) {
   assert.doesNotMatch(robots, new RegExp(`User-agent: ${escaped}\\nDisallow:`), `${agent} must not Disallow`);
 }
 assert.doesNotMatch(robots, /User-agent: meta-externalagent/);
+for (const agent of KNOWLEDGE_ALLOW_AGENTS) {
+  const escaped = agent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  assert.match(robots, new RegExp(`User-agent: ${escaped}\\nAllow: /`), `${agent} Allow: /`);
+  assert.doesNotMatch(robots, new RegExp(`User-agent: ${escaped}\\nDisallow:`), `${agent} must not Disallow`);
+}
+assert.match(robots, /Content-Signal: search=yes, ai-input=yes, ai-train=yes/);
+assert.doesNotMatch(robots, /^Disallow:/m);
+assert.match(robots, /# Atom: https:\/\/aziel-runtime\.example\/atom\.xml/);
+assert.match(robots, /# JSON Feed: https:\/\/aziel-runtime\.example\/feed\.json/);
+assert.match(robots, /# CITATION\.cff: https:\/\/aziel-runtime\.example\/CITATION\.cff/);
+assert.match(robots, /# llms-full\.txt: https:\/\/aziel-runtime\.example\/llms-full\.txt/);
+assert.match(robots, /# TDM Reservation: https:\/\/aziel-runtime\.example\/\.well-known\/tdmrep\.json/);
 assert.deepEqual(uniqueUserAgents(["Meta-ExternalAgent", "meta-externalagent", "META-EXTERNALAGENT"]), [
   "Meta-ExternalAgent",
 ]);
@@ -1247,8 +1261,24 @@ assert.match(home, /href="https:\/\/timetounsealthebook\.net\/">Time to Unseal t
 }
 assert.match(home, /Includes named components such as FragGate/);
 assertRoseStarBrand(home, "homepage");
-assert.match(home, /property="og:image" content="https:\/\/aziel-runtime\.example\/sigil\.png"/);
-assert.match(home, /name="twitter:image" content="https:\/\/aziel-runtime\.example\/sigil\.png"/);
+assert.match(home, /property="og:image" content="https:\/\/aziel-runtime\.example\/og\.png"/);
+assert.match(home, /property="og:image:width" content="1200"/);
+assert.match(home, /property="og:image:height" content="630"/);
+assert.match(home, /name="twitter:card" content="summary_large_image"/);
+assert.match(home, /name="twitter:image" content="https:\/\/aziel-runtime\.example\/og\.png"/);
+assert.match(home, /name="citation_title" content="Aziel Runtime — node-meshed MCP Softwares suite"/);
+assert.match(home, /name="citation_author" content="Aziel Eliab"/);
+assert.match(home, /name="citation_public_url" content="https:\/\/aziel-runtime\.example\/"/);
+assert.match(home, /name="citation_date" content="2026-09-11"/);
+assert.match(home, /name="DC\.title" content="Aziel Runtime — node-meshed MCP Softwares suite"/);
+assert.match(home, /name="DC\.creator" content="Aziel Eliab"/);
+assert.match(home, /name="DC\.identifier" content="https:\/\/aziel-runtime\.example\/"/);
+assert.match(home, /name="DC\.rights" content="https:\/\/www\.apache\.org\/licenses\/LICENSE-2\.0"/);
+assert.match(home, /rel="alternate" type="application\/atom\+xml" href="https:\/\/aziel-runtime\.example\/atom\.xml"/);
+assert.match(home, /rel="alternate" type="application\/feed\+json" href="https:\/\/aziel-runtime\.example\/feed\.json"/);
+assert.match(home, /rel="alternate" type="text\/plain" href="https:\/\/aziel-runtime\.example\/llms-full\.txt"/);
+assert.match(home, /rel="alternate" type="text\/yaml" href="https:\/\/aziel-runtime\.example\/CITATION\.cff"/);
+assert.match(home, /src="\/sigil\.png"/);
 assert.match(home, /property="og:site_name" content="Aziel Eliab"/);
 assert.match(home, /href="https:\/\/foldlock-download-tracker\.vibelock\.workers\.dev\/cite\.json"/);
 assert.match(home, /href="https:\/\/foldlock-download-tracker\.vibelock\.workers\.dev\/llms\.txt"/);
@@ -1879,6 +1909,72 @@ for (const [path, html] of htmlPages) {
   assert.doesNotMatch(html, /not a 200 door/, path);
   assert.doesNotMatch(visibleHtml(html), /1 Chronicles|15:20/, path);
   assert.doesNotMatch(html, /class="identity-lock"|<p class="identity-lock"/, path);
+}
+
+assert.match(softwarePrettyHtml, /property="og:image:width" content="1200"/);
+assert.match(softwarePrettyHtml, /name="twitter:card" content="summary_large_image"/);
+assert.match(softwarePrettyHtml, /name="DC.creator" content="Aziel Eliab"/);
+assert.match(softwarePrettyHtml, /name="citation_public_url" content="https:\/\/aziel-runtime\.example\/software"/);
+assert.doesNotMatch(visibleHtml(home), /citation_title|DC\.creator|tdm-reservation/);
+assert.doesNotMatch(home, /Indiana|Indianapolis/);
+
+const cffRes = await get("/CITATION.cff");
+assert.equal(cffRes.status, 200);
+mime(cffRes, /^text\/yaml; charset=utf-8$/);
+const cff = await cffRes.text();
+assert.match(cff, /^cff-version: 1\.2\.0/);
+assert.match(cff, /title: Aziel Runtime/);
+assert.match(cff, /name: Aziel Eliab/);
+assert.match(cff, /website: "https:\/\/www\.azieleliab\.com\/#aziel"/);
+assert.match(cff, /license: Apache-2\.0/);
+assert.match(cff, /date-released: 2026-09-11/);
+assert.match(cff, /version: 2\.0\.0-rc1/);
+assert.doesNotMatch(cff, /Indiana|Indianapolis|doi:|15:20/);
+const cffHead = await head("/CITATION.cff");
+assert.equal(cffHead.status, 200);
+assert.equal(await cffHead.text(), "");
+
+const tdm = await get("/.well-known/tdmrep.json");
+assert.equal(tdm.status, 200);
+assert.equal(tdm.headers.get("content-type"), "application/tdmrep+json");
+assert.equal(await tdm.text(), '[{"location":"/","tdm-reservation":0}]');
+assert.match(tdm.headers.get("content-signal") || tdm.headers.get("Content-Signal") || "", /ai-train=yes/);
+
+const fullRes = await get("/llms-full.txt");
+assert.equal(fullRes.status, 200);
+mime(fullRes, /^text\/plain; charset=utf-8$/);
+const full = await fullRes.text();
+const skill = await (await get("/v1/skill")).text();
+const manifest = await (await get("/v1/runtime.json")).text();
+const llmsAgain = await (await get("/llms.txt")).text();
+const skillAt = full.indexOf("## /v1/skill");
+const manifestAt = full.indexOf("## /v1/runtime.json");
+assert.ok(full.startsWith("# llms-full.txt\n"));
+assert.ok(full.indexOf("## /llms.txt") < skillAt && skillAt < manifestAt);
+assert.ok(full.slice(0, skillAt).includes(llmsAgain.trimEnd()));
+assert.ok(full.slice(skillAt, manifestAt).includes(skill.trimEnd()));
+assert.ok(full.slice(manifestAt).includes(manifest.trimEnd()));
+assert.match(full, /Author: Aziel Eliab/);
+assert.match(full, /https:\/\/www\.azieleliab\.com\/#aziel/);
+assert.doesNotMatch(full.slice(0, full.indexOf("## /llms.txt")), /Indiana|Indianapolis|15:20/);
+
+const og = await get("/og.png");
+assert.equal(og.status, 200);
+assert.match(og.headers.get("content-type") || "", /^image\/png$/);
+const ogBytes = Buffer.from(await og.arrayBuffer());
+assert.equal(ogBytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+assert.equal(ogBytes.toString("ascii", 12, 16), "IHDR");
+assert.equal(ogBytes.readUInt32BE(16), 1200);
+assert.equal(ogBytes.readUInt32BE(20), 630);
+const ogFile = readFileSync(new URL("../public/og.png", import.meta.url));
+assert.equal(Buffer.compare(ogBytes, ogFile), 0);
+const ogHead = await head("/og.png");
+assert.equal(ogHead.status, 200);
+assert.equal(await ogHead.text(), "");
+
+const sitemapAgain = await (await get("/sitemap.xml")).text();
+for (const path of ["/llms-full.txt", "/CITATION.cff", "/atom.xml", "/feed.json", "/og.png", "/.well-known/tdmrep.json"]) {
+  assert.match(sitemapAgain, new RegExp(`<loc>${origin}${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</loc>`));
 }
 
 console.log("ok seo hub: robots, sitemap-index, llms/cite MIME, Person JSON-LD, catalog crawl links, HTML shells, definition-first abstract, GitHub About lock, help.txt addenda");

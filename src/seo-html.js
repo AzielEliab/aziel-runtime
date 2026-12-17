@@ -40,6 +40,14 @@ import {
   softwareHubCrawl,
 } from "./seo.js";
 import { distributionDoorsHtml } from "./ai-clients.js";
+import {
+  OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_PATH,
+  OG_IMAGE_WIDTH,
+  citationMetaTags,
+  feedAlternateLinks,
+} from "./knowledge-access.js";
 import { aboutAzielStripHtml, workerLaunchHtml } from "./about-aziel.js";
 import { launchHashtagChipsHtml } from "./launch-parts.js";
 import { useInBrowserHref } from "./human-hrefs.js";
@@ -111,18 +119,20 @@ export function headMeta(origin, title, description, canonicalPath) {
   const base = String(origin || "").replace(/\/$/, "");
   const path = canonicalPath.startsWith("/") ? canonicalPath : `/${canonicalPath}`;
   const canonical = base + path;
-  const image = `${base}/sigil.png`;
+  const image = `${base}${OG_IMAGE_PATH}`;
   return `<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}">
 <meta name="author" content="${escapeHtml(AUTHOR_NAME)}">
 <meta name="citation_author" content="${escapeHtml(AUTHOR_NAME)}">
+${citationMetaTags(title, canonical)}
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <link rel="canonical" href="${escapeHtml(canonical)}">
 <link rel="sitemap" type="application/xml" href="${base}/sitemap.xml">
 <link rel="sitemap" type="application/xml" href="${base}/sitemap-index.xml">
 <link rel="alternate" type="application/rss+xml" href="${base}/rss.xml" title="Aziel Runtime">
+${feedAlternateLinks(base)}
 <link rel="alternate" type="text/plain" href="${base}/llms.txt" title="llms.txt">
 <link rel="alternate" type="application/json" href="${base}/cite.json" title="cite.json">
 <link rel="alternate" type="application/ld+json" href="${base}/person.jsonld" title="person.jsonld">
@@ -134,8 +144,10 @@ export function headMeta(origin, title, description, canonicalPath) {
 <meta property="og:url" content="${escapeHtml(canonical)}">
 <meta property="og:site_name" content="${escapeHtml(AUTHOR_NAME)}">
 <meta property="og:image" content="${escapeHtml(image)}">
-<meta property="og:image:alt" content="${escapeHtml(BRAND_MARK_ALT)}">
-<meta name="twitter:card" content="summary">
+<meta property="og:image:width" content="${OG_IMAGE_WIDTH}">
+<meta property="og:image:height" content="${OG_IMAGE_HEIGHT}">
+<meta property="og:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escapeHtml(title)}">
 <meta name="twitter:description" content="${escapeHtml(description)}">
 <meta name="twitter:image" content="${escapeHtml(image)}">

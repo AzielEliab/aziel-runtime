@@ -12,8 +12,14 @@
 
 export const SITE_RSS_PATH = "/rss.xml";
 export const SITE_RSS_ALIAS = "/feed.xml";
+export const SITE_ATOM_PATH = "/atom.xml";
+export const SITE_FEED_JSON_PATH = "/feed.json";
 /** Public runtime origin. The feed never copies the request host. */
 export const SITE_RSS_ORIGIN = "https://aziel-runtime.vibelock.workers.dev";
+
+/** Shared by RSS, Atom, and JSON Feed. Same sentence on each. */
+export const SITE_FEED_DESCRIPTION =
+  "Public feed for Aziel Runtime. Items are the GitHub release, the Softwares catalog when that catalog has a date, and RIB notes that record a date on the same source line.";
 
 const GITHUB = "https://github.com/AzielEliab/aziel-runtime";
 
@@ -97,6 +103,11 @@ function escapeXml(s) {
     .replace(/"/g, "&quot;");
 }
 
+function itemPlainText(item) {
+  const clock = item.clock ? ` ${item.clock}.` : "";
+  return item.description + clock;
+}
+
 function dayItem(fields, day) {
   const calendar = calendarDay(day);
   if (!calendar) return null;
@@ -176,7 +187,6 @@ export function siteRssXml(_origin, options = {}) {
   const newest = items[0] ? items[0].pubDate : null;
   const body = items
     .map((item) => {
-      const clock = item.clock ? ` ${item.clock}.` : "";
       return `  <item>
     <title>${escapeXml(item.title)}</title>
     <link>${escapeXml(item.link)}</link>
@@ -184,7 +194,7 @@ export function siteRssXml(_origin, options = {}) {
     <pubDate>${escapeXml(item.pubDate)}</pubDate>
     <category>${escapeXml(item.kind)}</category>
     <dc:creator>Aziel Eliab</dc:creator>
-    <description>${escapeXml(item.description + clock)}</description>
+    <description>${escapeXml(itemPlainText(item))}</description>
   </item>`;
     })
     .join("\n");
@@ -194,7 +204,7 @@ export function siteRssXml(_origin, options = {}) {
   <title>Aziel Runtime</title>
   <link>${escapeXml(base)}/</link>
   <atom:link href="${escapeXml(self)}" rel="self" type="application/rss+xml"/>
-  <description>Public feed for Aziel Runtime. Items are the GitHub release, the Softwares catalog when that catalog has a date, and RIB notes that record a date on the same source line.</description>
+  <description>${escapeXml(SITE_FEED_DESCRIPTION)}</description>
   <language>en</language>
   <dc:creator>Aziel Eliab</dc:creator>
 ${newest ? `  <lastBuildDate>${newest}</lastBuildDate>\n` : ""}<generator>aziel-runtime</generator>
@@ -202,4 +212,66 @@ ${body}
 </channel>
 </rss>
 `;
+}
+
+/** Atom 1.0. Same items, titles, links, dates, and descriptions as the RSS feed. */
+export function siteAtomXml(_origin, options = {}) {
+  const base = SITE_RSS_ORIGIN;
+  const items = siteRssItems({ origin: base, ...options });
+  const self = `${base}${SITE_ATOM_PATH}`;
+  const updated = items[0] ? items[0].iso : null;
+  const body = items
+    .map((item) => {
+      const id = `${self}#${encodeURIComponent(item.guid)}`;
+      return `  <entry>
+    <title>${escapeXml(item.title)}</title>
+    <link href="${escapeXml(item.link)}" rel="alternate"/>
+    <id>${escapeXml(id)}</id>
+    <updated>${escapeXml(item.iso)}</updated>
+    <published>${escapeXml(item.iso)}</published>
+    <author><name>Aziel Eliab</name></author>
+    <category term="${escapeXml(item.kind)}"/>
+    <summary>${escapeXml(itemPlainText(item))}</summary>
+  </entry>`;
+    })
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Aziel Runtime</title>
+  <subtitle>${escapeXml(SITE_FEED_DESCRIPTION)}</subtitle>
+  <link href="${escapeXml(base)}/" rel="alternate"/>
+  <link href="${escapeXml(self)}" rel="self"/>
+  <id>${escapeXml(self)}</id>
+${updated ? `  <updated>${updated}</updated>\n` : ""}  <author><name>Aziel Eliab</name></author>
+${body}
+</feed>
+`;
+}
+
+/** JSON Feed 1.1. Same items, titles, links, dates, and descriptions as the RSS feed. */
+export function siteFeedJson(_origin, options = {}) {
+  const base = SITE_RSS_ORIGIN;
+  const items = siteRssItems({ origin: base, ...options });
+  return `${JSON.stringify(
+    {
+      version: "https://jsonfeed.org/version/1.1",
+      title: "Aziel Runtime",
+      home_page_url: `${base}/`,
+      feed_url: `${base}${SITE_FEED_JSON_PATH}`,
+      description: SITE_FEED_DESCRIPTION,
+      authors: [{ name: "Aziel Eliab" }],
+      language: "en",
+      items: items.map((item) => ({
+        id: item.guid,
+        url: item.link,
+        title: item.title,
+        content_text: itemPlainText(item),
+        date_published: item.iso,
+        authors: [{ name: "Aziel Eliab" }],
+        tags: [item.kind],
+      })),
+    },
+    null,
+    2,
+  )}\n`;
 }
