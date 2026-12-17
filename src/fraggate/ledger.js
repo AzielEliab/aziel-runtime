@@ -13,6 +13,7 @@ import { anchorRefNow } from "../anchor.js";
 import { callMetaLedgerFields } from "../receipt-guard.js";
 import { checkServerDrift } from "../server-provenance.js";
 import { checkModelVersion } from "../model-provenance.js";
+import { intentOutcomeAnchor, intentOutcomeReceipts, verifyIntentOutcomes } from "../intent-outcome.js";
 import { latticeDocumentHash, latticeTips, planLattice } from "../dual-lattice.js";
 
 export const LEDGER_KIND = "aziel-runtime.fraggate.ledger";
@@ -333,12 +334,14 @@ export async function verifyLedger(ledger = isolateLedger) {
   const server_drift = checkServerDrift(rows);
   // RIB-068: version change under one requested alias. Rows with no model fields are skipped.
   const model_provenance = await checkModelVersion(rows);
+  // RIB-070: intent with no linked outcome after the timeout window. An empty chain does not fail this ledger.
+  const intent_outcome = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
   // RIB-071: recomputes the harness fingerprint when the prompt or schema was stored.
   const { checkHarnessFingerprints, harnessAdvisorySummary } = await import("../harness-fingerprint.js");
   const harness_fingerprint = await checkHarnessFingerprints(rows);
   const harness_summary = harnessAdvisorySummary(harness_fingerprint);
   return {
-    ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && harness_fingerprint.ok !== false,
+    ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && intent_outcome.ok !== false && harness_fingerprint.ok !== false,
     server_drift_status: server_drift.status,
     server_drift_note: server_drift.note,
     breaks,
@@ -347,6 +350,9 @@ export async function verifyLedger(ledger = isolateLedger) {
     model_provenance_status: model_provenance.status,
     model_provenance_note: model_provenance.note,
     model_provenance,
+    intent_outcome_status: intent_outcome.status,
+    intent_outcome_note: intent_outcome.note,
+    intent_outcome,
     harness_fingerprint,
     ...harness_summary,
   };
