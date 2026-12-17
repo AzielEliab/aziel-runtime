@@ -959,4 +959,30 @@ n++;
 }
 n++;
 
+// 41) A non-canonical agent POST uses the same per-IP meta as /v1/mesh/agents/register.
+{
+  const e = mkEnv();
+  const ip = "198.51.100.220";
+  const filled = [];
+  for (let i = 0; i < S.AGENT_REGISTER_PER_IP_PER_MIN; i++) {
+    filled.push((await postIp(e, "register", await C.registerStatement(await newId(), await newId()), ip)).body.code);
+  }
+  assert.equal(filled.filter((c) => c === "AGENT-OK").length, S.AGENT_REGISTER_PER_IP_PER_MIN, filled.join(","));
+  const postPath = async (path, who) => {
+    const r = await call(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": who },
+      body: JSON.stringify(await C.registerStatement(await newId(), await newId())),
+    }, e);
+    return { status: r.status, body: await r.json() };
+  };
+  for (const path of ["//v1/mesh/agents/register", "/v1//mesh/agents/register", "/v1/%6Desh/agents/register", "/v1/mesh/%61gents/register"]) {
+    const res = await postPath(path, ip);
+    assert.equal(res.body.code, "AGENT-RATE", path + " " + res.body.code);
+  }
+  const other = await postPath("//v1/mesh/agents/register", "203.0.113.220");
+  assert.equal(other.body.code, "AGENT-OK", other.body.code);
+}
+n++;
+
 console.log(`verify-agent-subnet: ${n} groups OK`);

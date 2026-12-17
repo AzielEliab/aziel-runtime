@@ -176,7 +176,7 @@ const id = opened.data.session.id;
 await jsonReq(`/v1/session/${id}/policy`, "POST", { allow_slugs: ["*"] });
 
 for (const slug of catalogSlugs) {
-  const exec = await jsonReq(`/v1/session/${id}/exec`, "POST", {
+  const exec = await jsonReq(`/v1/session/${id}/exec`, "POST", { confirm: true, 
     slug,
     op: PRIMARY[slug].op,
     payload: PRIMARY[slug].payload,
@@ -192,7 +192,7 @@ for (const slug of catalogSlugs) {
   assert.equal(exec.data.receipt.payload.result.true_engine_runtime, true, slug);
 }
 
-const exec1 = await jsonReq(`/v1/session/${id}/exec`, "POST", {
+const exec1 = await jsonReq(`/v1/session/${id}/exec`, "POST", { confirm: true, 
   slug: "azclce",
   op: "score",
   payload: { r: "login button blue", d: "login form submits", p: "login button submits" },
@@ -207,14 +207,14 @@ assert.equal(exec1.data.receipt.payload.result.ran_in, "aziel-runtime");
 assert.equal(exec1.data.receipt.payload.result.mode, "local");
 assert.equal(exec1.data.receipt.payload.result.true_engine_runtime, true);
 
-const exec2 = await jsonReq(`/v1/session/${id}/exec`, "POST", {
+const exec2 = await jsonReq(`/v1/session/${id}/exec`, "POST", { confirm: true, 
   slug: "azclce",
   op: "score",
   payload: { r: "login button blue", d: "login form submits", p: "login button submits" },
 });
 assert.equal(exec2.data.exec.engine_digest, exec1.data.exec.engine_digest);
 
-const foldExec = await jsonReq(`/v1/session/${id}/exec`, "POST", {
+const foldExec = await jsonReq(`/v1/session/${id}/exec`, "POST", { confirm: true, 
   slug: "foldlock",
   op: "fold-preview",
   payload: { text: "the cat and the dog sat on the mat and the man" },
@@ -232,7 +232,7 @@ assert.equal(azosSessionBody.ok, true);
 assert.equal(azosSessionBody.remote_shell, false);
 assert.match(azosSessionBody.session_id, /^azos_[a-f0-9]{32}$/);
 
-const azosNative = await jsonReq(`/v1/session/${id}/exec`, "POST", {
+const azosNative = await jsonReq(`/v1/session/${id}/exec`, "POST", { confirm: true, 
   slug: "azos",
   op: "session",
   payload: { note: "isolate ethics VFS" },

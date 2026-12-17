@@ -411,7 +411,7 @@ async function kill(id, rel, pairs, probe) {
   }), env);
   const open = await (await call("POST", "/v1/session/open", {})).json();
   const sid = open.session.id;
-  const ran = await (await call("POST", `/v1/session/${sid}/exec`, { slug: "foldlock", op: "health", payload: {}, writer_id: "agent-a" })).json();
+  const ran = await (await call("POST", `/v1/session/${sid}/exec`, { slug: "foldlock", op: "health", payload: {}, writer_id: "agent-a", confirm: true })).json();
   assert.equal(ran.ok, true, JSON.stringify(ran).slice(0, 400));
   const self = await call("POST", `/v1/session/${sid}/verify`, {
     target_receipt_hash: ran.receipt.hash,

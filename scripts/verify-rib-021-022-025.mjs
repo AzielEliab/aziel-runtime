@@ -242,7 +242,7 @@ async function reseal(receipts) {
   const call = (method, path, body) => handler(new Request("https://rt.example" + path, { method, headers: { "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify(body || {}) } : {}) }), env);
   const open = await (await call("POST", "/v1/session/open", {})).json();
   const sid = open.session.id;
-  const ran = await (await call("POST", `/v1/session/${sid}/exec`, { slug: "foldlock", op: "health", payload: {} })).json();
+  const ran = await (await call("POST", `/v1/session/${sid}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} })).json();
   assert.equal(ran.ok, true, JSON.stringify(ran).slice(0, 400));
   const act = ran.receipt;
   const pub = await call("GET", `/v1/session/${sid}/aer`);

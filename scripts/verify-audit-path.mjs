@@ -67,7 +67,7 @@ ok(!isSessionMutatePath("/v1/session/sess_" + "a".repeat(32) + "/audit", "GET"),
   ok(o.status === 200 && o.body.receipt.recorder.names_only === true && o.body.receipt.recorder.resolved === false, "cap-7/.aziel name is not resolved");
   ok(o.body.receipt.recorder.records_at === "cap-7:lab.aziel" && /^[a-f0-9]{64}$/.test(o.body.receipt.recorder.records_ref), "location stored as a name plus hash");
   const id = o.body.session.id;
-  const c = await req("POST", `/v1/session/${id}/close`, { observer_records: [] });
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true,  observer_records: [] });
   ok(c.status === 200 && c.body.verified.ok === true && c.body.verified.audit_path.clean === true, "named-only recorder with no execs can close clean");
 }
 
@@ -81,18 +81,18 @@ function recordFor(exec) {
   ok(o.status === 200 && o.body.receipt.audit_path.status === "healthy" && o.body.receipt.recorder.observer_id === "obs-net-1", "open seals healthy audit path");
   ok(o.body.receipt.recorder.resolved === false, "plain location is still not resolved");
   const id = o.body.session.id;
-  const read1 = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "health", payload: {} });
+  const read1 = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "health", payload: {} });
   ok(read1.status === 200 && read1.body.receipt.event === "exec" && read1.body.receipt.audit_status === "audited" && read1.body.receipt.audit_path == null, "read while healthy is audited, stamp is for high-impact");
-  const hi = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "check", payload: {} });
+  const hi = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "check", payload: {} });
   ok(hi.status === 200 && hi.body.receipt.event === "exec" && hi.body.receipt.audit_path.status === "healthy" && hi.body.receipt.audit_status === "audited", "high-impact check seals a healthy stamp");
   const down = await req("POST", `/v1/session/${id}/audit`, { status: "down", reason: "recorder stopped" });
   ok(down.status === 200 && down.body.receipt.event === "audit_path" && down.body.receipt.audit_path.status === "down", "kill seals down");
-  const read2 = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "health", payload: {} });
+  const read2 = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "health", payload: {} });
   ok(read2.status === 200 && read2.body.receipt.audit_status === "unaudited" && read2.body.receipt.audit_path.status === "down", "exec during the outage is unaudited");
   const before = (await receipts(id)).receipts.length;
   const mid = await receipts(id);
   ok(mid.verified.ok === false && mid.verified.audit_path.clean === false && mid.verified.errors.some((e) => e.error === "AUDIT-PATH-NOT-HEALTHY"), "open outage is not clean");
-  const refused = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "check", payload: { statement: "write the file" } });
+  const refused = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "check", payload: { statement: "write the file" } });
   ok(refused.status === 409 && refused.body.code === "AUDIT-PATH-DOWN" && refused.body.executed === false, "high-impact write refuses AUDIT-PATH-DOWN");
   ok(refused.body.refused_receipt && refused.body.refused_receipt.sealed === true && refused.body.refused_receipt.code === "AUDIT-PATH-DOWN", "refusal receipt sealed on the session");
   ok(refused.body.refusal_receipt && refused.body.refusal_receipt.sealed === true && refused.body.refusal_receipt.code === "AUDIT-PATH-DOWN", "refusal also sealed on the refusals chain");
@@ -104,7 +104,7 @@ function recordFor(exec) {
   ok(after.receipts.length === before + 1, "only the refusal row was added");
   const execs = after.receipts.filter((r) => r.event === "exec");
   const extra = { kind: "file", target: "var/notes.txt", detail_sha256: "ab".repeat(32) };
-  const c = await req("POST", `/v1/session/${id}/close`, {
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true, 
     verdict: { pass: true },
     reconcile: { findings: [] },
     observer_records: [...execs.map(recordFor), extra],
@@ -144,10 +144,10 @@ function recordFor(exec) {
   const beat = "cd".repeat(32);
   const back = await req("POST", `/v1/session/${id}/audit`, { status: "healthy", beat_hash: beat, reason: "recorder restarted" });
   ok(back.status === 200 && back.body.receipt.audit_path.beat_hash === beat && back.body.receipt.audit_path.status === "healthy", "beat restores healthy and stays sealed");
-  const read = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "health", payload: {} });
+  const read = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "health", payload: {} });
   ok(read.status === 200 && read.body.receipt.audit_status === "audited", "exec after the beat is audited");
   const execs = (await receipts(id)).receipts.filter((r) => r.event === "exec");
-  const c = await req("POST", `/v1/session/${id}/close`, { observer_records: execs.map(recordFor) });
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true,  observer_records: execs.map(recordFor) });
   ok(c.status === 409 && c.body.code === "AUDIT-UNAUDITED-GAP" && c.body.verified.audit_path.clean === false, "the outage is still not a clean session");
 }
 
@@ -157,9 +157,9 @@ function recordFor(exec) {
   const id = o.body.session.id;
   const d = await req("POST", `/v1/session/${id}/audit`, { status: "degraded", reason: "lagging" });
   ok(d.status === 200 && d.body.receipt.audit_path.status === "degraded", "degraded sealed");
-  const hi = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "evaluate", payload: {} });
+  const hi = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "evaluate", payload: {} });
   ok(hi.status === 409 && hi.body.code === "AUDIT-PATH-DOWN", "DecisionGATE evaluate refuses while degraded");
-  const read = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "health", payload: {} });
+  const read = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "health", payload: {} });
   ok(read.body.receipt.audit_status === "unaudited", "read while degraded is unaudited");
 }
 
@@ -167,10 +167,10 @@ function recordFor(exec) {
 {
   const o = await req("POST", "/v1/session/open", { recorder: REC });
   const id = o.body.session.id;
-  const a = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "health", payload: {} });
-  const b = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "doctor", payload: {} });
+  const a = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "health", payload: {} });
+  const b = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "doctor", payload: {} });
   ok(a.status === 200 && b.status === 200, "two reads while healthy");
-  const c = await req("POST", `/v1/session/${id}/close`, {
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true, 
     observer_records: [recordFor(a.body.receipt), { kind: "net", target: "10.0.0.8:443", detail_sha256: "ef".repeat(32) }],
   });
   ok(c.status === 409 && c.body.code === "AUDIT-RECONCILE-FINDING", "findings refuse a clean close");
@@ -180,8 +180,8 @@ function recordFor(exec) {
   // A matching set is clean.
   const o2 = await req("POST", "/v1/session/open", { recorder: REC, expect: { spec: "records match the exec", verdict_criteria: "no unmatched rows" } });
   const id2 = o2.body.session.id;
-  const e = await req("POST", `/v1/session/${id2}/exec`, { slug: "decisiongate", op: "health", payload: {} });
-  const good = await req("POST", `/v1/session/${id2}/close`, { verdict: { pass: true }, observer_records: [recordFor(e.body.receipt)] });
+  const e = await req("POST", `/v1/session/${id2}/exec`, { confirm: true,  slug: "decisiongate", op: "health", payload: {} });
+  const good = await req("POST", `/v1/session/${id2}/close`, { confirm: true,  verdict: { pass: true }, observer_records: [recordFor(e.body.receipt)] });
   ok(good.status === 200 && good.body.reconcile.reconcile.clean === true && good.body.reconcile.reconcile.findings.length === 0, "matched records reconcile clean");
   ok(good.body.receipt.verdict && good.body.receipt.verdict.pass === true && good.body.unaudited_gap == null, "verdict sealed, no gap row");
   ok(good.body.verified.ok === true && good.body.verified.audit_path.status === "clean" && good.body.verified.audit_path.clean === true, "verify reports clean");
@@ -191,10 +191,10 @@ function recordFor(exec) {
 {
   const o = await req("POST", "/v1/session/open", { recorder: REC });
   const id = o.body.session.id;
-  const bad = await req("POST", `/v1/session/${id}/close`, { observer_records: [{ kind: "file", target: "a.txt", detail_sha256: "11".repeat(32), record_hash: "0".repeat(64) }] });
+  const bad = await req("POST", `/v1/session/${id}/close`, { confirm: true,  observer_records: [{ kind: "file", target: "a.txt", detail_sha256: "11".repeat(32), record_hash: "0".repeat(64) }] });
   ok(bad.status === 400 && bad.body.code === "AUDIT-RECORD-HASH-MISMATCH", "mismatched record hash refused");
   ok((await receipts(id)).receipts.length === 1 && (await receipts(id)).session.closed === false, "nothing written");
-  const absent = await req("POST", `/v1/session/${id}/close`, {});
+  const absent = await req("POST", `/v1/session/${id}/close`, { confirm: true });
   ok(absent.status === 409 && absent.body.reconcile.reconcile.findings.some((f) => f.kind === "observer_records_absent"), "omitted observer records are a finding, not a skip");
 }
 
@@ -205,9 +205,9 @@ function recordFor(exec) {
   const id = o.body.session.id;
   const nope = await req("POST", `/v1/session/${id}/audit`, { status: "down" });
   ok(nope.status === 409 && nope.body.code === "AUDIT-RECORDER-NONE" && (await receipts(id)).receipts.length === 1, "audit without a recorder writes nothing");
-  const hi = await req("POST", `/v1/session/${id}/exec`, { slug: "decisiongate", op: "check", payload: {} });
+  const hi = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "decisiongate", op: "check", payload: {} });
   ok(hi.status === 200 && hi.body.receipt.event === "exec" && hi.body.receipt.audit_status == null && hi.body.receipt.audit_path == null, "high-impact with no recorder behaves as today");
-  const c = await req("POST", `/v1/session/${id}/close`, { verdict: { pass: true } });
+  const c = await req("POST", `/v1/session/${id}/close`, { confirm: true,  verdict: { pass: true } });
   ok(c.status === 200 && c.body.reconcile == null && c.body.unaudited_gap == null && c.body.receipt.verdict.pass === true, "close as today");
   ok(c.body.verified.ok === true && c.body.verified.audit_path.status === "no_recorder" && c.body.verified.audit_path.clean === null, "verify unchanged");
 }
@@ -358,7 +358,7 @@ function recordFor(exec) {
   const opened = await o.json();
   ok(o.status === 200 && opened.receipt.audit_path.status === "healthy", "http race session opens healthy");
   const id = opened.session.id;
-  const res = await handler(new Request("https://rt.example/v1/session/" + id + "/exec", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ slug: "decisiongate", op: "check", payload: { statement: "write the file" } }) }), raceEnv);
+  const res = await handler(new Request("https://rt.example/v1/session/" + id + "/exec", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirm: true, slug: "decisiongate", op: "check", payload: { statement: "write the file" } }) }), raceEnv);
   const body = await res.json();
   ok(res.status === 409 && body.code === "AUDIT-PATH-DOWN" && body.executed === false, "http exec refuses when the path drops before commit");
   ok(body.result == null && body.exec == null, "engine result is not returned");
