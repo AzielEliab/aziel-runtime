@@ -7,7 +7,10 @@
  * this isolate and is lost on restart. There is no downstream reconcile source.
  * A retry after sent_no_ack is refused RECONCILE-UNCONFIRMED unless the caller
  * supplies a reconcile report that says the call succeeded. Any other repeat
- * is refused DUPLICATE-INTENT. A key is bound to tool, slug, op, and payload.
+ * is refused DUPLICATE-INTENT. A key is bound to tool, slug, op, and the
+ * rest of the argument object. A bad key writes no row. An auth refusal
+ * writes no row when the intent is still the tail. Completed pairs roll
+ * off the 64-row window so the cap cannot stick until restart.
  *
  * Not LIVE until an AZBot CLEAR. The check runs. live stays false.
  * Cap-7 and .aziel values that appear here are names only. They are not resolved.
@@ -54,6 +57,7 @@ const TOKEN_RE = /^[A-Za-z0-9._:-]{1,80}$/;
 
 let receipts = [];
 let settlement = new Map();
+let settled = new Map();
 let keyGates = new Map();
 let chainLock = Promise.resolve();
 let reserved = 0;
@@ -62,18 +66,80 @@ const inFlight = new Set();
 export function resetIntentOutcomes() {
   receipts = [];
   settlement = new Map();
+  settled = new Map();
   keyGates = new Map();
   chainLock = Promise.resolve();
   reserved = 0;
   inFlight.clear();
 }
 
+export function intentOutcomeReserved() {
+  return reserved;
+}
+
+function scopeKey(scope, key) {
+  return String(scope || "") + "\0" + String(key || "");
+}
+
+function flightId(scope, key) {
+  return scopeKey(scope, key);
+}
+
+function rememberSettled(scope, key, info) {
+  if (!key) return;
+  const id = scopeKey(scope, key);
+  if (settled.has(id)) settled.delete(id);
+  settled.set(id, info);
+  while (settled.size > INTENT_OUTCOME_CAP) {
+    const oldest = settled.keys().next().value;
+    settled.delete(oldest);
+  }
+}
+
 function slotsLeft() {
   return INTENT_OUTCOME_CAP - receipts.length - reserved;
 }
 
+/** Drop a prefix of completed pairs and refusal rows until `need` slots are free. In-flight intents and sent_no_ack pairs stay. */
+function evictCompleted(need) {
+  while (slotsLeft() < need && receipts.length) {
+    const head = receipts[0];
+    if (head.type === "refusal" || head.type === "outcome") {
+      receipts.shift();
+      continue;
+    }
+    if (head.type !== "intent") return false;
+    if (inFlight.has(flightId(head.caller_scope, head.idempotency_key))) return false;
+    const next = receipts[1];
+    if (!next || next.type !== "outcome" || next.intent_hash !== head.hash || next.outcome === "sent_no_ack") return false;
+    receipts.shift();
+    receipts.shift();
+  }
+  return slotsLeft() >= need;
+}
+
+function releaseHold(opened) {
+  if (!opened || opened.hold !== true) return;
+  if (opened.released === true) return;
+  opened.released = true;
+  if (reserved > 0) reserved -= 1;
+}
+
+function dropTailIntent(intent) {
+  if (!intent || !intent.hash) return false;
+  const last = receipts[receipts.length - 1];
+  if (!last || last.hash !== intent.hash || last.type !== "intent") return false;
+  receipts.pop();
+  return true;
+}
+
 export function intentOutcomeInFlight(key) {
-  return inFlight.has(key);
+  if (inFlight.has(key)) return true;
+  const tail = "\0" + String(key || "");
+  for (const id of inFlight) {
+    if (id === key || id.endsWith(tail)) return true;
+  }
+  return false;
 }
 
 export function intentOutcomeReceipts() {
@@ -199,6 +265,17 @@ export function callStatusOf(result, err) {
   return { call_ok, call_code, call_status };
 }
 
+/** Auth and operator refusals are not kept when the intent is still the tail. */
+export function isAuthRefusal(result, err) {
+  if (err) return false;
+  const recorded = callStatusOf(result, null);
+  if (recorded.call_status === 401 || recorded.call_status === 403) return true;
+  const code = String(recorded.call_code || "");
+  if (!code) return false;
+  if (code === "AKM-OPERATOR") return true;
+  return /UNAUTHOR|FORBIDDEN|(?:^|[-_])AUTH(?:$|[-_])/.test(code);
+}
+
 function outcomeOf(result, err) {
   if (err) return isTimeoutError(err) ? "sent_no_ack" : "failed";
   if (result && result.sent_no_ack === true) return "sent_no_ack";
@@ -225,37 +302,58 @@ export function decideSideEffect(prior, report) {
   return Object.freeze({ action: "dispatch", redispatch: true, code: null });
 }
 
-function priorFor(key) {
+function priorFor(key, scope) {
+  const want = scope || null;
   let intent = null;
   let outcome = null;
   for (const row of receipts) {
     if (!row || row.idempotency_key !== key) continue;
+    if ((row.caller_scope || null) !== want) continue;
     if (row.type === "intent") intent = row;
     if (row.type === "outcome") outcome = row;
   }
-  if (!intent && !outcome) return null;
+  if (intent || outcome) {
+    return {
+      intent: Boolean(intent),
+      intent_hash: intent ? intent.hash : null,
+      intent_row: intent,
+      binding_hash: intent ? intent.binding_hash : outcome && outcome.binding_hash,
+      outcome: outcome ? outcome.outcome : null,
+    };
+  }
+  const kept = settled.get(scopeKey(want, key));
+  if (!kept) return null;
   return {
-    intent: Boolean(intent),
-    intent_hash: intent ? intent.hash : null,
-    intent_row: intent,
-    binding_hash: intent ? intent.binding_hash : null,
-    outcome: outcome ? outcome.outcome : null,
+    intent: true,
+    intent_hash: kept.intent_hash,
+    intent_row: null,
+    binding_hash: kept.binding_hash,
+    outcome: kept.outcome,
+    settled_only: true,
   };
 }
 
-export async function callBindingHash({ tool, slug, op, payload }) {
+const BINDING_STRIP = new Set(["idempotency_key", "slug", "name", "product", "op", "verb", "tool", "confirm", "dry_run"]);
+
+/** Every argument except the key and the routing fields already covered by tool, slug, and op. */
+export function bindingArgs(args) {
+  const src = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+  const rest = {};
+  for (const key of Object.keys(src)) {
+    if (BINDING_STRIP.has(key)) continue;
+    if (src[key] === undefined) continue;
+    rest[key] = src[key];
+  }
+  return rest;
+}
+
+export async function callBindingHash({ tool, slug, op, args }) {
   return sha256Hex(canonicalize({
     tool: tool || null,
     slug: slug || null,
     op: op || null,
-    payload: payload === undefined ? null : payload,
+    args: args === undefined ? null : args,
   }));
-}
-
-function payloadOf(args) {
-  const src = args && typeof args === "object" && !Array.isArray(args) ? args : null;
-  if (!src || !Object.prototype.hasOwnProperty.call(src, "payload")) return null;
-  return src.payload;
 }
 
 /** Production has no downstream to ask. An unconfirmed retry must not dispatch. */
@@ -270,9 +368,10 @@ export async function hashReceiptBody(body) {
 }
 
 async function appendReceipt(fields, opts = {}) {
-  const hold = reserved - (opts.fromReserve === true ? 1 : 0);
+  const using = opts.fromReserve === true ? 1 : 0;
+  const hold = reserved - using;
   if (receipts.length + hold >= INTENT_OUTCOME_CAP) return { capped: true, code: INTENT_CHAIN_CAP };
-  const seq = receipts.length + 1;
+  const seq = (receipts.length ? receipts[receipts.length - 1].seq : 0) + 1;
   const prev = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;
   await Promise.resolve();
   const body = {
@@ -294,16 +393,17 @@ function rowFields(fields) {
     slug: token(fields.slug),
     op: token(fields.op),
     idempotency_key: fields.idempotency_key,
+    caller_scope: fields.caller_scope || null,
     binding_hash: fields.binding_hash || null,
     side_effecting: true,
     at: fields.at,
   };
 }
 
-export async function sealIntentReceipt({ tool, slug, op, idempotency_key, binding_hash, at }) {
+export async function sealIntentReceipt({ tool, slug, op, idempotency_key, caller_scope, binding_hash, at }) {
   return appendReceipt({
     type: "intent",
-    ...rowFields({ tool, slug, op, idempotency_key, binding_hash, at }),
+    ...rowFields({ tool, slug, op, idempotency_key, caller_scope, binding_hash, at }),
     intent_hash: null,
     outcome: null,
     code: null,
@@ -311,10 +411,10 @@ export async function sealIntentReceipt({ tool, slug, op, idempotency_key, bindi
   });
 }
 
-export async function sealOutcomeReceipt({ tool, slug, op, idempotency_key, binding_hash, intent_hash, outcome, reconciled, at, call_ok, call_code, call_status, fromReserve = false }) {
+export async function sealOutcomeReceipt({ tool, slug, op, idempotency_key, caller_scope, binding_hash, intent_hash, outcome, reconciled, at, call_ok, call_code, call_status, fromReserve = false }) {
   return appendReceipt({
     type: "outcome",
-    ...rowFields({ tool, slug, op, idempotency_key, binding_hash, at }),
+    ...rowFields({ tool, slug, op, idempotency_key, caller_scope, binding_hash, at }),
     intent_hash,
     outcome,
     call_ok: call_ok === false ? false : call_ok === true ? true : null,
@@ -325,10 +425,10 @@ export async function sealOutcomeReceipt({ tool, slug, op, idempotency_key, bind
   }, { fromReserve });
 }
 
-export async function sealRefusalReceipt({ tool, slug, op, idempotency_key, binding_hash, intent_hash, code, at }) {
+export async function sealRefusalReceipt({ tool, slug, op, idempotency_key, caller_scope, binding_hash, intent_hash, code, at }) {
   return appendReceipt({
     type: "refusal",
-    ...rowFields({ tool, slug, op, idempotency_key, binding_hash, at }),
+    ...rowFields({ tool, slug, op, idempotency_key, caller_scope, binding_hash, at }),
     intent_hash: intent_hash || null,
     outcome: null,
     code,
@@ -346,9 +446,13 @@ function callNames(tool, args) {
 }
 
 async function defaultReconcile({ idempotency_key }) {
-  const row = settlement.get(idempotency_key);
-  if (!row) return { success: false, found: false, downstream: "local" };
-  return { success: row.success === true, found: true, downstream: "local" };
+  const row = settlement.get(idempotency_key) || settlement.get(scopeKey(null, idempotency_key));
+  if (row) return { success: row.success === true, found: true, downstream: "local" };
+  const tail = "\0" + String(idempotency_key || "");
+  for (const [id, value] of settlement) {
+    if (id.endsWith(tail)) return { success: value.success === true, found: true, downstream: "local" };
+  }
+  return { success: false, found: false, downstream: "local" };
 }
 
 function withChain(fn) {
@@ -399,44 +503,78 @@ async function invokeDispatch(opts) {
   return { result, error };
 }
 
+function badKeyResult() {
+  return {
+    refused: true,
+    reconciled: false,
+    dispatched: false,
+    appended: false,
+    idempotency_key: null,
+    refusal: {
+      code: IDEMPOTENCY_KEY_REJECTED,
+      type: "refusal",
+      idempotency_key: null,
+      hash: null,
+      recorded: false,
+      message: "The idempotency key is not usable. Nothing was dispatched.",
+    },
+    result: null,
+    error: null,
+  };
+}
+
+function unrecordedRefusal(key, code, intent_hash) {
+  return {
+    code,
+    type: "refusal",
+    idempotency_key: key,
+    intent_hash: intent_hash || null,
+    hash: null,
+    recorded: false,
+    message: code === IDEMPOTENCY_BINDING
+      ? "This idempotency key is bound to a different call. Nothing was dispatched."
+      : code === RECONCILE_UNCONFIRMED
+        ? "No downstream reported success for this key after sent_no_ack. Nothing was dispatched again."
+        : "This idempotency key already has an intent. Nothing was dispatched again.",
+  };
+}
+
 async function runLocked(opts) {
   const names = callNames(opts.tool, opts.args);
+  const scope = opts.caller || null;
   const parsed = normalizeIdempotencyKey(opts.args && opts.args.idempotency_key);
   const at = nowIso(opts.now);
-  if (parsed.rejected) {
-    const refusal = await withChain(() => sealRefusalReceipt({
-      ...names,
-      idempotency_key: null,
-      intent_hash: null,
-      code: IDEMPOTENCY_KEY_REJECTED,
-      at,
-    }));
-    if (refusal && refusal.capped) return capResult(null);
-    return {
-      refused: true,
-      reconciled: false,
-      dispatched: false,
-      idempotency_key: null,
-      refusal,
-      result: null,
-      error: null,
-    };
-  }
+  if (parsed.rejected) return badKeyResult();
   const key = parsed.key || generateIdempotencyKey();
-  const binding_hash = await callBindingHash({ ...names, payload: payloadOf(opts.args) });
-  const prior = await withChain(async () => priorFor(key));
+  const binding_hash = await callBindingHash({ ...names, args: bindingArgs(opts.args) });
+  const prior = await withChain(async () => priorFor(key, scope));
   // One turn so a same-key caller that skipped the key lock can observe this gap.
   await new Promise((resolve) => setImmediate(resolve));
   if (prior && prior.binding_hash && prior.binding_hash !== binding_hash) {
-    const refusal = await withChain(() => sealRefusalReceipt({
-      ...names,
-      idempotency_key: key,
-      binding_hash,
-      intent_hash: prior.intent_hash,
-      code: IDEMPOTENCY_BINDING,
-      at,
-    }));
-    if (refusal && refusal.capped) return capResult(key);
+    const refusal = prior.intent_row
+      ? await withChain(() => sealRefusalReceipt({
+        ...names,
+        idempotency_key: key,
+        caller_scope: scope,
+        binding_hash,
+        intent_hash: prior.intent_hash,
+        code: IDEMPOTENCY_BINDING,
+        at,
+      }))
+      : unrecordedRefusal(key, IDEMPOTENCY_BINDING, prior.intent_hash);
+    if (refusal && refusal.capped) {
+      return {
+        refused: true,
+        reconciled: false,
+        dispatched: false,
+        appended: false,
+        idempotency_key: key,
+        code: IDEMPOTENCY_BINDING,
+        refusal: unrecordedRefusal(key, IDEMPOTENCY_BINDING, prior.intent_hash),
+        result: null,
+        error: null,
+      };
+    }
     return {
       refused: true,
       reconciled: false,
@@ -453,27 +591,35 @@ async function runLocked(opts) {
   if (prior && prior.outcome === "sent_no_ack") {
     const reconcile = typeof opts.reconcile === "function" ? opts.reconcile : defaultReconcile;
     report = await reconcile({ idempotency_key: key, intent_hash: prior.intent_hash, tool: names.tool, binding_hash });
-    if (report && report.success === true) settlement.set(key, { success: true });
+    if (report && report.success === true) settlement.set(scopeKey(scope, key), { success: true });
   }
   const opened = await withChain(async () => {
     const decision = decideSideEffect(prior, report);
     if (decision.action === "refuse") {
-      if (slotsLeft() < 1) return { phase: "cap" };
+      if (!prior || !prior.intent_row) {
+        return { phase: "refuse", key, prior, refusal: unrecordedRefusal(key, decision.code, prior && prior.intent_hash) };
+      }
       const refusal = await sealRefusalReceipt({
         ...names,
         idempotency_key: key,
+        caller_scope: scope,
         binding_hash,
         intent_hash: prior && prior.intent_hash,
         code: decision.code,
         at,
       });
-      return { phase: refusal && refusal.capped ? "cap" : "refuse", key, prior, refusal };
+      if (refusal && refusal.capped) {
+        return { phase: "refuse", key, prior, refusal: unrecordedRefusal(key, decision.code, prior && prior.intent_hash) };
+      }
+      return { phase: "refuse", key, prior, refusal };
     }
     if (decision.action === "reconcile" && decision.redispatch === false) {
+      if (slotsLeft() < 1) evictCompleted(1);
       if (slotsLeft() < 1) return { phase: "cap" };
       const outcome = await sealOutcomeReceipt({
         ...names,
         idempotency_key: key,
+        caller_scope: scope,
         binding_hash,
         intent_hash: prior.intent_hash,
         outcome: "ok",
@@ -482,13 +628,18 @@ async function runLocked(opts) {
         reconciled: true,
         at,
       });
+      if (outcome && !outcome.capped) {
+        rememberSettled(scope, key, { binding_hash, outcome: "ok", intent_hash: prior.intent_hash });
+      }
       return { phase: outcome && outcome.capped ? "cap" : "reconcile", key, prior, outcome };
     }
     const reuse = Boolean(prior && prior.intent_row && prior.outcome === "sent_no_ack");
+    const need = reuse ? 1 : 2;
+    if (slotsLeft() < need) evictCompleted(need);
     if (slotsLeft() < (reuse ? 1 : 2)) return { phase: "cap" };
     const intent = reuse
       ? prior.intent_row
-      : await sealIntentReceipt({ ...names, idempotency_key: key, binding_hash, at });
+      : await sealIntentReceipt({ ...names, idempotency_key: key, caller_scope: scope, binding_hash, at });
     if (!reuse && intent && intent.capped) return { phase: "cap" };
     reserved += 1;
     return { phase: "dispatch", key, intent, hold: true };
@@ -518,7 +669,8 @@ async function runLocked(opts) {
       error: null,
     };
   }
-  inFlight.add(key);
+  const flight = flightId(scope, key);
+  inFlight.add(flight);
   let result = null;
   let error = null;
   let outcome = null;
@@ -526,15 +678,34 @@ async function runLocked(opts) {
     const invoked = await invokeDispatch(opts);
     result = invoked.result;
     error = invoked.error;
+    if (isAuthRefusal(result, error)) {
+      const dropped = await withChain(() => dropTailIntent(opened.intent));
+      if (dropped) {
+        outcome = { auth_dropped: true, outcome: "failed", call_ok: false, call_code: callStatusOf(result, null).call_code };
+        return {
+          refused: false,
+          reconciled: false,
+          dispatched: true,
+          appended: false,
+          retained: false,
+          idempotency_key: key,
+          intent: null,
+          outcome: null,
+          result,
+          error,
+        };
+      }
+    }
     const kind = outcomeOf(result, error);
     const recorded = callStatusOf(result, error);
     outcome = await withChain(async () => {
-      if (kind === "ok") settlement.set(key, { success: true });
-      else if (kind === "failed") settlement.set(key, { success: false });
-      else if (error && error.settled === true) settlement.set(key, { success: true });
+      if (kind === "ok") settlement.set(scopeKey(scope, key), { success: true });
+      else if (kind === "failed") settlement.set(scopeKey(scope, key), { success: false });
+      else if (error && error.settled === true) settlement.set(scopeKey(scope, key), { success: true });
       const row = await sealOutcomeReceipt({
         ...names,
         idempotency_key: key,
+        caller_scope: scope,
         binding_hash,
         intent_hash: opened.intent.hash,
         outcome: kind,
@@ -545,12 +716,14 @@ async function runLocked(opts) {
         at: nowIso(opts.now),
         fromReserve: true,
       });
-      reserved = Math.max(0, reserved - 1);
+      if (row && !row.capped) {
+        rememberSettled(scope, key, { binding_hash, outcome: kind, intent_hash: opened.intent.hash });
+      }
       return row;
     });
   } finally {
-    inFlight.delete(key);
-    if (opened.hold && reserved > 0 && (!outcome || outcome.capped)) reserved = Math.max(0, reserved - 1);
+    inFlight.delete(flight);
+    releaseHold(opened);
   }
   if (outcome && outcome.capped) {
     return {
@@ -612,7 +785,7 @@ export async function runSideEffectingCall(opts) {
   const src = opts && typeof opts === "object" ? opts : {};
   const parsed = normalizeIdempotencyKey(src.args && src.args.idempotency_key);
   if (!parsed.key) return runLocked(src);
-  return withKey(parsed.key, () => runLocked(src));
+  return withKey(scopeKey(src.caller || null, parsed.key), () => runLocked(src));
 }
 
 /**
@@ -751,7 +924,9 @@ export function reconcileEnvelope(ran) {
  * Production does not start a second dispatch after sent_no_ack.
  * An empty list is not a pass and it does not fail the caller.
  * The hash is unkeyed: a rewritten row that is re-hashed, with later prev_hash
- * links rewritten to match, still verifies. That is not a seal.
+ * links rewritten to match, still recomputes. That is not a seal. A window
+ * whose first seq is above 1 dropped older rows. Its first prev_hash is the
+ * dropped tip and is not anchored.
  */
 export async function verifyIntentOutcomes(rows, { now = null, timeout_ms = INTENT_OUTCOME_TIMEOUT_MS } = {}) {
   const list = Array.isArray(rows) ? rows.filter((row) => row && row.kind === INTENT_OUTCOME_KIND) : [];
@@ -768,18 +943,19 @@ export async function verifyIntentOutcomes(rows, { now = null, timeout_ms = INTE
       checked: 0,
       receipts: Array.isArray(rows) ? rows.length : 0,
       errors: [],
-      note: "Intent/outcome NOT checked: no side-effecting intent receipts in this window. Non-side-effecting calls omit them. The log is in memory, per isolate, and lost on restart. This spec is not LIVE.",
+      note: "Intent/outcome not checked: no side-effecting intent receipts in this window. Non-side-effecting calls omit them. The log is in memory, per isolate, and lost on restart. The hash is unkeyed. This spec is not LIVE.",
     };
   }
   const errors = [];
   const intentByHash = new Map();
   const linked = new Set();
-  let prev = ZERO_HASH;
+  const origin = Number(list[0].seq) || 1;
+  let prev = origin > 1 ? list[0].prev_hash : ZERO_HASH;
   for (let i = 0; i < list.length; i++) {
     const row = list[i];
-    const seq = row.seq ?? i + 1;
+    const seq = row.seq ?? origin + i;
     if (row.prev_hash !== prev) errors.push({ seq, error: "prev_hash_mismatch" });
-    if (row.seq !== i + 1) errors.push({ seq, error: "seq_mismatch" });
+    if (row.seq !== origin + i) errors.push({ seq, error: "seq_mismatch" });
     const expected = await hashReceiptBody(row);
     if (row.hash !== expected) errors.push({ seq, error: "hash_mismatch" });
     if (row.type === "intent" && row.hash) intentByHash.set(row.hash, row);
@@ -807,7 +983,7 @@ export async function verifyIntentOutcomes(rows, { now = null, timeout_ms = INTE
   for (const intent of list) {
     if (!intent || intent.type !== "intent") continue;
     if (linked.has(intent.hash)) continue;
-    if (inFlight.has(intent.idempotency_key)) continue;
+    if (inFlight.has(flightId(intent.caller_scope, intent.idempotency_key))) continue;
     const at = Date.parse(intent.at);
     if (Number.isFinite(at) && Number.isFinite(nowMs) && nowMs - at >= windowMs) {
       errors.push({ seq: intent.seq, error: INTENT_NO_OUTCOME, idempotency_key: intent.idempotency_key });
@@ -818,12 +994,12 @@ export async function verifyIntentOutcomes(rows, { now = null, timeout_ms = INTE
   return {
     ...base,
     ok: flagged ? false : true,
-    status: flagged ? "flagged" : "verified",
+    status: flagged ? "flagged" : "recomputed",
     checked,
     receipts: list.length,
     errors,
     note: flagged
-      ? "Intent/outcome verify failed. Rows are hash-linked. The hash is unkeyed. The log is in memory in this isolate and is lost on restart. This spec is not LIVE."
-      : "Intent/outcome verified over " + checked + " intent receipt(s). The hash is unkeyed. The log is in memory in this isolate and is lost on restart. This spec is not LIVE.",
+      ? "Intent/outcome recompute failed. Rows are hash-linked. The hash is unkeyed, so this check is not tamper-evident. The log is in memory in this isolate and is lost on restart. This spec is not LIVE."
+      : "Intent/outcome recomputed over " + checked + " intent receipt(s). The hash is unkeyed, so this check is not tamper-evident. The log is in memory in this isolate and is lost on restart. This spec is not LIVE.",
   };
 }

@@ -32,6 +32,7 @@ import {
   hashReceiptBody,
   intentOutcomeInFlight,
   intentOutcomeReceipts,
+  intentOutcomeReserved,
   isSideEffectingCall,
   productionReconcile,
   resetIntentOutcomes,
@@ -141,8 +142,11 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   assert.equal(seen.hash, ran.intent.hash);
   const verified = await verifyIntentOutcomes(intentOutcomeReceipts());
   assert.equal(verified.ok, true, JSON.stringify(verified.errors));
+  assert.equal(verified.status, "recomputed");
+  assert.equal(verified.note.includes("verified"), false);
   assert.equal(verified.live, false);
   assert.equal(verified.sigil, "Everblooming");
+  assert.equal(intentOutcomeReserved(), 0);
   n += 1;
 }
 
@@ -467,17 +471,20 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
 }
 
 {
-  async function fill(n) {
+  async function plant(count) {
     resetIntentOutcomes();
-    for (let i = 0; i < n; i++) {
-      const row = await runSideEffectingCall({
+    for (let i = 0; i < count; i++) {
+      const row = await sealIntentReceipt({
         tool: "memory_observe",
-        args: { confirm: true, idempotency_key: "x" },
-        dispatch: async () => ({ ok: true }),
+        slug: "memory",
+        op: "observe",
+        idempotency_key: "plant-" + String(i).padStart(2, "0"),
+        binding_hash: "ab".repeat(32),
+        at: new Date().toISOString(),
       });
-      assert.equal(row.refusal && row.refusal.code, IDEMPOTENCY_KEY_REJECTED);
+      assert.equal(row.type, "intent");
     }
-    assert.equal(intentOutcomeReceipts().length, n);
+    assert.equal(intentOutcomeReceipts().length, count);
   }
   const attempt = () => {
     let calls = 0;
@@ -490,7 +497,7 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
       },
     }).then((row) => ({ row, calls }));
   };
-  await fill(62);
+  await plant(62);
   const fit = await attempt();
   assert.equal(fit.calls, 1);
   assert.equal(fit.row.dispatched, true);
@@ -498,7 +505,8 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   assert.equal(intentOutcomeReceipts().length, 64);
   const fitted = await verifyIntentOutcomes(intentOutcomeReceipts());
   assert.equal(fitted.ok, true, JSON.stringify(fitted.errors));
-  await fill(63);
+  assert.equal(fitted.status, "recomputed");
+  await plant(63);
   const almost = await attempt();
   assert.equal(almost.calls, 0);
   assert.equal(almost.row.dispatched, false);
@@ -509,8 +517,8 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   assert.equal(intentOutcomeReceipts().length, 63);
   assert.equal(intentOutcomeReceipts().some((row) => row.idempotency_key === "room-key-01"), false);
   const almostVerify = await verifyIntentOutcomes(intentOutcomeReceipts(), { now: Date.now() + 120_000 });
-  assert.equal(almostVerify.errors.some((item) => item.error === INTENT_NO_OUTCOME), false);
-  await fill(64);
+  assert.equal(almostVerify.errors.some((item) => item.error === INTENT_NO_OUTCOME && item.idempotency_key === "room-key-01"), false);
+  await plant(64);
   const full = await attempt();
   assert.equal(full.calls, 0);
   assert.equal(full.row.dispatched, false);
@@ -520,6 +528,170 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   assert.match(full.row.message, /nothing was appended/);
   assert.equal(intentOutcomeReceipts().length, 64);
   assert.equal(intentOutcomeReceipts().some((row) => row.type === "intent" && row.idempotency_key === "room-key-01"), false);
+  n += 1;
+}
+
+{
+  resetIntentOutcomes();
+  let calls = 0;
+  for (let i = 0; i < 70; i++) {
+    const bad = await runSideEffectingCall({
+      tool: "memory_observe",
+      args: { confirm: true, idempotency_key: "x" },
+      dispatch: async () => {
+        calls += 1;
+        return { ok: true };
+      },
+    });
+    assert.equal(bad.refused, true);
+    assert.equal(bad.dispatched, false);
+    assert.equal(bad.refusal.code, IDEMPOTENCY_KEY_REJECTED);
+    assert.equal(bad.refusal.recorded, false);
+  }
+  assert.equal(calls, 0);
+  assert.equal(intentOutcomeReceipts().length, 0);
+  assert.equal(intentOutcomeReserved(), 0);
+  for (let i = 0; i < 40; i++) {
+    const auth = await runSideEffectingCall({
+      tool: "memory_rebuild_index",
+      args: { confirm: true, idempotency_key: "auth-key-" + String(i).padStart(2, "0") },
+      dispatch: async () => ({ ok: true, result: { ok: false, code: "AKM-OPERATOR", status: 400 } }),
+    });
+    assert.equal(auth.dispatched, true);
+    assert.equal(auth.retained, false);
+    assert.equal(calls, 0);
+  }
+  assert.equal(intentOutcomeReceipts().length, 0);
+  assert.equal(intentOutcomeReserved(), 0);
+  const nested = await runSideEffectingCall({
+    tool: "memory_observe",
+    args: { confirm: true, idempotency_key: "nest-key-01", fact: "kept" },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true, result: { ok: false, code: "AKM-NO-FACT", status: 400 } };
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(nested.dispatched, true);
+  assert.equal(nested.outcome.outcome, "failed");
+  assert.equal(nested.outcome.call_ok, false);
+  assert.equal(nested.outcome.call_code, "AKM-NO-FACT");
+  const legit = await runSideEffectingCall({
+    tool: "memory_observe",
+    args: { confirm: true, idempotency_key: "legit-key-01", fact: "still-writes" },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(legit.dispatched, true);
+  assert.equal(legit.outcome.outcome, "ok");
+  assert.equal(calls, 2);
+  assert.equal(intentOutcomeReserved(), 0);
+  n += 1;
+}
+
+{
+  resetIntentOutcomes();
+  let calls = 0;
+  for (let i = 0; i < 40; i++) {
+    const row = await runSideEffectingCall({
+      tool: "fraggate_call",
+      args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "rolled-" + String(i).padStart(2, "0"), payload: { i } },
+      dispatch: async () => {
+        calls += 1;
+        return { ok: true };
+      },
+    });
+    assert.equal(row.dispatched, true, "roll " + i);
+    assert.equal(row.outcome.outcome, "ok");
+  }
+  assert.equal(calls, 40);
+  assert.ok(intentOutcomeReceipts().length <= INTENT_OUTCOME_CAP);
+  assert.equal(intentOutcomeReserved(), 0);
+  const rolled = await verifyIntentOutcomes(intentOutcomeReceipts());
+  assert.equal(rolled.ok, true, JSON.stringify(rolled.errors));
+  assert.equal(rolled.status, "recomputed");
+  const again = await runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "rolled-00", payload: { i: 0 } },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(again.dispatched, false);
+  assert.equal(again.refusal.code, DUPLICATE_INTENT);
+  assert.equal(calls, 40);
+  n += 1;
+}
+
+{
+  resetIntentOutcomes();
+  let calls = 0;
+  const args = { confirm: true, slug: "azmail", op: "send", idempotency_key: "scope-key-01", payload: { n: 1 } };
+  const alice = await runSideEffectingCall({
+    tool: "fraggate_call",
+    caller: "alice",
+    args,
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  const bob = await runSideEffectingCall({
+    tool: "fraggate_call",
+    caller: "bob",
+    args,
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(alice.dispatched, true);
+  assert.equal(bob.dispatched, true);
+  assert.equal(calls, 2);
+  assert.equal(alice.intent.caller_scope, "alice");
+  assert.equal(bob.intent.caller_scope, "bob");
+  const squat = await runSideEffectingCall({
+    tool: "fraggate_call",
+    args,
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  const squatAgain = await runSideEffectingCall({
+    tool: "chainlock_append",
+    args: { ...args, fact: "other" },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(squat.dispatched, true);
+  assert.equal(squatAgain.refused, true);
+  assert.equal(squatAgain.refusal.code, IDEMPOTENCY_BINDING);
+  assert.equal(calls, 3);
+  const factKey = { confirm: true, idempotency_key: "fact-key-01", fact: "one" };
+  await runSideEffectingCall({
+    tool: "memory_observe",
+    args: factKey,
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  const otherFact = await runSideEffectingCall({
+    tool: "memory_observe",
+    args: { confirm: true, idempotency_key: "fact-key-01", fact: "two" },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(otherFact.refusal.code, IDEMPOTENCY_BINDING);
+  assert.equal(calls, 4);
   n += 1;
 }
 
@@ -554,16 +726,53 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
     }), {});
     const body = await res.json();
     const rows = intentOutcomeReceipts();
-    const outcome = rows.find((row) => row.type === "outcome");
-    assert.equal(Boolean(outcome), true, path);
     const key = body.idempotency_key || (body.result && body.result.idempotency_key);
-    assert.match(String(key || ""), /^idem_[a-f0-9]{32}$/, path + " " + JSON.stringify(body).slice(0, 240));
     if (path.endsWith("rebuild-index")) {
-      assert.equal(outcome.outcome, "failed", JSON.stringify(outcome));
-      assert.equal(outcome.call_ok, false);
-      assert.equal(outcome.call_code, "AKM-OPERATOR");
+      assert.equal(body.code, "AKM-OPERATOR");
+      assert.equal(rows.length, 0, JSON.stringify(body).slice(0, 240));
+      assert.equal(intentOutcomeReserved(), 0);
+    } else {
+      const outcome = rows.find((row) => row.type === "outcome");
+      assert.equal(Boolean(outcome), true, path);
+      assert.match(String(key || ""), /^idem_[a-f0-9]{32}$/, path + " " + JSON.stringify(body).slice(0, 240));
     }
   }
+  resetIntentOutcomes();
+  for (let i = 0; i < 64; i++) {
+    const bad = await handler(new Request("https://rt.example/v1/memory/observe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ idempotency_key: "x", fact: "nope" }),
+    }), {});
+    const badBody = await bad.json();
+    assert.equal(badBody.code, IDEMPOTENCY_KEY_REJECTED);
+    assert.equal(bad.status, 400);
+  }
+  assert.equal(intentOutcomeReceipts().length, 0);
+  const after = await handler(new Request("https://rt.example/v1/memory/observe", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ fact: "still writes" }),
+  }), {});
+  const afterBody = await after.json();
+  assert.notEqual(afterBody.code, INTENT_CHAIN_CAP);
+  const wrote = intentOutcomeReceipts().find((row) => row.type === "outcome");
+  assert.equal(Boolean(wrote), true, JSON.stringify(afterBody).slice(0, 240));
+  assert.equal(wrote.outcome === "ok" || wrote.outcome === "failed", true);
+  const scoped = await handler(new Request("https://rt.example/v1/memory/observe", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-aziel-runtime-token": "caller-a" },
+    body: JSON.stringify({ fact: "scoped", idempotency_key: "scope-http-01" }),
+  }), {});
+  await scoped.json();
+  const otherCaller = await handler(new Request("https://rt.example/v1/memory/observe", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-aziel-runtime-token": "caller-b" },
+    body: JSON.stringify({ fact: "scoped", idempotency_key: "scope-http-01" }),
+  }), {});
+  const otherBody = await otherCaller.json();
+  assert.notEqual(otherBody.code, DUPLICATE_INTENT);
+  assert.notEqual(otherBody.code, INTENT_CHAIN_CAP);
   n += 1;
 }
 
@@ -753,10 +962,13 @@ async function payloadPins(mod) {
 async function capHolds(mod) {
   mod.resetIntentOutcomes();
   for (let i = 0; i < mod.INTENT_OUTCOME_CAP - 1; i++) {
-    await mod.runSideEffectingCall({
+    await mod.sealIntentReceipt({
       tool: "memory_observe",
-      args: { confirm: true, idempotency_key: "bad" },
-      dispatch: async () => ({ ok: true }),
+      slug: "memory",
+      op: "observe",
+      idempotency_key: "plant-" + String(i).padStart(2, "0"),
+      binding_hash: "ab".repeat(32),
+      at: new Date().toISOString(),
     });
   }
   let calls = 0;
@@ -772,6 +984,164 @@ async function capHolds(mod) {
   assert.equal(extra.dispatched, false);
   assert.equal(extra.appended, false);
   assert.equal(mod.intentOutcomeReceipts().length, mod.INTENT_OUTCOME_CAP - 1);
+}
+
+async function plantRows(mod, count, prefix) {
+  for (let i = 0; i < count; i++) {
+    await mod.sealIntentReceipt({
+      tool: "memory_observe",
+      slug: "memory",
+      op: "observe",
+      idempotency_key: prefix + String(i).padStart(2, "0"),
+      binding_hash: "cd".repeat(32),
+      at: new Date().toISOString(),
+    });
+  }
+}
+
+async function cap62Slow(mod) {
+  mod.resetIntentOutcomes();
+  await plantRows(mod, 62, "slow62-");
+  let release;
+  const hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  let entered = false;
+  const running = mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "slow62-key", payload: { n: 1 } },
+    dispatch: async () => {
+      entered = true;
+      await hold;
+      return { ok: true };
+    },
+  });
+  while (!entered) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(mod.intentOutcomeReserved(), 1);
+  assert.equal(mod.intentOutcomeReceipts().length, 63);
+  let calls = 0;
+  const dup = await mod.runSideEffectingCall({
+    tool: "memory_observe",
+    args: { confirm: true, idempotency_key: "slow62-00" },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(calls, 0);
+  assert.equal(dup.dispatched, false);
+  assert.equal(mod.intentOutcomeReceipts().length, 63);
+  release();
+  const done = await running;
+  assert.equal(done.outcome && done.outcome.outcome, "ok");
+  assert.equal(mod.intentOutcomeReserved(), 0);
+}
+
+async function cap61Concurrent(mod) {
+  mod.resetIntentOutcomes();
+  await plantRows(mod, 61, "cap61-");
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let entered = 0;
+  const call = (key) => mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: key, payload: { n: 1 } },
+    dispatch: async () => {
+      entered += 1;
+      await gate;
+      return { ok: true };
+    },
+  });
+  const first = call("cap61-a-key");
+  const second = call("cap61-b-key");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(entered, 1);
+  release();
+  const done = await Promise.all([first, second]);
+  assert.equal(done.filter((row) => row.dispatched).length, 1);
+  assert.equal(entered, 1);
+}
+
+async function reserveReleased(mod) {
+  mod.resetIntentOutcomes();
+  await mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "rel-key-01", payload: { n: 1 } },
+    dispatch: async () => ({ ok: true }),
+  });
+  assert.equal(mod.intentOutcomeReserved(), 0);
+  await mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "rel-key-02", payload: { n: 2 } },
+    dispatch: async () => {
+      throw new Error("boom");
+    },
+  });
+  assert.equal(mod.intentOutcomeReserved(), 0);
+}
+
+async function bindDimension(mod, field, first, second) {
+  mod.resetIntentOutcomes();
+  let calls = 0;
+  await mod.runSideEffectingCall({
+    tool: first.tool,
+    args: first.args,
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  const other = await mod.runSideEffectingCall({
+    tool: second.tool,
+    args: second.args,
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(calls, 1, field);
+  assert.equal(other.refusal && other.refusal.code, "IDEMPOTENCY-BINDING", field);
+}
+
+async function errorCode(mod) {
+  mod.resetIntentOutcomes();
+  const ran = await mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "err-key-01", payload: { n: 1 } },
+    dispatch: async () => {
+      throw new Error("downstream refused");
+    },
+  });
+  assert.equal(ran.outcome.call_code, "CALL-ERROR");
+}
+
+async function badKeyNoDispatch(mod) {
+  mod.resetIntentOutcomes();
+  let calls = 0;
+  const bad = await mod.runSideEffectingCall({
+    tool: "memory_observe",
+    args: { confirm: true, idempotency_key: "x" },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(calls, 0);
+  assert.equal(bad.dispatched, false);
+  assert.equal(mod.intentOutcomeReceipts().length, 0);
+}
+
+async function sentNoAckCode(mod) {
+  mod.resetIntentOutcomes();
+  const ran = await mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "nack-key-01", payload: { n: 1 } },
+    dispatch: async () => ({ sent_no_ack: true }),
+  });
+  assert.equal(ran.outcome.outcome, "sent_no_ack");
+  assert.equal(ran.outcome.call_code, "sent_no_ack");
 }
 
 async function chainLock(mod) {
@@ -822,15 +1192,24 @@ const mutants = [
   { id: "reconcile-step-skipped", from: 'if (prior && prior.outcome === "sent_no_ack")', to: 'if (false && prior && prior.outcome === "sent_no_ack")', run: probe },
   { id: "refusal-becomes-dispatch", from: 'return Object.freeze({ action: "refuse", redispatch: false, code: "DUPLICATE-INTENT" });', to: 'return Object.freeze({ action: "dispatch", redispatch: true, code: "DUPLICATE-INTENT" });', run: probe },
   { id: "refusal-gate-skipped", from: "if (prior && (prior.intent || outcome))", to: "if (false && prior && (prior.intent || outcome))", run: probe },
-  { id: "M01 key gate", from: "return withKey(parsed.key, () => runLocked(src));", to: "return runLocked(src);", run: sameKeyLock },
+  { id: "M01 key gate", from: "return withKey(scopeKey(src.caller || null, parsed.key), () => runLocked(src));", to: "return runLocked(src);", run: sameKeyLock },
   { id: "M03 prev_hash", from: 'if (row.prev_hash !== prev) errors.push({ seq, error: "prev_hash_mismatch" });', to: 'if (false && row.prev_hash !== prev) errors.push({ seq, error: "prev_hash_mismatch" });', run: brokenPrev },
   { id: "M08 status>=400", from: 'layer.ok === false || layer.refused === true || (typeof layer.status === "number" && layer.status >= 400)', to: 'layer.ok === false || layer.refused === true || (typeof layer.status === "number" && layer.status > 400)', run: status400 },
-  { id: "N3 payload binding", from: "payload: payload === undefined ? null : payload", to: "payload: null", run: payloadPins },
+  { id: "N3 payload binding", from: "args: args === undefined ? null : args", to: "args: null", run: payloadPins },
   { id: "M12 binding fields", from: "target.tool !== row.tool || target.slug !== row.slug || target.op !== row.op || ", to: "", run: bindingFields },
   { id: "M13 receipt cap", from: "if (slotsLeft() < (reuse ? 1 : 2)) return { phase: \"cap\" };", to: "if (false && slotsLeft() < (reuse ? 1 : 2)) return { phase: \"cap\" };", run: capHolds },
+  { id: "A01 hold ignores reserve", from: "const hold = reserved - using;", to: "const hold = 0;", run: cap62Slow },
+  { id: "A05 no reservation", from: "reserved += 1;", to: "reserved += 0;", run: cap61Concurrent },
+  { id: "A06 reserve leaked", from: "releaseHold(opened);", to: "void opened;", run: reserveReleased },
+  { id: "A12 binding drops op", from: "op: op || null,", to: "op: null,", run: (mod) => bindDimension(mod, "op", { tool: "fraggate_call", args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "op-key-01", payload: { n: 1 } } }, { tool: "fraggate_call", args: { confirm: true, slug: "azmail", op: "drop", idempotency_key: "op-key-01", payload: { n: 1 } } }) },
+  { id: "A13 binding drops slug", from: "slug: slug || null,", to: "slug: null,", run: (mod) => bindDimension(mod, "slug", { tool: "fraggate_call", args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "slug-key-01", payload: { n: 1 } } }, { tool: "fraggate_call", args: { confirm: true, slug: "vault", op: "send", idempotency_key: "slug-key-01", payload: { n: 1 } } }) },
+  { id: "A14 binding drops tool", from: "tool: tool || null,", to: "tool: null,", run: (mod) => bindDimension(mod, "tool", { tool: "fraggate_call", args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "tool-key-01", payload: { n: 1 } } }, { tool: "chainlock_append", args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "tool-key-01", payload: { n: 1 } } }) },
+  { id: "A26 error call_code", from: 'call_code: isTimeoutError(err) ? "ETIMEDOUT" : "CALL-ERROR"', to: 'call_code: isTimeoutError(err) ? "ETIMEDOUT" : null', run: errorCode },
+  { id: "A27 bad-key cap path", from: "if (parsed.rejected) return badKeyResult();", to: "if (false && parsed.rejected) return badKeyResult();", run: badKeyNoDispatch },
+  { id: "A28 sent_no_ack code", from: 'call_code: call_code || "sent_no_ack"', to: "call_code: call_code", run: sentNoAckCode },
   { id: "M15 chain lock", from: "const run = chainLock.then(fn, fn);\n  chainLock = run.then(() => {}, () => {});\n  return run;", to: "return Promise.resolve().then(fn);", run: chainLock },
-  { id: "M17 seq", from: "const seq = receipts.length + 1;", to: "const seq = receipts.length;", run: seqStartsAtOne },
-  { id: "M19 seq", from: 'if (row.seq !== i + 1) errors.push({ seq, error: "seq_mismatch" });', to: 'if (false && row.seq !== i + 1) errors.push({ seq, error: "seq_mismatch" });', run: seqGap },
+  { id: "M17 seq", from: "const seq = (receipts.length ? receipts[receipts.length - 1].seq : 0) + 1;", to: "const seq = (receipts.length ? receipts[receipts.length - 1].seq : 0);", run: seqStartsAtOne },
+  { id: "M19 seq", from: 'if (row.seq !== origin + i) errors.push({ seq, error: "seq_mismatch" });', to: 'if (false && row.seq !== origin + i) errors.push({ seq, error: "seq_mismatch" });', run: seqGap },
 ];
 
 const dir = mkdtempSync(join(tmpdir(), "rib070-mutants-"));

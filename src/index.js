@@ -3964,11 +3964,25 @@ async function meshAdaptMcp(env, name, args, origin, request) {
   return out;
 }
 
+async function callerScope(request) {
+  if (!request || !request.headers || typeof request.headers.get !== "function") return null;
+  const auth = String(request.headers.get("authorization") || "");
+  const bearer = /^Bearer\s+(\S+)/i.exec(auth);
+  const token = String(request.headers.get("x-aziel-runtime-token") || (bearer && bearer[1]) || "");
+  const session = String(request.headers.get("mcp-session-id") || "");
+  const material = token ? "token:" + token : session ? "session:" + session : "";
+  if (!material) return null;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+
 async function dispatchSideEffect(tool, args, dispatch, extra = {}) {
   const { encloseSideEffect, productionReconcile, reconcileEnvelope, refusalEnvelope } = await import("./intent-outcome.js");
+  const caller = extra.caller || await callerScope(extra.request);
   const shot = await encloseSideEffect({
     tool,
     args,
+    caller,
     resolveOp: (slug, op) => resolveOpAlias(slug, op).op,
     admitWithoutConfirm: extra.admitWithoutConfirm === true,
     reconcile: productionReconcile,
@@ -4049,7 +4063,7 @@ async function callTool(env, name, args, origin, request, ctx) {
       registry,
       bySlug: BY_SLUG,
       run: async () => {
-        const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request));
+        const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request), { request });
         return shot.special ? shot.body : shot.result;
       },
     });
@@ -4059,7 +4073,7 @@ async function callTool(env, name, args, origin, request, ctx) {
     const infra = body && body.infra ? body.infra : infraFromDoorBody(body);
     return attachInfra(wrapped, infra);
   }
-  const shot = await dispatchSideEffect(name, args, () => callRuntimeTool(env, name, args, origin, request));
+  const shot = await dispatchSideEffect(name, args, () => callRuntimeTool(env, name, args, origin, request), { request });
   const local = shot.special
     ? {
         status: shot.body.code === "RECONCILED" ? 200 : shot.body.code === "DUPLICATE-INTENT" ? 409 : 400,
@@ -4199,7 +4213,7 @@ async function handleMcp(request, env, origin, ctx) {
       env,
       products: PRODUCTS,
       dispatch: async (callArgs) => {
-        const shot = await dispatchSideEffect("fraggate_call", callArgs, () => fraggateCall(callArgs, registryFor(PRODUCTS), BY_SLUG, env, request));
+        const shot = await dispatchSideEffect("fraggate_call", callArgs, () => fraggateCall(callArgs, registryFor(PRODUCTS), BY_SLUG, env, request), { request });
         return shot.special ? shot.body : shot.result;
       },
     });
@@ -4358,7 +4372,7 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
         registry,
         bySlug: BY_SLUG,
         run: async () => {
-          const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request));
+          const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request), { request });
           return shot.special ? shot.body : shot.result;
         },
       });
@@ -4380,7 +4394,7 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
         const shot = await dispatchSideEffect("fraggate_call", args, async () => {
           const b = await fraggateCall(args, registry, BY_SLUG, env, request);
           return { envelope: b };
-        });
+        }, { request });
         if (shot.special) return { envelope: shot.body };
         return shot.result;
       },
@@ -5162,7 +5176,7 @@ async function handleRequest(request, env, ctx) {
             memTool,
             { ...fgArgs, idempotency_key: payload && payload.idempotency_key },
             () => fraggateCall(fgArgs, registry, BY_SLUG, env, request),
-            { admitWithoutConfirm: true },
+            { admitWithoutConfirm: true, request },
           );
           envelope = shot.special ? shot.body : shot.result;
         } else {
@@ -5238,7 +5252,7 @@ async function handleRequest(request, env, ctx) {
         env,
         products: PRODUCTS,
         dispatch: async (callArgs) => {
-        const shot = await dispatchSideEffect("fraggate_call", callArgs, () => fraggateCall(callArgs, registryFor(PRODUCTS), BY_SLUG, env, request));
+        const shot = await dispatchSideEffect("fraggate_call", callArgs, () => fraggateCall(callArgs, registryFor(PRODUCTS), BY_SLUG, env, request), { request });
         return shot.special ? shot.body : shot.result;
       },
       });

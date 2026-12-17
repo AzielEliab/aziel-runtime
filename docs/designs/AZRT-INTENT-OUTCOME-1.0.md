@@ -6,9 +6,11 @@ Sources: RIB-070 (@vishwanath_tns, 2026-12-10). Code: `src/intent-outcome.js`. T
 
 2026-12-10 correction. An earlier draft of this paper said production asked a downstream system before a retry and that the receipts were a seal. Production does not. `src/index.js` `dispatchSideEffect` calls `productionReconcile` (`downstream: "none"`) and does not pass `dispatch_timeout_ms`.
 
-A side-effecting tool call carries one idempotency key. The runtime records an intent receipt before dispatch and an outcome receipt after it. The outcome is `ok`, `failed`, or `sent_no_ack`. The outcome receipt's `intent_hash` is the intent receipt hash, and `prev_hash` links the chain. Both receipts carry the same key and the same `binding_hash` (sha256 of canonical tool, slug, op, and payload). When the caller omits the key, the runtime generates an `idem_` key and returns it on the result.
+2026-12-17 correction. An earlier sentence in the receipt schema said `verifyChainStrict` walks this log. It does not. A bad key writes no row. Finished `ok` and `failed` pairs roll off the 64-row window. The binding hash covers the argument object, not only `payload`. A passing recompute is not called verified. The hash stays unkeyed.
 
-The log is in memory in this isolate. It is lost on restart. It holds 64 rows. The hash is unkeyed. Rewriting a row and re-hashing it, then rewriting later links to match, still verifies. That is not a seal. `tamper_evident` is false.
+A side-effecting tool call carries one idempotency key. The runtime records an intent receipt before dispatch and an outcome receipt after it. The outcome is `ok`, `failed`, or `sent_no_ack`. The outcome receipt's `intent_hash` is the intent receipt hash, and `prev_hash` links the chain. Both receipts carry the same key and the same `binding_hash` (sha256 of canonical tool, slug, op, and the remaining arguments). When the caller omits the key, the runtime generates an `idem_` key and returns it on the result.
+
+The log is in memory in this isolate. It is lost on restart. It holds 64 rows. Completed pairs leave from the front when a new call needs room. The hash is unkeyed. Rewriting a row and re-hashing it, then rewriting later links to match, still recomputes. That is not a seal. `tamper_evident` is false.
 
 A retry after `sent_no_ack` on the production path is refused `RECONCILE-UNCONFIRMED`. Nothing is dispatched again. A test may pass a reconcile report; success records `ok` and does not dispatch. Any other repeat is refused `DUPLICATE-INTENT`. A different tool, slug, op, or payload under the same key is refused `IDEMPOTENCY-BINDING`. Verify reports `BINDING-MISMATCH` when an outcome's tool, slug, or op does not match its intent.
 
