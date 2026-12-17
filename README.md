@@ -114,7 +114,7 @@ Any OpenAPI-, MCP-, or HTTP-tool-capable assistant imports **this** OpenAPI file
 | Offline receipt hash | fixture [`fixtures/session-receipt-chain.json`](fixtures/session-receipt-chain.json) | `node scripts/verify-receipt-fixture.mjs` |
 | Stewardship constitution and local receipts | [`docs/STEWARDSHIP.md`](docs/STEWARDSHIP.md), [`src/steward-constitution.js`](src/steward-constitution.js) | `node scripts/verify-stewardship.mjs` |
 
-Full path map: [`docs/2.0/INSPECT.md`](docs/2.0/INSPECT.md). How to run tests: [`docs/2.0/TESTS.md`](docs/2.0/TESTS.md). Privacy: [`docs/DATA.md`](docs/DATA.md). Review / agent-assisted commits: [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md). Stewardship and succession: [`docs/STEWARDSHIP.md`](docs/STEWARDSHIP.md). `wrangler.toml` `main` is `src/index.js` (unminified). Cloudflare may bundle that same module for deploy — the reviewed artifact is this tree.
+Full path map: [`docs/2.0/INSPECT.md`](docs/2.0/INSPECT.md). How to run tests: [`docs/2.0/TESTS.md`](docs/2.0/TESTS.md). Privacy: [`docs/DATA.md`](docs/DATA.md). Review / agent-assisted commits: [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md). `wrangler.toml` `main` is `src/index.js` (unminified). Cloudflare may bundle that same module for deploy — the reviewed artifact is this tree.
 
 ## Compatible AI clients
 
