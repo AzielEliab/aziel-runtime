@@ -355,9 +355,26 @@ A sealed `requested_tool` is at most 128 characters. `requested_tool_sha256` is 
 
 This is not the ack-clock log in section 10. That log also carries the label RIB-066. Paper: [AZRT-TOOL-SCOPE-1.0](../designs/AZRT-TOOL-SCOPE-1.0.md).
 
+## 15. Independent verification (AZRT-INDEPENDENT-VERIFY-1.0, not live)
+
+Kind stays `aziel-runtime.receipt`. New event `verify` is an additive row on the session chain. Old chains that lack it stay `unverified` and still verify. No key is minted.
+
+Correction 2026-12-10: N counts name strings, not authenticated parties. `verifier_identity` is `unauthenticated-name`. `verifier_ids_authenticated` is false. The runtime computes `result`.
+
+Correction 2026-12-10, caller identity: the sealed set is seven id fields (`receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, `attribution.agent_id`, `intent.attribution.agent_id`) plus `caller_identity` on the receipt, the payload, and attribution, and the name after the first colon.
+
+Correction 2026-12-17: the sealed caller set also includes `intent.caller_identity` and `intent.attribution.caller_identity`. A verifier name does not recompute the target. The runtime does. The name fold is partial. It is not the full default Unicode case fold.
+
+| Event | Spec | What is sealed |
+|-------|------|----------------|
+| `verify` | AZRT-INDEPENDENT-VERIFY-1.0 (RIB-072) | `{target_receipt_hash, verifier_id, verifier_tier, result, checked_at}`, hash-linked to the target. |
+| `refused` | AZRT-REFUSAL-RECEIPT-1.0 | `SELF-CERTIFY-REFUSED` when `verifier_id` matches any sealed writer identity. The verification row is not appended. |
+
+Status is `unverified` or `verified-by-N-names`. The check is tamper-evident. `verifier_id` is an unauthenticated name and is not bound to an Ed25519 key. A confusable letter in another script is a different name. Paper: [AZRT-INDEPENDENT-VERIFY-1.0](../designs/AZRT-INDEPENDENT-VERIFY-1.0.md).
+
 ---
 
-## 15. Shared local memory write receipts (AZRT-SHARED-MEMORY-1.0, status off)
+## 16. Shared local memory write receipts (AZRT-SHARED-MEMORY-1.0, status off)
 
 Kind: `aziel-runtime.shared-memory`. Spec: `AZRT-SHARED-MEMORY-1.0`. Code: `src/shared-memory.js`. Tests: `scripts/verify-rib-067-memory.mjs`. Paper: [AZRT-SHARED-MEMORY-1.0](../designs/AZRT-SHARED-MEMORY-1.0.md).
 
