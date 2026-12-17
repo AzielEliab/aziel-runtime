@@ -12,6 +12,7 @@
  */
 
 import { AUTHOR_ID, AUTHOR_NAME, LIBRARY_MIRROR, LIBRARY_ORIGIN, RUNTIME_GITHUB, RUNTIME_HUB_URL } from "./seo.js";
+import { canonicalEcosystemDoors } from "./public-ecosystem.js";
 import { SHELF_REGISTRY } from "./cold-multi-shelf.js";
 import { PHOENIX_REHEAL_CITE, originCutoverCite, survivalRegistry } from "./origin-cutover.js";
 import { CROSS_NETWORK_SURVIVAL, SURVIVAL_TIP } from "./cross-network-survival.js";
@@ -1198,7 +1199,21 @@ export function dispatchSurvivalHttp(method, pathname, origin, env) {
   const path = normPath(pathname);
   if (!isSurvivalPath(path)) return null;
   if (verb === "GET" || verb === "HEAD") {
-    return { status: 200, body: survivalDoc(origin, env) };
+    const body = survivalDoc(origin, env);
+    // /doors is the public sister-host list. /survival and /failover stay the
+    // BAN-SURVIVAL map alone so existing consumers keep the same fields.
+    if (path === "/doors" || path === "/v1/doors") {
+      return {
+        status: 200,
+        body: {
+          ...body,
+          ecosystem_doors: canonicalEcosystemDoors(),
+          ecosystem_doors_note:
+            "Ten canonical public sister hosts. Same labels and URLs as the HTML /doors page. Not live_doors. Not a second FragGate door.",
+        },
+      };
+    }
+    return { status: 200, body };
   }
   return {
     status: 405,

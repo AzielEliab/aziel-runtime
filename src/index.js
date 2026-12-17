@@ -62,7 +62,7 @@
  * GET  /platforms             BAN-PLATFORMS-1.0 — windows/mac/linux/android/ios all LIVE (not SLOT)
  * GET  /v1/survival           machine alias of /survival
  * GET  /v1/platforms          machine alias of /platforms
- * GET  /doors                 alias of /survival
+ * GET  /doors                 BAN-SURVIVAL map plus ecosystem_doors (ten canonical public sister hosts)
  * GET  /failover              alias of /survival
  * GET  /v1/skill              skill markdown (session + front doors)
  * GET  /v1/runtime.json       machine manifest: role=engine-runtime (1.7.9), door=fraggate
@@ -3315,7 +3315,8 @@ function staticPaths(origin, env = {}) {
     "/doors": {
       get: {
         operationId: "catalog_ban_survival_doors",
-        summary: "Alias of GET /survival.",
+        summary:
+          "BAN-SURVIVAL-1.0 map (same fields as GET /survival) plus ecosystem_doors: the ten canonical public sister hosts. Not live_doors. Not a second FragGate door. MirageGrid public_icann false. Trades Runtime pilot_started, live_backends, and field_claim stay false.",
         tags: ["catalog"],
         responses: { "200": { description: "BAN-SURVIVAL failover JSON" } },
       },
