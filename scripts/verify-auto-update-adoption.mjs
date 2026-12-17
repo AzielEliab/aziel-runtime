@@ -37,7 +37,7 @@ async function release(product, seq, channel = "stable") {
   return { manifest, signature, bytes: body };
 }
 function host(product, { reach, enabled = true } = {}) {
-  let state = initialState(product, 1);
+  let state = initialState(product, 0);
   let t = 0;
   let fetches = 0;
   const h = {
@@ -105,7 +105,7 @@ noKey.rel = await release("aziel-runtime", 2);
 ok((await onInternetReach(noKey, { publicKey: null })).code === C.noKey && noKey.fetches() === 0 && noKey.rows.length === 0, "empty key does not fetch");
 const offFlag = host("azos", { reach: true, enabled: false });
 offFlag.rel = await release("azos", 2);
-ok((await onInternetReach(offFlag, o)).code === C.off && offFlag.fetches() === 0 && offFlag.state.installed_seq === 1, "disabled does not fetch");
+ok((await onInternetReach(offFlag, o)).code === C.off && offFlag.fetches() === 0 && offFlag.state.installed_seq === 0, "disabled does not fetch");
 
 const offline = host("azos", { reach: false });
 offline.rel = await release("azos", 2);
@@ -116,7 +116,7 @@ ok((await onInternetReach(noProbe, o)).code === "UPDATE-NO-REACH-PROBE" && noPro
 
 const up = host("azos", { reach: true });
 up.rel = await release("azos", 2, "rc");
-ok((await onInternetReach(up, o)).code === C.channel && up.state.installed_seq === 1, "rc channel refused");
+ok((await onInternetReach(up, o)).code === C.channel && up.state.installed_seq === 0, "rc channel refused");
 up.rel = await release("azos", 2);
 const applied = await onInternetReach(up, o);
 ok(applied.code === C.ok && applied.trigger === "internet" && applied.live === false && up.state.installed_seq === 2, "reachable stable applies");
@@ -129,7 +129,7 @@ const sick = host("aziel-runtime", { reach: true });
 sick.healthCheck = async () => false;
 sick.rel = await release("aziel-runtime", 4);
 const rolled = await onInternetReach(sick, o);
-ok(rolled.code === C.health && rolled.row.outcome === "rolled_back" && sick.state.installed_seq === 1 && sick.state.floor_seq === 1, "rollback on failed health, floor unchanged");
+ok(rolled.code === C.health && rolled.row.outcome === "rolled_back" && sick.state.installed_seq === 0 && sick.state.floor_seq === 0, "rollback on failed health, floor unchanged");
 sick.healthCheck = async () => true;
 sick.rel = await release("aziel-runtime", 4);
 ok((await onInternetReach(sick, o)).code === C.ok && sick.state.installed_seq === 4, "health pass applies");
@@ -296,7 +296,15 @@ try {
     const u = String(url);
     if (u.includes("/releases/latest")) return { ok: true, json: async () => ({ prerelease: false, draft: false, assets: [{ name: RELEASE_MANIFEST_NAME, browser_download_url: "https://example.test/manifest" }] }) };
     if (u.includes("/manifest")) return { ok: true, json: async () => ({ manifest: rel.manifest, signature: rel.signature, url: "https://example.test/artifact" }) };
-    if (u.includes("/artifact")) return { ok: true, arrayBuffer: async () => new TextEncoder().encode(rel.bytes).buffer };
+    if (u.includes("/artifact")) {
+      const bytes = new TextEncoder().encode(rel.bytes);
+      let sent = false;
+      return {
+        ok: true,
+        headers: { get: (name) => (name === "content-length" ? String(bytes.length) : null) },
+        body: { getReader: () => ({ async read() { if (sent) return { done: true, value: undefined }; sent = true; return { done: false, value: bytes }; }, async cancel() {} }) },
+      };
+    }
     throw new Error(u);
   };
   const seeded = await onInternetReach(bHost);
@@ -380,7 +388,7 @@ if (py) {
   }
   const dir = mkdtempSync(join(tmpdir(), "aup-"));
   const f = join(dir, "c.json");
-  writeFileSync(f, JSON.stringify({ enabled: true, node_id: "node-A", product: "azos", installed_seq: 1, public_key: pub, steps }));
+  writeFileSync(f, JSON.stringify({ enabled: true, node_id: "node-A", product: "azos", installed_seq: 0, public_key: pub, steps }));
   const p = JSON.parse(execFileSync("python3", ["tools/auto_update_parity.py", f], { env: pyEnv }).toString());
   ok(JSON.stringify(p.codes) === JSON.stringify(codes), "python codes " + JSON.stringify(p.codes) + " vs " + JSON.stringify(codes));
   ok(p.tips && p.tips.primary === j.state.tips.primary && p.tips.secondary === j.state.tips.secondary, "python lattice tips == js");

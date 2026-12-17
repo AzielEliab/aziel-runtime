@@ -1,0 +1,95 @@
+{
+  "spec": "AZRT-COMPAT-1.0",
+  "author": "Aziel Eliab",
+  "live": false,
+  "signed": false,
+  "cap7_is_icann": false,
+  "paid_sat": "HELD",
+  "products": {
+    "aziel-runtime": {
+      "lockstep": true,
+      "contract_schema": "AZ-LOCKSTEP-1.0",
+      "contract_sha256": "71cde49c108360b7c4ee0a1667038e2f0e9dbab423a1e964d263e16c82fcbc88",
+      "tokens_sha256": "0515818b4de04a624c15d9e603ebdf20e1217a57115957ce434ab93ad88e2786",
+      "css_sha256": "496be77f2dd44d295d8ef33936c977a2c9d68237b4d1086abae0c854a80f13ff",
+      "hints_sha256": "31d107ef0b113a5e5807128558a46a1d40afcc0da424e9ec34c6d94ddc12d679",
+      "role": "source"
+    },
+    "azinterface": {
+      "lockstep": true,
+      "contract_schema": "AZ-LOCKSTEP-1.0",
+      "contract_sha256": "71cde49c108360b7c4ee0a1667038e2f0e9dbab423a1e964d263e16c82fcbc88",
+      "tokens_sha256": "0515818b4de04a624c15d9e603ebdf20e1217a57115957ce434ab93ad88e2786",
+      "css_sha256": "496be77f2dd44d295d8ef33936c977a2c9d68237b4d1086abae0c854a80f13ff",
+      "hints_sha256": "31d107ef0b113a5e5807128558a46a1d40afcc0da424e9ec34c6d94ddc12d679",
+      "role": "leg"
+    },
+    "azos": {
+      "lockstep": true,
+      "contract_schema": "AZ-LOCKSTEP-1.0",
+      "contract_sha256": "71cde49c108360b7c4ee0a1667038e2f0e9dbab423a1e964d263e16c82fcbc88",
+      "tokens_sha256": "0515818b4de04a624c15d9e603ebdf20e1217a57115957ce434ab93ad88e2786",
+      "css_sha256": "496be77f2dd44d295d8ef33936c977a2c9d68237b4d1086abae0c854a80f13ff",
+      "hints_sha256": "31d107ef0b113a5e5807128558a46a1d40afcc0da424e9ec34c6d94ddc12d679",
+      "role": "leg"
+    },
+    "trades-runtime": {
+      "role": "cite-only",
+      "lockstep": false,
+      "contract_schema": null,
+      "contract_sha256": null,
+      "note": "Cite-only sister. No lockstep contract hash is claimed for it."
+    }
+  },
+  "schemas": {
+    "AZ-LOCKSTEP-1.0": {
+      "id": "AZ-LOCKSTEP-1.0",
+      "artifact": "contract/lockstep.json",
+      "pin": "71cde49c108360b7c4ee0a1667038e2f0e9dbab423a1e964d263e16c82fcbc88",
+      "tokens_sha256": "0515818b4de04a624c15d9e603ebdf20e1217a57115957ce434ab93ad88e2786",
+      "css_sha256": "496be77f2dd44d295d8ef33936c977a2c9d68237b4d1086abae0c854a80f13ff",
+      "hints_sha256": "31d107ef0b113a5e5807128558a46a1d40afcc0da424e9ec34c6d94ddc12d679"
+    },
+    "AZ-UPDATE-MANIFEST-1.0": {
+      "id": "AZ-UPDATE-MANIFEST-1.0",
+      "keys": [
+        "artifact",
+        "channel",
+        "git_sha",
+        "issued_at",
+        "prev_manifest_hash",
+        "product",
+        "spec",
+        "version",
+        "version_seq"
+      ],
+      "pin": "d685ea5be5b37e1ad1991ca83a58c26accef384ce9df05da72ee6e7ec2a5966e"
+    },
+    "AZRT-BUILD-ATTEST-1.0": {
+      "id": "AZRT-BUILD-ATTEST-1.0",
+      "manifest_files": [
+        "package.json",
+        "package-lock.json",
+        "src/build-attest.js",
+        "src/build-meta.js"
+      ],
+      "artifact_kind": "executable-source",
+      "pin": "dac5a799e36466cc142ab5846efc6d6d46fd0bca2e1d979a03f7c4bc724c87bd"
+    },
+    "AZRT-DEPLOY-PROVENANCE-1.0": {
+      "id": "AZRT-DEPLOY-PROVENANCE-1.0",
+      "fields": [
+        "deployed_git_sha",
+        "deployed_bundle_digest",
+        "ci_git_sha",
+        "ci_bundle_digest"
+      ],
+      "pin": "5ca34afcc85597e45cb570cddd7127c3d816139becff1c5a9c0a9542beef0475"
+    }
+  },
+  "legs": [
+    "aziel-runtime",
+    "azinterface",
+    "azos"
+  ]
+}
