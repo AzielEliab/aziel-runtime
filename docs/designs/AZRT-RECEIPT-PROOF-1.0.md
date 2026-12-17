@@ -64,6 +64,10 @@ The pattern-list sentence that says a real Bearer credential is that word plus a
 
 The punctuation, quotes, and brackets sentence stays as written. That separator is Unicode punctuation, so an em dash, en dash, middle dot, bullet, curly quotes, guillemets, ellipsis, and `# * % ! ? . @ &` still refuse, including `bearer! deadbeefcafebabe`, `bearer. deadbeefcafebabe`, and a later token after an em dash, in an array or under `auth_note`. An arrow, the text `%20`, the text `&nbsp;`, a soft hyphen (U+00AD), LRM, RLM, a directional mark, U+2062, U+034F, or U+180B in that place also refuses. Greek beta, Cyrillic ve (В and в), and the small capitals ᴇ, ʙ, ʀ, and ᴄ fold with the same map as a key. A trailing period, ellipsis, `-ish`, or `/` is not part of the word. The sentence that says a letters-only token shorter than 8 characters still refuses stays as written for a hex-like token such as deadbee. A short letters-only word that is not hex-like still exports. A later token of 8 or more characters that is not a known ordinary word still refuses. A spaced passphrase of four non-ordinary words still refuses. A short bearer token that contains a digit or a symbol still refuses, including abc123, 12345, and a1b2c3.
 
+## 2026-12-17 operator token
+
+The HTTP sentences above stay as written. `#409` put `receipt` and `receipts` behind the operator token, and `#400` puts `proof` behind that same token. A missing token on `GET /v1/session/{id}/proof` is `token_required` whether or not `REQUIRE_TOKEN` is set. A presented token must still match. A token in the query is still refused.
+
 ## Honest limit
 
 Internal consistency is not publication. A pass without an independent head value does not show that a third party published that anchor, and it does not show the original entry was honest.

@@ -164,9 +164,10 @@ ok(proofPath && proofPath.get && proofPath.get.operationId === "runtime_session_
 assert.match(proofPath.get.summary, /internal consistency/);
 assert.match(proofPath.get.summary, /including when the operator token matches/);
 assert.match(proofPath.get.summary, /lattice entry-pull operator gate/);
-assert.match(proofPath.get.summary, /has no token gate/);
+assert.doesNotMatch(proofPath.get.summary, /has no token gate/);
+assert.match(proofPath.get.summary, /token_required/);
 assert.match(proofPath.get.summary, /no-store/);
-n += 3;
+n += 4;
 
 ok(parseSeq("2") === 2 && parseSeq(2) === 2, "strict seq accepts 2");
 ok(parseSeq("2.0") == null && parseSeq("2e1") == null && parseSeq("02") == null && parseSeq(" 2") == null, "strict seq rejects coercion");
@@ -911,17 +912,23 @@ const operator = { authorization: "Bearer proof-operator-token" };
 const opened = await http("/v1/session/open", { method: "POST", body: "{\"confirm\":true}", headers: operator });
 ok(opened.status === 200 && opened.data.session && opened.data.session.id, "session opens");
 const sid = opened.data.session.id;
-const unsealed = await http(`/v1/session/${sid}/proof?seq=1`);
+const tokenless = await http(`/v1/session/${sid}/proof?seq=1`);
+ok(tokenless.status === 401 && tokenless.data.code === "token_required", "tokenless proof is refused when REQUIRE_TOKEN=1");
+const openEnv = { RUNTIME_TOKEN: "proof-operator-token", SESSION: httpEnv.SESSION };
+const tokenlessOpen = await handleSessionRequest(new Request("https://example.test/v1/session/" + sid + "/proof?seq=1"), openEnv, { json: respond, PRODUCTS: [], BY_SLUG: {}, upstreamFetch: null, extra: () => ({}) });
+const tokenlessOpenData = await tokenlessOpen.json();
+ok(tokenlessOpen.status === 401 && tokenlessOpenData.code === "token_required", "tokenless proof is refused when REQUIRE_TOKEN is unset");
+const unsealed = await http(`/v1/session/${sid}/proof?seq=1`, { headers: operator });
 ok(unsealed.status === 409 && unsealed.data.code === "PROOF-HEAD-UNSEALED" && unsealed.cache === "no-store", "http refuses an unsealed head");
 const closed = await http(`/v1/session/${sid}/close`, { method: "POST", body: "{\"confirm\":true}", headers: operator });
 ok(closed.status === 200, "session seals");
-const uncovered = await http(`/v1/session/${sid}/proof?seq=1`);
+const uncovered = await http(`/v1/session/${sid}/proof?seq=1`, { headers: operator });
 ok(uncovered.status === 409 && uncovered.data.code === "PROOF-WITNESS-UNCOVERED" && uncovered.cache === "no-store", "http does not cite an uncovered witness");
 const queryToken = await http(`/v1/session/${sid}/proof?seq=1&token=leak`);
 ok(queryToken.status === 400 && queryToken.data.code === "TOKEN-QUERY-REFUSED", "query token is refused");
 const badToken = await http(`/v1/session/${sid}/proof?seq=1`, { headers: { authorization: "Bearer wrong-token" } });
 ok(badToken.status === 401 && badToken.data.code === "token_mismatch", "bad presented token is refused");
-const looseHttp = await http(`/v1/session/${sid}/proof?seq=1.0`);
+const looseHttp = await http(`/v1/session/${sid}/proof?seq=1.0`, { headers: operator });
 ok(looseHttp.status === 400 && looseHttp.data.code === "PROOF-BAD-QUERY", "http seq is strict");
 
 const store = new MemoryStore();
@@ -948,6 +955,10 @@ seedAnchorMemo("anchors", {
 try {
   const covered = await http(`/v1/session/${sid}/proof?seq=1`, { headers: { "x-aziel-runtime-token": "proof-operator-token" } });
   ok(covered.status === 200 && covered.cache === "no-store" && covered.data.bundle, "covered witness exports " + JSON.stringify(covered.data && (covered.data.code || covered.data.error)));
+  openEnv.__aziel_chainlock = httpEnv.__aziel_chainlock;
+  const coveredOpen = await handleSessionRequest(new Request("https://example.test/v1/session/" + sid + "/proof?seq=1", { headers: { authorization: "Bearer proof-operator-token" } }), openEnv, { json: respond, PRODUCTS: [], BY_SLUG: {}, upstreamFetch: null, extra: () => ({}) });
+  const coveredOpenData = await coveredOpen.json();
+  ok(coveredOpen.status === 200 && coveredOpenData.bundle, "authorized proof exports when REQUIRE_TOKEN is unset");
   const httpPacked = JSON.stringify(covered.data.bundle);
   ok(!httpPacked.includes("proof-operator-token") && hasBanned(httpPacked) === false, "http bundle has no operator token");
   ok(covered.data.bundle.anchor.location === WITNESS_LOG_URL + "#n=4", "http cites the covering witness entry");

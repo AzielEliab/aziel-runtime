@@ -22,14 +22,7 @@ import { canonicalize, sha256Hex, ZERO_HASH } from "./session-core.js";
 import { merkleProof, verifyMerkleInclusion } from "./checkpoints/merkle.js";
 import { anchoredThrough, anchorsKnown, ROW_WALK_MAX, WITNESS_LOG_URL, recomputeRowHash, rowHash, rowPrev } from "./anchor.js";
 import { hasTokenText, isTaintedKey, normalizeTaintKey } from "./taint-key.js";
-import {
-  extractRuntimeToken,
-  requireTokenFlag,
-  timingSafeEqualString,
-  tokenConfigured,
-  tokenPresentedInQuery,
-  tokenSecret,
-} from "./production.js";
+import { sessionMutateAuth } from "./production.js";
 
 export { isTaintedKey, normalizeTaintKey };
 
@@ -842,62 +835,16 @@ export async function verifyReceiptProof(bundle, { expectHead = undefined } = {}
 }
 
 /**
- * Lattice entry-pull operator gate. A missing token is allowed. A token in the
- * query is refused. A presented token must match. This is not the session
- * receipt read, which has no token gate. Usernames stay omitted either way.
+ * Operator token gate, the same privileged check as the other session private
+ * reads. A missing token is token_required whether or not REQUIRE_TOKEN is set.
+ * A token in the query is refused. A presented token must match. Usernames stay
+ * omitted either way.
  */
 export function proofExportAuth(request, env) {
-  if (tokenPresentedInQuery(request)) {
-    return {
-      ok: false,
-      status: 400,
-      body: {
-        ok: false,
-        live: false,
-        code: "TOKEN-QUERY-REFUSED",
-        error: "operator token is header-only",
-        hint: "Authorization: Bearer … or X-Aziel-Runtime-Token",
-      },
-    };
-  }
-  const presented = extractRuntimeToken(request);
-  if (!presented) return { ok: true, presented: false };
-  if (requireTokenFlag(env) && !tokenConfigured(env)) {
-    return {
-      ok: false,
-      status: 503,
-      body: {
-        ok: false,
-        live: false,
-        code: "token_not_configured",
-        error: "REQUIRE_TOKEN=1 but RUNTIME_TOKEN secret is missing",
-      },
-    };
-  }
-  const secret = tokenSecret(env);
-  if (!secret) {
-    return {
-      ok: false,
-      status: 503,
-      body: {
-        ok: false,
-        live: false,
-        code: "token_not_configured",
-        error: "RUNTIME_TOKEN secret is missing",
-      },
-    };
-  }
-  if (!timingSafeEqualString(presented, secret)) {
-    return {
-      ok: false,
-      status: 401,
-      body: {
-        ok: false,
-        live: false,
-        code: "token_mismatch",
-        error: "runtime token mismatch",
-      },
-    };
+  const auth = sessionMutateAuth(request, env);
+  if (!auth.ok) {
+    const body = auth.body && typeof auth.body === "object" ? { ...auth.body, live: false } : auth.body;
+    return { ...auth, body };
   }
   return { ok: true, presented: true };
 }
