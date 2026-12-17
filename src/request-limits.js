@@ -67,6 +67,7 @@ export function requestLimitKind(pathname, method) {
   // GET, HEAD, HTML, and crawler reads stay outside this bucket.
   if (m === "POST" && (path === "/v1/mesh" || path.startsWith("/v1/mesh/"))) return "mesh_mutate";
   if (m === "POST" && (path === "/v1/memory" || path.startsWith("/v1/memory/"))) return "memory_mutate";
+  if (path === "/v1/harness/diff" && m === "POST") return "harness_diff";
   return null;
 }
 

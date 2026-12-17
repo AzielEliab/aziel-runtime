@@ -25,6 +25,8 @@ export const RATE_MESH_MUTATE_PER_MIN = 30;
 export const RATE_MEMORY_MUTATE_PER_MIN = 60;
 /** AGENT-SUBNET-1.0: GET /v1/mesh/agents (status), /directory, /challenge per client IP. */
 export const RATE_AGENT_READ_PER_MIN = 60;
+/** POST /v1/harness/diff. Read-only compare. Not a session mutate. */
+export const RATE_HARNESS_DIFF_PER_MIN = 60;
 /** Test and operator overrides cannot raise a bucket above this. Above it, the published default is used. */
 export const RATE_OVERRIDE_MAX = 1_000_000;
 
@@ -417,6 +419,7 @@ function rateStore(env) {
       mesh_mutate: new Map(),
       memory_mutate: new Map(),
       agent_read: new Map(),
+      harness_diff: new Map(),
     };
   }
   return env.__aziel_rate;
@@ -438,6 +441,7 @@ export function rateLimitForKind(env, kind) {
   if (kind === "mesh_mutate") return pick("mesh_mutate", RATE_MESH_MUTATE_PER_MIN);
   if (kind === "memory_mutate") return pick("memory_mutate", RATE_MEMORY_MUTATE_PER_MIN);
   if (kind === "agent_read") return pick("agent_read", RATE_AGENT_READ_PER_MIN);
+  if (kind === "harness_diff") return pick("harness_diff", RATE_HARNESS_DIFF_PER_MIN);
   return 0;
 }
 
@@ -483,6 +487,7 @@ const RATE_SCOPES = {
   mesh_mutate: "mesh_mutate",
   memory_mutate: "memory_mutate",
   agent_read: "agent_read",
+  harness_diff: "harness_diff",
 };
 
 /**
