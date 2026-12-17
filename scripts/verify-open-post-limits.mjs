@@ -46,6 +46,14 @@ assert.equal(requestLimitKind("/v1/mesh/disable", "POST"), "mesh_mutate");
 assert.equal(requestLimitKind("/v1/mesh/lie", "POST"), "mesh_mutate");
 assert.equal(requestLimitKind("/v1/mesh/rewrite", "POST"), "mesh_mutate");
 assert.equal(requestLimitKind("/v1/mesh/join", "POST"), "mesh_mutate");
+assert.equal(requestLimitKind("//v1/mesh/join", "POST"), "mesh_mutate");
+assert.equal(requestLimitKind("/v1//mesh/join", "POST"), "mesh_mutate");
+assert.equal(requestLimitKind("/v1/%6Desh/join", "POST"), "mesh_mutate");
+assert.equal(requestLimitKind("/v1/mesh%2Fjoin", "POST"), "mesh_mutate");
+assert.equal(requestLimitKind("//v1/memory/observe", "POST"), "memory_mutate");
+assert.equal(requestLimitKind("/v1//memory/observe", "POST"), "memory_mutate");
+assert.equal(requestLimitKind("/v1/%6Demory/observe", "POST"), "memory_mutate");
+assert.equal(requestLimitKind("/v1/memory%2Fobserve", "POST"), "memory_mutate");
 assert.equal(requestLimitKind("/v1/memory", "POST"), "memory_mutate");
 assert.equal(requestLimitKind("/v1/memory/observe", "POST"), "memory_mutate");
 assert.equal(requestLimitKind("/v1/memory/resolve", "POST"), "memory_mutate");
@@ -215,5 +223,34 @@ assert.equal(wrongToken.status, 401);
 const queryToken = await jsonReq(locked, "/v1/session/open?token=" + token, "POST", {}, { "X-Aziel-Runtime-Token": token });
 assert.equal(queryToken.status, 400);
 assert.notEqual(queryToken.data.code, "FG-OK");
+
+const variantIp = { "CF-Connecting-IP": "203.0.113.77" };
+const meshVariantEnv = baseEnv({ __aziel_rate_limits: { mesh_mutate: 1 } });
+const meshFirst = await jsonReq(meshVariantEnv, "/v1/mesh/join", "POST", {}, variantIp);
+assert.equal(meshFirst.status, 400);
+assert.equal(meshFirst.data.code, "MESH-BAD-INPUT");
+for (const path of ["//v1/mesh/join", "/v1//mesh/join", "/v1/%6Desh/join", "/v1/mesh%2Fjoin", "/v1/mesh/join"]) {
+  const res = await jsonReq(meshVariantEnv, path, "POST", {}, variantIp);
+  assert.equal(res.status, 429, path);
+  assert.equal(res.data.code, CODE_RATE_LIMIT, path);
+}
+const meshOther = await jsonReq(meshVariantEnv, "//v1/mesh/join", "POST", {}, { "CF-Connecting-IP": "203.0.113.78" });
+assert.equal(meshOther.status, 400);
+assert.equal(meshOther.data.code, "MESH-BAD-INPUT");
+
+const memoryVariantEnv = baseEnv({ __aziel_rate_limits: { memory_mutate: 1 } });
+const memoryIp = { "CF-Connecting-IP": "203.0.113.79" };
+const memoryFirst = await jsonReq(memoryVariantEnv, "/v1/memory/observe", "POST", {}, memoryIp);
+assert.notEqual(memoryFirst.status, 429);
+for (const path of ["//v1/memory/observe", "/v1//memory/observe", "/v1/%6Demory/observe", "/v1/memory%2Fobserve", "/v1/memory/resolve"]) {
+  const res = await jsonReq(memoryVariantEnv, path, "POST", { subject: "limit", fact: "must not land" }, memoryIp);
+  assert.equal(res.status, 429, path);
+  assert.equal(res.data.code, CODE_RATE_LIMIT, path);
+  assert.equal(res.data.scope, "memory_mutate", path);
+}
+const memoryOther = await jsonReq(memoryVariantEnv, "//v1/memory/observe", "POST", { subject: "other", fact: "variant reached" }, {
+  "CF-Connecting-IP": "203.0.113.80",
+});
+assert.notEqual(memoryOther.status, 429);
 
 console.log("ok open-post-limits: mesh_mutate and memory_mutate cover sot-sync and the other open POSTs");

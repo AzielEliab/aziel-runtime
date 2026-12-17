@@ -125,7 +125,7 @@ const codes = (v) => v.errors.map((e) => e.error);
   const env = { SESSION: memorySessionNamespace({}) };
   const call = (p, body) => handler(new Request("https://rt.example" + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), env);
   const open = await (await call("/v1/session/open", {})).json();
-  const res = await call(`/v1/session/${open.session.id}/exec`, { slug: "foldlock", op: "health", payload: {}, evidence: { effect: { observer: "ci", observation_hash: "a".repeat(64), status: "verified" } } });
+  const res = await call(`/v1/session/${open.session.id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {}, evidence: { effect: { observer: "ci", observation_hash: "a".repeat(64), status: "verified" } } });
   const j = await res.json();
   const rec = j.receipt || (j.session_receipt) || j;
   const recs = (await (await handler(new Request(`https://rt.example/v1/session/${open.session.id}/receipts`), env)).json()).receipts;

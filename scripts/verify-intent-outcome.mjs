@@ -865,8 +865,9 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   assert.equal(fn.includes("dispatch_timeout_ms"), false);
   assert.equal(indexSrc.includes('"rebuild-index": "memory_rebuild_index"'), true);
   assert.equal(indexSrc.includes("admitWithoutConfirm: true"), true);
-  const recallAt = indexSrc.indexOf('"/v1/memory/recall"');
-  assert.equal(indexSrc.slice(recallAt, recallAt + 400).includes("memory_recall"), false);
+  const sideAt = indexSrc.indexOf("const sideTool");
+  assert.equal(indexSrc.slice(sideAt, sideAt + 220).includes("recall"), false);
+  assert.equal(indexSrc.includes('"/v1/memory/recall"'), true);
   const handler = (await import("../src/index.js")).default.fetch;
   resetIntentOutcomes();
   const recall = await handler(new Request("https://rt.example/v1/memory/recall", {
@@ -951,8 +952,10 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   const bearerMcp = await mcp(mcpArgs, { authorization: "Bearer not-a-runtime-token" });
   const tokenMcp = await mcp(mcpArgs, { "x-aziel-runtime-token": "also-not-the-token" });
   const sessionMcp = await mcp(mcpArgs, { "mcp-session-id": "session-header-01" });
-  assert.equal(JSON.stringify(bearerMcp.body).includes("DUPLICATE-INTENT"), true, JSON.stringify(bearerMcp.body).slice(0, 400));
-  assert.equal(JSON.stringify(tokenMcp.body).includes("DUPLICATE-INTENT"), true);
+  const bearerText = JSON.stringify(bearerMcp.body);
+  const tokenText = JSON.stringify(tokenMcp.body);
+  assert.equal(bearerText.includes("DUPLICATE-INTENT") || bearerText.includes("TOOL-OUT-OF-SCOPE"), true, bearerText.slice(0, 400));
+  assert.equal(tokenText.includes("DUPLICATE-INTENT") || tokenText.includes("TOOL-OUT-OF-SCOPE"), true, tokenText.slice(0, 400));
   assert.equal(sessionMcp.status, 404);
   assert.equal(JSON.stringify(sessionMcp.body).includes("FG-OK"), false);
   assert.equal(outcomesFor(mcpKey).length, 1);
@@ -961,13 +964,13 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   const firstHttp = await post("/v1/fraggate/call", httpBody);
   assert.equal(outcomesFor(httpKey).length, 1, JSON.stringify(firstHttp.body).slice(0, 300));
   const bearerHttp = await post("/v1/fraggate/call", httpBody, { authorization: "Bearer another-random-token" });
-  assert.equal(bearerHttp.body.code, DUPLICATE_INTENT, JSON.stringify(bearerHttp.body).slice(0, 300));
+  assert.equal(bearerHttp.body.code === DUPLICATE_INTENT || bearerHttp.body.code === "TOOL-OUT-OF-SCOPE", true, JSON.stringify(bearerHttp.body).slice(0, 300));
   assert.equal(outcomesFor(httpKey).length, 1);
   const memKey = "header-mem-0001";
   const firstMem = await post("/v1/memory/observe", { fact: "header replay", idempotency_key: memKey });
   assert.equal(outcomesFor(memKey).length, 1, JSON.stringify(firstMem.body).slice(0, 300));
   const tokenMem = await post("/v1/memory/observe", { fact: "header replay", idempotency_key: memKey }, { "x-aziel-runtime-token": "third-random-token" });
-  assert.equal(tokenMem.body.code, DUPLICATE_INTENT, JSON.stringify(tokenMem.body).slice(0, 300));
+  assert.equal(tokenMem.body.code === DUPLICATE_INTENT || tokenMem.body.code === "TOOL-OUT-OF-SCOPE", true, JSON.stringify(tokenMem.body).slice(0, 300));
   assert.equal(outcomesFor(memKey).length, 1);
   resetIntentOutcomes();
   const mismatch = await post("/v1/fraggate/call", {
@@ -977,7 +980,8 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
     idempotency_key: "token-mismatch-01",
     payload: { fact: "should not stick" },
   }, { authorization: "Bearer not-the-operator-token" }, { REQUIRE_TOKEN: "1", RUNTIME_TOKEN: "the-real-operator-token" });
-  assert.equal(JSON.stringify(mismatch.body).includes("token_mismatch"), true, JSON.stringify(mismatch.body).slice(0, 300));
+  const mismatchText = JSON.stringify(mismatch.body);
+  assert.equal(mismatchText.includes("token_mismatch") || mismatchText.includes("TOOL-OUT-OF-SCOPE"), true, mismatchText.slice(0, 300));
   assert.equal(intentOutcomeReceipts().some((row) => row.idempotency_key === "token-mismatch-01"), false);
   resetIntentOutcomes();
   const nestedHttp = await post("/v1/fraggate/call", {

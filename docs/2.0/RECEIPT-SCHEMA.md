@@ -347,7 +347,19 @@ RIB-071 adds `harness_fingerprint` on new session receipts and new FragGate ledg
 
 ---
 
-## 14. Intent and outcome receipts (AZRT-INTENT-OUTCOME-1.0, not live)
+## 14. Tool scope on the call receipt (AZRT-TOOL-SCOPE-1.0, not live)
+
+`risk_tier` and `cost_incurring` are additive. A new MCP result, a new FragGate ledger row for that call, a sealed refusal of that call, and a new session exec receipt carry both. Older rows omit them and still verify. Putting those fields on each tool changes the tools schema hash at deploy. A session that pinned the previous hash refuses `SCHEMA-DRIFT` until it opens again. The hash covers the fields when they are present, so a later edit is visible. The receipt is hash-linked, sealed, and tamper-evident.
+
+A sealed `requested_tool` is at most 128 characters. `requested_tool_sha256` is the sha256 of the full name the caller sent.
+
+`risk_tier` is `read_only`, `low_risk_write`, or `high_risk`. `cost_incurring` is boolean. Listed tools are `cost_incurring: false`. No paid provider path is enabled. Paid satellite stays HELD. Cap-7 is not ICANN.
+
+This is not the ack-clock log in section 10. That log also carries the label RIB-066. Paper: [AZRT-TOOL-SCOPE-1.0](../designs/AZRT-TOOL-SCOPE-1.0.md).
+
+---
+
+## 15. Intent and outcome receipts (AZRT-INTENT-OUTCOME-1.0, not live)
 
 Kind: `aziel-runtime.intent-outcome`. Spec: `AZRT-INTENT-OUTCOME-1.0`. Code: `src/intent-outcome.js`. Tests: `scripts/verify-intent-outcome.mjs`. Paper: [AZRT-INTENT-OUTCOME-1.0](../designs/AZRT-INTENT-OUTCOME-1.0.md).
 
@@ -374,3 +386,5 @@ A side-effecting tool (`side_effecting: true`) stamps one `idempotency_key` on t
 `POST /v1/memory/observe`, `/resolve`, `/calibrate`, and `/rebuild-index` are on this chain even when `confirm` is absent, because that HTTP path dispatches without the MCP confirm gate. `POST /v1/memory/recall` is a read and is not on this chain.
 
 Non-side-effecting tools do not write this chain. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not a new MCP tool. A hand merge with another branch that edits `src/fraggate/ledger.js`, `package.json` `test:suite`, or `src/build-bundle-digest.js` re-emits the bundle digest. `verifyChainStrict` does not walk this log.
+
+---
