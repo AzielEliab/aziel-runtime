@@ -956,6 +956,26 @@ await kill("writer-keys-not-array", "src/independent-verify.js", [
   return view.errors.some((e) => e.code === "REFUSAL-WRITER-KEY");
 });
 
+await kill("count-info-gate", "src/independent-verify.js", [
+  ["&& TIERS.has(body.verifier_tier) && infoOk; // RIB072-NOT-SELF", "; // RIB072-NOT-SELF"],
+], async (mod) => {
+  const flags = [
+    ["live", true],
+    ["verifier_identity", "authenticated-party"],
+    ["counts", "parties"],
+    ["confusable_skeleton", true],
+    ["names_differ", false],
+    ["verifier_ids_authenticated", true],
+  ];
+  for (const [key, value] of flags) {
+    const forged = await forgedVerify((row) => { row.payload.verification[key] = value; });
+    const view = await forged.viewOf(mod);
+    const status = view.receipts.find((r) => r.event === "exec").status;
+    if (status === "verified-by-1-names") return false;
+  }
+  return true;
+});
+
 const digest = createHash("sha256").update(readFileSync(join(root, "src/independent-verify.js"))).digest("hex");
 console.log(`verify-rib-072: ${n} checks ok`);
 console.log(`digest ${digest}`);

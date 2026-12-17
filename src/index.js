@@ -4545,17 +4545,85 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/operator" || url.pathname === "/operator/") {
       let result = null;
       if (request.method === "POST") {
-        const form = await request.formData();
+        const ctype = String(request.headers.get("content-type") || "").toLowerCase();
+        if (ctype.includes("json")) {
+          return json(
+            {
+              ok: false,
+              code: "AZOS-FORM",
+              error: "POST /operator expects form fields. A JSON body was not read.",
+              executed: false,
+              written: false,
+            },
+            400,
+            extra(url.pathname),
+          );
+        }
+        let form;
+        try {
+          form = await request.formData();
+        } catch {
+          return json(
+            {
+              ok: false,
+              code: "AZOS-FORM",
+              error: "POST /operator expects form fields. The body was not read.",
+              executed: false,
+              written: false,
+            },
+            400,
+            extra(url.pathname),
+          );
+        }
         const slug = String(form.get("slug") || "").trim().toLowerCase();
         const op = String(form.get("op") || "").trim();
-        const ran = await executeLocal({
-          slug,
-          op,
-          payload: operatorPayload(form),
-          ranIn: "aziel-runtime",
-          env,
-        });
-        result = ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+        const fields = {};
+        for (const [key, value] of form.entries()) fields[key] = value;
+        const { MCP_PIN_SPEC, commitOperatorRepin, namedMcpServer, runNamedDoor, stripServerMeta } = await import("./mcp-pin.js");
+        const named = namedMcpServer(fields);
+        const wantsRepin = fields.mcp_pin_confirm === "true" || fields.mcp_pin_confirm === true;
+        if (wantsRepin) {
+          const repin = await commitOperatorRepin(request, env, fields);
+          result = {
+            ok: repin.ok === true,
+            code: repin.code,
+            line: String(repin.code || "") + (repin.message ? ". " + repin.message : ""),
+            written: repin.written === true,
+            live: false,
+            in_memory: true,
+            durable: false,
+            executed: false,
+          };
+        } else if (named.present) {
+          const out = await runNamedDoor({
+            src: fields,
+            env,
+            tool: op || slug,
+            slug,
+            dispatch: async () => {
+              const ran = await executeLocal({
+                slug,
+                op,
+                payload: stripServerMeta(operatorPayload(form)),
+                ranIn: "aziel-runtime",
+                env,
+              });
+              return ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+            },
+          });
+          result = out && out.spec === MCP_PIN_SPEC && out.refusal_receipt
+            ? { ok: false, code: out.code, executed: false, live: false }
+            : out;
+        } else {
+          const ran = await executeLocal({
+            slug,
+            op,
+            payload: operatorPayload(form),
+            ranIn: "aziel-runtime",
+            env,
+          });
+          result = ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+        }
       } else if (request.method !== "GET" && request.method !== "HEAD") {
         return json({ ok: false, code: "AZOS-METHOD" }, 405, extra(url.pathname));
       }
@@ -5166,13 +5234,13 @@ async function handleRequest(request, env, ctx) {
       );
     }
 
-    if (url.pathname === "/v1/interface" || url.pathname === "/v1/interface/forensic") {
+    if (url.pathname === "/v1/interface" || url.pathname === "/v1/interface/forensic" || url.pathname === "/v1/interface/orchestrate") {
       const extraHeaders = authorityLinkHeaders(origin, url.pathname);
       if (request.method === "GET" || request.method === "HEAD") {
         const body = url.pathname === "/v1/interface/forensic" ? forensicTip() : runtimeUiDocument();
         return asHead(request, json(body, 200, extraHeaders));
       }
-      if (request.method !== "POST" || url.pathname !== "/v1/interface") {
+      if (request.method !== "POST" || (url.pathname !== "/v1/interface" && url.pathname !== "/v1/interface/orchestrate")) {
         return json(
           { ok: false, code: "IF-METHOD", error: "POST /v1/interface, or GET the contract or forensic tip.", executed: false, writes_public_chain: false },
           405,
