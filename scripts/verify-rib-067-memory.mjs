@@ -222,6 +222,128 @@ function runWriter(dir, i, env = {}, content = `body-${i}`, timeoutMs = 20_000) 
 const STRESS_TRIALS = 300;
 const STRESS_WRITERS = 3;
 
+function memoryRows(text) {
+  return text.trim().split("\n").filter((line) => line).map((line) => JSON.parse(line));
+}
+
+// Stolen seq claim after the temp file is written. The lock is still this writer's.
+// The token half of the final guard must not rename that snapshot. The live claim
+// stays through the attempts, so the write refuses and the prepared row stays out.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-claim-guard-"));
+  const { utimes } = await import("node:fs/promises");
+  const store = await openSharedMemory(dir);
+  const first = await store.write({ key: "note", content: "from-a", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(first.ok, true);
+  let sawOwnedLock = false;
+  const hooked = await openSharedMemory(dir, {
+    hooks: {
+      async beforePublish() {
+        const lockPath = join(dir, ".write.lock");
+        const claimPath = join(dir, ".write.seq.2");
+        const lock = JSON.parse(await readFile(lockPath, "utf8"));
+        const claim = JSON.parse(await readFile(claimPath, "utf8"));
+        assert.equal(claim.pid, lock.pid);
+        assert.equal(claim.nonce, lock.nonce);
+        const foreignNonce = lock.nonce === "ab".repeat(16) ? "cd".repeat(16) : "ab".repeat(16);
+        const foreign = { pid: lock.pid, nonce: foreignNonce, seq: claim.seq };
+        await writeFile(join(dir, `.write.owner.${foreignNonce}`), JSON.stringify({ pid: lock.pid, nonce: foreignNonce }));
+        await writeFile(claimPath, JSON.stringify(foreign));
+        // Age is file mtime. A day ahead keeps this live claim inside the reclaim bound
+        // for every attempt, so a slow run cannot publish by waiting the bound out.
+        const ahead = new Date(Date.now() + 86_400_000);
+        await utimes(claimPath, ahead, ahead);
+        const stillLock = JSON.parse(await readFile(lockPath, "utf8"));
+        assert.equal(stillLock.pid, lock.pid);
+        assert.equal(stillLock.nonce, lock.nonce);
+        assert.notEqual(JSON.parse(await readFile(claimPath, "utf8")).nonce, lock.nonce);
+        sawOwnedLock = true;
+      },
+    },
+  });
+  const second = await hooked.write({ key: "note", content: "from-b", writer_agent_id: "agent-b", written_at: B });
+  assert.equal(sawOwnedLock, true);
+  assert.equal(second.ok, false, JSON.stringify(second));
+  assert.equal(second.written, false);
+  assert.equal(second.code, "MEM-TIP-CONFLICT");
+  const text = await readFile(join(dir, SHARED_MEMORY_FILE), "utf8");
+  const rows = memoryRows(text);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].content, "from-a");
+  assert.equal(rows[0].hash, first.row.hash);
+  assert.equal(rows.some((row) => row.content === "from-b"), false);
+  assert.equal(new Set(rows.map((row) => row.seq)).size, rows.length);
+  const verdict = await store.verify();
+  assert.equal(verdict.ok, true, JSON.stringify(verdict.failures));
+  assert.equal(verdict.rows, 1);
+  n++;
+}
+
+// Tip moved after the temp file is written. The seq claim is still this writer's.
+// The tip half of the final guard must not rename that snapshot over the injected row.
+// The retry appends after the injected row: no lost row, no duplicate seq.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-tip-guard-"));
+  const store = await openSharedMemory(dir);
+  const first = await store.write({ key: "note", content: "from-a", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(first.ok, true);
+  let injectedHash = null;
+  let calls = 0;
+  const hooked = await openSharedMemory(dir, {
+    hooks: {
+      async beforePublish() {
+        calls += 1;
+        if (calls !== 1) return;
+        const file = join(dir, SHARED_MEMORY_FILE);
+        const rows = memoryRows(await readFile(file, "utf8"));
+        const prev = rows[rows.length - 1];
+        const injected = rehash({
+          ...prev,
+          seq: prev.seq + 1,
+          key: "side",
+          content: "injected-tip",
+          content_hash: sha("injected-tip"),
+          prev_hash: prev.hash,
+          supersedes: null,
+          names_only: false,
+          writer_agent_id: "agent-c",
+          written_at: B,
+        });
+        injectedHash = injected.hash;
+        await writeFile(file, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n${JSON.stringify(injected)}\n`);
+        const claim = JSON.parse(await readFile(join(dir, ".write.seq.2"), "utf8"));
+        const lock = JSON.parse(await readFile(join(dir, ".write.lock"), "utf8"));
+        assert.equal(claim.pid, lock.pid);
+        assert.equal(claim.nonce, lock.nonce);
+      },
+    },
+  });
+  const second = await hooked.write({ key: "note", content: "from-b", writer_agent_id: "agent-b", written_at: B });
+  assert.equal(calls, 2, `publish hook ran ${calls} times`);
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.equal(second.written, true);
+  assert.equal(second.appended, true);
+  assert.equal(second.row.seq, 3);
+  assert.equal(second.row.prev_hash, injectedHash);
+  assert.equal(second.row.supersedes, `supersedes:${first.row.hash}`);
+  const text = await readFile(join(dir, SHARED_MEMORY_FILE), "utf8");
+  const rows = memoryRows(text);
+  assert.equal(rows.filter((row) => row.content === "from-a").length, 1);
+  assert.equal(rows.filter((row) => row.content === "injected-tip").length, 1);
+  assert.equal(rows.filter((row) => row.content === "from-b").length, 1);
+  assert.equal(rows[0].hash, first.row.hash);
+  assert.equal(rows[1].hash, injectedHash);
+  assert.equal(rows[1].seq, 2);
+  assert.equal(rows[2].seq, 3);
+  assert.equal(rows[2].prev_hash, injectedHash);
+  assert.deepEqual(rows.map((row) => row.seq), [1, 2, 3]);
+  assert.equal(new Set(rows.map((row) => row.seq)).size, rows.length);
+  const verdict = await store.verify();
+  assert.equal(verdict.ok, true, JSON.stringify(verdict.failures));
+  assert.equal(verdict.rows, 3);
+  n++;
+}
+
 // Agent B overwrites agent A. A's row stays, and B's row names it.
 {
   const dir = await mkdtemp(join(tmpdir(), "rib067-"));
