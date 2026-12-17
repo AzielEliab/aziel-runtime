@@ -13,6 +13,7 @@ import { anchorRefNow } from "../anchor.js";
 import { callMetaLedgerFields } from "../receipt-guard.js";
 import { checkServerDrift } from "../server-provenance.js";
 import { checkModelVersion } from "../model-provenance.js";
+import { intentOutcomeAnchor, intentOutcomeReceipts, verifyIntentOutcomes } from "../intent-outcome.js";
 import { latticeDocumentHash, latticeTips, planLattice } from "../dual-lattice.js";
 
 export const LEDGER_KIND = "aziel-runtime.fraggate.ledger";
@@ -155,7 +156,7 @@ export async function composeLedgerEntry(record, { seq, prev, latticeTips = null
     at: (record && record.at) || new Date().toISOString(),
   };
   // Additive optional fields (2.0 additive-only): absent on old rows, so old hashes are unchanged.
-  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding"]) {
+  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding", "risk_tier", "cost_incurring", "harness_fingerprint", "harness_stored", "harness_label", "mcp_pin_receipt"]) {
     if (record && record[key] != null) body[key] = record[key];
   }
   if (latticeTips) {
@@ -273,6 +274,19 @@ export async function appendLedger(record, second = isolateLedger) {
     // AZRT-GOAL-LINK-1.0 / AZRT-CONTEXT-HASH-1.0 / AZRT-SCHEMA-PIN-1.0: current call's additive fields.
     const meta = callMetaLedgerFields();
     for (const [k, v] of Object.entries(meta)) if (record[k] == null) record = { ...record, [k]: v };
+    record = { ...record };
+    const { stripCaseVariantExtras } = await import("../harness-fingerprint.js");
+    stripCaseVariantExtras(record);
+    // RIB-071: stamp only when this isolate has registered inputs. A caller field is dropped.
+    // composeLedgerEntry stays additive: a record without the field keeps its old hash.
+    // model_id on the fingerprint is the harness self-report, not this record's model_id.
+    const { attachHarnessFingerprint } = await import("../harness-fingerprint.js");
+    const stamped = { ...record };
+    delete stamped.harness_fingerprint;
+    delete stamped.harness_stored;
+    delete stamped.harness_label;
+    await attachHarnessFingerprint(stamped, { harness_version: null });
+    record = stamped;
   }
   if (isLedgerSnapshot(second) && second !== isolateLedger) {
     return appendToSnapshot(record, second);
@@ -320,8 +334,14 @@ export async function verifyLedger(ledger = isolateLedger) {
   const server_drift = checkServerDrift(rows);
   // RIB-068: version change under one requested alias. Rows with no model fields are skipped.
   const model_provenance = await checkModelVersion(rows);
+  // RIB-070: intent with no linked outcome after the timeout window. An empty chain does not fail this ledger.
+  const intent_outcome = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
+  // RIB-071: recomputes the harness fingerprint when the prompt or schema was stored.
+  const { checkHarnessFingerprints, harnessAdvisorySummary } = await import("../harness-fingerprint.js");
+  const harness_fingerprint = await checkHarnessFingerprints(rows);
+  const harness_summary = harnessAdvisorySummary(harness_fingerprint);
   return {
-    ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false,
+    ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && intent_outcome.ok !== false && harness_fingerprint.ok !== false,
     server_drift_status: server_drift.status,
     server_drift_note: server_drift.note,
     breaks,
@@ -330,5 +350,10 @@ export async function verifyLedger(ledger = isolateLedger) {
     model_provenance_status: model_provenance.status,
     model_provenance_note: model_provenance.note,
     model_provenance,
+    intent_outcome_status: intent_outcome.status,
+    intent_outcome_note: intent_outcome.note,
+    intent_outcome,
+    harness_fingerprint,
+    ...harness_summary,
   };
 }

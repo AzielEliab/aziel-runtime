@@ -38,6 +38,7 @@ import {
 } from "./ai-desks.js";
 import { LIVE_LIBRARY_INDEX } from "./engines/aziel-corpus/tip-pack.js";
 import { LIVE_OPS } from "./fraggate/registry.js";
+import { MCP_PIN_SPEC, runNamedDoor, serverNameFields } from "./mcp-pin.js";
 import {
   appendActReceipt,
   fetchCorpusTip,
@@ -405,8 +406,14 @@ function meshAwarenessBody() {
   });
 }
 
-async function remember(call, status, requestSentence, outputSentence, link, sealed) {
-  if (ledger.length >= INTERFACE_LEDGER_CAP) {
+function ledgerCap(env) {
+  const n = Number(env && env.INTERFACE_LEDGER_CAP);
+  if (Number.isFinite(n) && n >= 1 && n <= 1_000_000) return Math.floor(n);
+  return INTERFACE_LEDGER_CAP;
+}
+
+async function remember(call, status, requestSentence, outputSentence, link, sealed, env) {
+  if (ledger.length >= ledgerCap(env)) {
     return { ok: false, code: "IF-LEDGER-FULL", error: "Interface audit ledger is full. Nothing was dropped or rewritten." };
   }
   const previous = ledger.length ? ledger[ledger.length - 1].hash : ZERO_HASH;
@@ -533,7 +540,7 @@ async function finishAdaptive(done, env) {
 }
 
 async function finish(call, status, link, requestSentence, outputSentence, body, opts, sealed) {
-  const kept = await remember(call, status, requestSentence, outputSentence, link, sealed);
+  const kept = await remember(call, status, requestSentence, outputSentence, link, sealed, opts && opts.env);
   if (!kept.ok) return fail(503, kept.code, kept.error);
   let published = false;
   let appendRefuse = null;
@@ -837,7 +844,7 @@ async function handleMeshRoute(call, input, link, opts) {
   const decision = routeMesh({
     question: meshQuestionOf(input),
     catalog,
-    confirm: isTruthyFlag(input.confirm),
+    confirm: input.confirm === true,
     dry_run: isTruthyFlag(input.dry_run),
     payload: input.payload && typeof input.payload === "object" && !Array.isArray(input.payload) ? input.payload : null,
   });
@@ -893,7 +900,8 @@ async function handleMeshRoute(call, input, link, opts) {
       slug: decision.slug,
       op: decision.op,
       payload: decision.payload,
-      confirm: true,
+      ...serverNameFields(input),
+      confirm: input.confirm === true,
       request_id: link.request_id,
       attempt_n: link.attempt_n,
       parent_receipt_id: link.parent_receipt_id,
@@ -943,6 +951,22 @@ async function handleMeshRoute(call, input, link, opts) {
 export async function orchestrate(input, opts = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return fail(400, "IF-BAD-INPUT", "Body must be a JSON object.");
+  }
+  const namedPin = await runNamedDoor({
+    src: input,
+    env: opts.env || null,
+    tool: typeof input.op === "string" ? input.op : "interface",
+    slug: typeof input.slug === "string" ? input.slug : "interface",
+    dispatch: async () => ({ pin_ok: true }),
+  });
+  if (namedPin && namedPin.spec === MCP_PIN_SPEC && namedPin.refusal_receipt) {
+    return fail(409, namedPin.code, namedPin.message, {
+      executed: false,
+      written: false,
+      expected_hash: namedPin.expected_hash ?? null,
+      observed_hash: namedPin.observed_hash ?? null,
+      refusal_receipt: namedPin.refusal_receipt,
+    });
   }
   const secret = walkSecrets(input);
   if (secret) {
@@ -1053,6 +1077,19 @@ export async function orchestrate(input, opts = {}) {
   }
 
   if (SOT_CALLS.includes(call)) {
+    if (call === "mesh_sot_sync") {
+      const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
+      const decision = assessCall({
+        name: "fraggate_call",
+        args: { slug: "mesh", op: "sot-sync", confirm: input.confirm === true, dry_run: input.dry_run === true },
+        request: opts.request,
+        env: opts.env,
+      });
+      if (decision.ok === false) {
+        const refused = scopeRefuseEnvelope(decision);
+        return fail(400, decision.code, refused.message, { call, ...refused });
+      }
+    }
     const env = { ...(opts.env || {}) };
     if (typeof opts.fetchImpl === "function") env.sotFetch = opts.fetchImpl;
     const mesh = await runMeshOp(call, { ...input, origin: input.origin }, env);
@@ -1232,6 +1269,8 @@ export async function orchestrate(input, opts = {}) {
       slug: dispatchPlan.slug,
       op: dispatchPlan.op,
       payload,
+      ...serverNameFields(input),
+      confirm: input.confirm === true,
       request_id: link.request_id,
       attempt_n: link.attempt_n,
       parent_receipt_id: link.parent_receipt_id,

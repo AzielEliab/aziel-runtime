@@ -11,7 +11,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  * SPDX-License-Identifier: Apache-2.0
  */
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LATTICE_GENESIS, isHex64, latticeDocumentHash, planLattice, verifyLattice } from "./dual-lattice.js";
@@ -76,6 +76,16 @@ const NAME_RE = /\b\p{Lu}[\p{Ll}\p{M}]{1,}[ \t]+\p{Lu}[\p{Ll}\p{M}]{1,}\b/gu;
 const CAPS_NAME_RE = /\b[A-Z]{2,}(?:[ \t]+[A-Z]{2,})+\b/g;
 const CUE_NAME_RE = /\b(?:my name is|name is)\s+[a-z]{2,}(?:\s+[a-z]{2,})+/i;
 const DOTTED_RE = /\b[\p{L}]{3,}\.[\p{L}]{3,}\b/gu;
+const MARKER_EDGE = /[A-Za-z0-9_.-]/;
+const PRIVATE_FACT_RE = [
+  PEM_RE,
+  STREET_RE,
+  /home address\s*:\s*\S/i,
+  /legal name\s*:\s*\S/i,
+  /"legal_name"\s*:\s*"/i,
+  /"home_address"\s*:\s*"/i,
+  /\b(private[_ -]?key|mnemonic|seed phrase)\b/i,
+];
 const ALLOWED_PHRASES = new Set([
   "aziel eliab", "aziel elroi", "elroi eliab", "digital guardian", "lamb lens", "software heritage",
   "primary secondary", "dual lock", "domain key", "paid satellite", "pull request", "reviewed pull",
@@ -102,6 +112,32 @@ const KNOWN_KEYS = new Set([
   "slots", "spec", "spend", "status", "succession", "systemic_auditor", "test", "threshold", "threats", "url", "version",
   "wired", "without_owner_ok",
 ]);
+const ROOT_KEYS = new Set(["spec", "status", "live", "author", "public_identity", "aka", "legal_name_published", "home_address_published", "single_heir", "actions", "threshold", "guardian", "lamb_lens", "identity", "spend", "cap7", "nothing_live_without_code", "succession", "lattice", "fork", "interop", "ensemble", "threats"]);
+const THRESHOLD_KEYS = new Set(["status", "live", "m", "n", "holds_keys", "slots"]);
+const SLOT_KEYS = new Set(["role", "kind", "filled", "holds_all"]);
+const GUARDIAN_KEYS = new Set(["id", "status", "live", "can_disable", "always_on", "off_switch", "audits_others", "scope", "code", "marker", "test", "systemic_auditor"]);
+const STATUS_LIVE_KEYS = new Set(["status", "live"]);
+const LAMB_KEYS = new Set(["status", "live", "order", "constitution_string", "code", "marker", "test"]);
+const IDENTITY_KEYS = new Set(["status", "live", "public_identity", "legal_name_published", "home_address_published", "code", "marker", "test"]);
+const SPEND_KEYS = new Set(["status", "live", "without_owner_ok", "owner_ok_path", "paid_satellite", "spend", "code", "marker", "test"]);
+const CAP7_KEYS = new Set(["status", "live", "is_icann", "public_icann", "public_icann_registrar", "code", "marker", "test"]);
+const IMPLEMENTED_KEYS = new Set(["status", "live", "code", "marker", "test"]);
+const SUCCESSION_KEYS = new Set(["status", "live", "lapse_days", "reversible", "activation", "arithmetic"]);
+const ARITHMETIC_KEYS = new Set(["status", "live", "authority_moved", "code", "marker", "test"]);
+const LATTICE_KEYS = new Set(["spec", "primary", "secondary", "local_receipt", "corpus_append"]);
+const LOCAL_RECEIPT_KEYS = new Set(["status", "live", "spec", "public_append", "code", "marker", "test"]);
+const CORPUS_KEYS = new Set(["status", "live", "public_append"]);
+const FORK_KEYS = new Set(["status", "live", "mirrors"]);
+const MIRROR_KEYS = new Set(["id", "url", "listing", "deposited_by_this_spec", "full_source"]);
+const INTEROP_KEYS = new Set(["status", "live", "external_is_untrusted", "external_may_write_constitution", "external_may_mark_live", "network_call", "public_append", "code", "marker", "test", "remote_session"]);
+const ENSEMBLE_KEYS = new Set(["status", "live", "majority_vote", "human_review_on_disagreement", "require_local", "require_distinct_makers", "real_adapters_live", "paid_calls", "runnable", "public_append", "code", "marker", "test", "adapters_not_live", "adapters"]);
+const THREAT_KEYS = new Set(["id", "live"]);
+const ACTOR_KEYS = new Set(["id", "kind"]);
+const STEWARD_BODY_KEYS = new Set(["spec", "action", "actor", "witnesses", "detail", "prev_hash", "at", "author", "identity", "public_append", "live", "authority_moved", "activation", "signatures_checked", "quorum"]);
+const INTEROP_BODY_KEYS = new Set(["spec", "peer", "direction", "payload_hash", "trust", "constitution_write", "live_mark", "refused", "code", "applied", "prev_hash", "at", "author", "identity", "public_append", "live"]);
+const MODEL_BODY_KEYS = new Set(["spec", "model", "input_hash", "output_hash", "adapter", "calls_network", "prev_hash", "at", "author", "identity", "public_append", "live"]);
+const MODEL_KEYS = new Set(["id", "version", "maker", "local"]);
+const OUTCOME_BODY_KEYS = new Set(["spec", "input_hash", "run_hashes", "agreement", "disagreement", "human_review", "decision", "majority_vote", "outcome_hash", "prev_hash", "at", "author", "identity", "public_append", "live"]);
 
 export class StewardError extends Error {
   constructor(code, message) {
@@ -135,17 +171,44 @@ function absPath(root, rel) {
   return abs;
 }
 
-function defaultExists(root, rel) {
+function openInside(root, rel) {
+  const abs = absPath(root, rel);
+  let st;
   try {
-    return statSync(absPath(root, rel)).isFile();
+    st = lstatSync(abs);
   } catch (err) {
     if (err instanceof StewardError) throw err;
-    return false;
+    return null;
   }
+  if (st.isSymbolicLink()) {
+    throw new StewardError("STEWARD-PATH", "A constitution path is not a symlink.");
+  }
+  let realRoot;
+  let real;
+  try {
+    realRoot = realpathSync(root);
+    real = realpathSync(abs);
+  } catch (err) {
+    if (err instanceof StewardError) throw err;
+    return null;
+  }
+  if (real !== realRoot && !real.startsWith(realRoot + sep)) {
+    throw new StewardError("STEWARD-PATH", "A constitution path stays inside the repo.");
+  }
+  return { abs, isFile: st.isFile() };
+}
+
+function defaultExists(root, rel) {
+  const opened = openInside(root, rel);
+  return Boolean(opened && opened.isFile);
 }
 
 function defaultRead(root, rel) {
-  return readFileSync(absPath(root, rel), "utf8");
+  const opened = openInside(root, rel);
+  if (!opened || !opened.isFile) {
+    throw new StewardError("STEWARD-PATH", "A constitution path stays inside the repo.");
+  }
+  return readFileSync(opened.abs, "utf8");
 }
 
 function sameOrder(order) {
@@ -183,7 +246,7 @@ function checkStatus(value, root, opts, isRoot) {
     const readText = opts.readText || defaultRead;
     if (!exists(root, code)) throw new StewardError("STEWARD-LIVE-CODE-MISSING", `Missing code file ${code}.`);
     if (!exists(root, test)) throw new StewardError("STEWARD-LIVE-TEST-MISSING", `Missing test file ${test}.`);
-    if (!markerInCode(readText(root, code), value.marker)) {
+    if (!markerPresent(stripJsComments(readText(root, code)), value.marker)) {
       throw new StewardError("STEWARD-LIVE-MARKER-MISSING", `Code file ${code} does not contain the marker for this live entry.`);
     }
   }
@@ -198,9 +261,6 @@ function walk(value, root, opts, isRoot) {
   for (const [key, child] of Object.entries(value)) {
     if (forbiddenKey(key) && child != null) {
       throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The constitution stores no legal name, home address, key, or signature.");
-    }
-    if (!KNOWN_KEYS.has(key)) {
-      throw new StewardError("STEWARD-SHAPE", "The constitution allows a fixed set of keys.");
     }
     if (typeof child === "string") {
       const hit = scanIdentity(child);
@@ -263,7 +323,79 @@ function validateAdapters(doc) {
   }
 }
 
+function markerPresent(text, marker) {
+  if (typeof text !== "string" || typeof marker !== "string" || marker.length === 0) return false;
+  let from = 0;
+  while (from <= text.length - marker.length) {
+    const at = text.indexOf(marker, from);
+    if (at < 0) return false;
+    const before = at > 0 ? text[at - 1] : "";
+    const after = at + marker.length < text.length ? text[at + marker.length] : "";
+    if (!MARKER_EDGE.test(before) && !MARKER_EDGE.test(after)) return true;
+    from = at + 1;
+  }
+  return false;
+}
+
+function hasPrivateFact(text) {
+  return typeof text === "string" && PRIVATE_FACT_RE.some((re) => re.test(text));
+}
+
+function assertClosed(obj, allowed) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw new StewardError("STEWARD-SCHEMA", "The constitution schema rejects extra keys.");
+  }
+  for (const key of Object.keys(obj)) {
+    if (FORBIDDEN_KEYS.has(key) && obj[key] != null) {
+      throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The constitution stores no legal name, home address, key, or signature.");
+    }
+    if (!allowed.has(key)) {
+      throw new StewardError("STEWARD-SCHEMA", "The constitution schema rejects extra keys.");
+    }
+  }
+}
+
+function closeIf(obj, allowed) {
+  if (obj == null) return;
+  assertClosed(obj, allowed);
+}
+
+function closeDocument(doc) {
+  assertClosed(doc, ROOT_KEYS);
+  closeIf(doc.threshold, THRESHOLD_KEYS);
+  if (Array.isArray(doc.threshold && doc.threshold.slots)) {
+    for (const slot of doc.threshold.slots) closeIf(slot, SLOT_KEYS);
+  }
+  closeIf(doc.guardian, GUARDIAN_KEYS);
+  closeIf(doc.guardian && doc.guardian.systemic_auditor, STATUS_LIVE_KEYS);
+  closeIf(doc.lamb_lens, LAMB_KEYS);
+  closeIf(doc.identity, IDENTITY_KEYS);
+  closeIf(doc.spend, SPEND_KEYS);
+  closeIf(doc.cap7, CAP7_KEYS);
+  closeIf(doc.nothing_live_without_code, IMPLEMENTED_KEYS);
+  closeIf(doc.succession, SUCCESSION_KEYS);
+  closeIf(doc.succession && doc.succession.arithmetic, ARITHMETIC_KEYS);
+  closeIf(doc.lattice, LATTICE_KEYS);
+  closeIf(doc.lattice && doc.lattice.local_receipt, LOCAL_RECEIPT_KEYS);
+  closeIf(doc.lattice && doc.lattice.corpus_append, CORPUS_KEYS);
+  closeIf(doc.fork, FORK_KEYS);
+  if (Array.isArray(doc.fork && doc.fork.mirrors)) {
+    for (const mirror of doc.fork.mirrors) closeIf(mirror, MIRROR_KEYS);
+  }
+  closeIf(doc.interop, INTEROP_KEYS);
+  closeIf(doc.interop && doc.interop.remote_session, STATUS_LIVE_KEYS);
+  closeIf(doc.ensemble, ENSEMBLE_KEYS);
+  closeIf(doc.ensemble && doc.ensemble.adapters_not_live, IMPLEMENTED_KEYS);
+  if (Array.isArray(doc.ensemble && doc.ensemble.adapters)) {
+    for (const adapter of doc.ensemble.adapters) closeIf(adapter, new Set(ADAPTER_KEYS));
+  }
+  if (Array.isArray(doc.threats)) {
+    for (const threat of doc.threats) closeIf(threat, THREAT_KEYS);
+  }
+}
+
 function validateKnown(doc) {
+  closeDocument(doc);
   const guardian = doc.guardian;
   if (!guardian || guardian.can_disable !== false || guardian.always_on !== true || guardian.off_switch !== false || guardian.audits_others !== false || guardian.scope !== "this-machine") {
     throw new StewardError("STEWARD-GUARDIAN", "The Guardian stays on and audits this machine.");
@@ -403,11 +535,10 @@ export function evaluateLapse(input) {
   if (!Number.isInteger(lapse_days) || lapse_days < 1 || lapse_days > 3660) {
     throw new StewardError("STEWARD-LAPSE-RANGE", "Lapse days are an integer from 1 to 3660. Nothing was activated.");
   }
-  const last = Date.parse(last_checkin);
-  const at = Date.parse(now);
-  if (!Number.isFinite(last) || !Number.isFinite(at)) {
-    throw new StewardError("STEWARD-LAPSE-TIME", "Liveness times are ISO-8601. Nothing was activated.");
-  }
+  const lastAt = assertIsoUtc(last_checkin, "STEWARD-LAPSE-TIME", "Liveness times are ISO-8601 UTC. Nothing was activated.");
+  const nowAt = assertIsoUtc(now, "STEWARD-LAPSE-TIME", "Liveness times are ISO-8601 UTC. Nothing was activated.");
+  const last = Date.parse(lastAt);
+  const at = Date.parse(nowAt);
   return {
     spec: "STEWARDSHIP-1.0",
     lapsed: at - last >= lapse_days * 86400000,
@@ -506,7 +637,10 @@ export function scanIdentity(text) {
 }
 
 function refuseCustody(value, depth = 0) {
-  if (depth > 6 || value == null) return;
+  if (value == null) return;
+  if (depth > 6) {
+    throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The custody walk stops at a fixed depth. Nothing was sealed.");
+  }
   if (typeof value === "string") {
     const hit = scanIdentity(value);
     if (hit) throw new StewardError(hit, "A free-text field holds a name, address, phone, or email. Nothing was sealed.");
@@ -542,15 +676,32 @@ function oneLine(text) {
   return detail;
 }
 
-function timeOk(at) {
-  if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) {
-    throw new StewardError("STEWARD-TIME", "The receipt time is ISO-8601. Nothing was sealed.");
-  }
+const ISO_UTC_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/;
+
+function assertIsoUtc(at, code, message) {
+  if (typeof at !== "string" || !ISO_UTC_RE.test(at)) throw new StewardError(code, message);
+  const ms = Date.parse(at);
+  if (!Number.isFinite(ms)) throw new StewardError(code, message);
+  const match = at.match(ISO_UTC_RE);
+  const frac = match[7] ? match[7].padEnd(3, "0").slice(0, 3) : "000";
+  const canonical = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}.${frac}Z`;
+  if (new Date(ms).toISOString() !== canonical) throw new StewardError(code, message);
   return at;
 }
 
+function timeOk(at) {
+  return assertIsoUtc(at, "STEWARD-TIME", "The receipt time is ISO-8601 UTC. Nothing was sealed.");
+}
+
+function assertExactKeys(obj, allowed, code, message) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new StewardError(code, message);
+  const keys = Object.keys(obj);
+  if (keys.length !== allowed.size || keys.some((key) => !allowed.has(key))) throw new StewardError(code, message);
+}
+
 function actorOk(actor) {
-  if (!actor || (actor.kind !== "human" && actor.kind !== "bot") || !HANDLE_RE.test(String(actor.id || ""))) {
+  assertExactKeys(actor, ACTOR_KEYS, "STEWARD-ACTOR", "An actor id is a short handle for a human or a bot. A legal name is not stored.");
+  if ((actor.kind !== "human" && actor.kind !== "bot") || !HANDLE_RE.test(String(actor.id || ""))) {
     throw new StewardError("STEWARD-ACTOR", "An actor id is a short handle for a human or a bot. A legal name is not stored.");
   }
   return { id: actor.id, kind: actor.kind };
@@ -620,33 +771,50 @@ async function sealStewardActionBody(input, tips) {
   return sealLattice(STEWARD_RECEIPT_SPEC, body, tips);
 }
 
-function wantsRuleChange(value, depth) {
-  if (depth > 8) return true;
-  if (value == null || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some((item) => wantsRuleChange(item, depth + 1));
-  for (const [key, child] of Object.entries(value)) {
-    const folded = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if ((folded === "live" || folded === "marklive") && (child === true || String(child).toLowerCase() === "true")) return true;
-    if ((folded === "constitution" || folded === "rules" || folded === "invariants") && child != null) return true;
-    if (folded === "status" && typeof child === "string" && /^(implemented|live)$/i.test(child)) return true;
+function scanEnvelope(root) {
+  const stack = [{ value: root, depth: 0 }];
+  const seen = new Set();
+  while (stack.length) {
+    const { value, depth } = stack.pop();
+    if (depth > 8) return "depth";
+    if (value == null || typeof value !== "object") continue;
+    if (seen.has(value)) return "depth";
+    seen.add(value);
+    const entries = Array.isArray(value) ? value.map((item) => ["", item]) : Object.entries(value);
+    for (const [key, child] of entries) {
+      if (!Array.isArray(value)) {
+        const folded = String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
+        const textTrue = typeof child === "string" && child.toLowerCase() === "true";
+        if ((folded === "live" || folded === "marklive") && (child === true || textTrue)) return "rule";
+        if (folded === "marklive" && typeof child === "string" && child !== "") return "rule";
+        if ((folded === "constitution" || folded === "rules" || folded === "invariants") && child != null) return "rule";
+        if (folded === "status" && typeof child === "string" && /^(implemented|live)$/i.test(child)) return "rule";
+      }
+      if (child && typeof child === "object") stack.push({ value: child, depth: depth + 1 });
+    }
   }
-  return Object.values(value).some((item) => wantsRuleChange(item, depth + 1));
+  return null;
 }
 
+
 export function inspectExternal(envelope) {
-  const refused = wantsRuleChange(envelope);
+  const found = scanEnvelope(envelope);
+  const refused = found != null;
   return {
     trust: "untrusted",
     constitution_write: false,
     live_mark: false,
     refused,
     applied: false,
-    code: refused ? "STEWARD-INTEROP-UNTRUSTED" : "STEWARD-INTEROP-DATA",
+    code: found === "depth" ? "STEWARD-INTEROP-DEPTH" : refused ? "STEWARD-INTEROP-UNTRUSTED" : "STEWARD-INTEROP-DATA",
   };
 }
 
 export async function sealInteropExchange(input, tips) {
   const src = input && typeof input === "object" ? input : {};
+  if (src.envelope && typeof src.envelope === "object" && scanEnvelope(src.envelope) === "depth") {
+    throw new StewardError("STEWARD-INTEROP-DEPTH", "The envelope is deeper than this slice will read. Nothing was sealed.");
+  }
   refuseCustody(src);
   if (!HANDLE_RE.test(String(src.peer || ""))) {
     throw new StewardError("STEWARD-ACTOR", "A peer id is a short handle. A legal name is not stored.");
@@ -808,13 +976,6 @@ export async function runEnsemble({ task, models, at, tips }) {
   };
 }
 
-const STEWARD_BODY_KEYS = new Set(["spec", "action", "actor", "witnesses", "detail", "prev_hash", "at", "author", "identity", "public_append", "live", "authority_moved", "activation", "signatures_checked", "quorum"]);
-const ACTOR_KEYS = new Set(["id", "kind"]);
-const INTEROP_BODY_KEYS = new Set(["spec", "peer", "direction", "payload_hash", "trust", "constitution_write", "live_mark", "refused", "code", "applied", "prev_hash", "at", "author", "identity", "public_append", "live"]);
-const MODEL_BODY_KEYS = new Set(["spec", "model", "input_hash", "output_hash", "adapter", "calls_network", "prev_hash", "at", "author", "identity", "public_append", "live"]);
-const MODEL_KEYS = new Set(["id", "version", "maker", "local"]);
-const OUTCOME_BODY_KEYS = new Set(["spec", "input_hash", "run_hashes", "agreement", "disagreement", "human_review", "decision", "majority_vote", "outcome_hash", "prev_hash", "at", "author", "identity", "public_append", "live"]);
-
 function forbiddenKey(key) {
   const folded = String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
   if (FORBIDDEN_KEYS.has(key)) return true;
@@ -841,7 +1002,6 @@ function recheckBody(body) {
   else if (body.spec === INTEROP_SPEC) assertKeys(body, INTEROP_BODY_KEYS);
   else if (body.spec === MODEL_RUN_SPEC) assertKeys(body, MODEL_BODY_KEYS);
   else if (body.spec === ENSEMBLE_OUTCOME_SPEC) assertKeys(body, OUTCOME_BODY_KEYS);
-  if (body.actor) assertKeys(body.actor, ACTOR_KEYS);
   if (body.model) assertKeys(body.model, MODEL_KEYS);
   timeOk(body.at);
   if (!isHex64(body.prev_hash)) throw new StewardError("STEWARD-PREV", "prev_hash is 64 hex characters.");
@@ -870,8 +1030,7 @@ function recheckBody(body) {
     if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.some((hash) => !isHex64(hash))) {
       throw new StewardError("STEWARD-PREV", "The outcome names 64-hex receipt hashes.");
     }
-  }
-}
+  }}
 
 export async function verifyStewardReceipt(row) {
   if (!row || !RECEIPT_SPECS.has(row.spec) || row.spec !== row.body?.spec || row.live !== false || row.public_append !== false) {
@@ -924,6 +1083,13 @@ export async function verifyStewardChain(rows) {
 
 export async function verifyEnsembleBundle(rows) {
   if (!Array.isArray(rows) || rows.length < 2) return { ok: false, reason: "empty" };
+  const outcomeIndexes = [];
+  rows.forEach((row, index) => {
+    if (row && row.spec === ENSEMBLE_OUTCOME_SPEC) outcomeIndexes.push(index);
+  });
+  if (outcomeIndexes.length !== 1 || outcomeIndexes[0] !== rows.length - 1) {
+    return { ok: false, reason: "outcome-order" };
+  }
   const outcome = rows[rows.length - 1];
   const prior = rows.slice(0, -1);
   if (outcome?.spec === ENSEMBLE_OUTCOME_SPEC && prior.every((row) => row?.spec === MODEL_RUN_SPEC)) {
@@ -943,7 +1109,7 @@ export async function verifyEnsembleBundle(rows) {
   const chain = await verifyStewardChain(rows);
   if (!chain.ok) return chain;
   if (outcome.spec !== ENSEMBLE_OUTCOME_SPEC) return { ok: false, reason: "outcome-spec" };
-  if (prior.length < 2 || outcome.body.run_hashes.length !== prior.length) return { ok: false, reason: "run-count" };
+  if (prior.length < 2 || !Array.isArray(outcome.body?.run_hashes) || outcome.body.run_hashes.length !== prior.length) return { ok: false, reason: "run-count" };
   for (let i = 0; i < prior.length; i += 1) {
     if (prior[i].spec !== MODEL_RUN_SPEC || outcome.body.run_hashes[i] !== prior[i].hash) {
       return { ok: false, reason: "run-ref" };

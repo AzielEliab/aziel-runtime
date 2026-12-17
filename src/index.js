@@ -36,8 +36,13 @@
  * GET  /.well-known/llms.txt  alias of /llms.txt
  * GET  /adopt.json            compact AI adopt card (suite tip, first call, client class ids)
  * GET  /openapi/adopt-actions.json  slim Actions OpenAPI (Softwares, fraggate call, skill, health)
+ * GET  /connect               paste-this-URL page for ChatGPT, Claude, Grok, Gemini, Cursor, VS Code, LM Studio
  * GET  /install/cursor.json   Cursor remote MCP paste snippet
  * GET  /install/claude-desktop.json  Claude Desktop remote MCP paste snippet
+ * GET  /install/vscode.json   VS Code .vscode/mcp.json snippet (type http)
+ * GET  /install/lmstudio.json LM Studio mcp.json snippet
+ * GET  /install/chatgpt.md    ChatGPT custom MCP steps, plus GPT Actions as the second option
+ * GET  /server.json           official MCP registry file, only when it matches this origin's server card
  * GET  /v1/clients.json       client class → transport → snippet matrix
  * GET  /mcp.json              alias of the MCP server card
  * GET  /glama.json            in-repo glama.json (withheld if a UUID or DOI appears)
@@ -122,7 +127,10 @@
  * CORS *. Apache-2.0. Forks welcome.
  * Author: Aziel Eliab. Identity is Aziel Eliab only. Do not invent DOIs.
  */
+import { installLogRedaction } from "./run-observability.js";
 import { arkFirewall } from "./account/firewall.js";
+
+installLogRedaction();
 import { signinHelperHtml, SIGNIN_HELPER_HEADERS } from "./account/signin-helper.js";
 import { tokensCss } from "./lockstep/tokens-css.js";
 import { DESIGN_TOKENS } from "./lockstep/design-tokens.js";
@@ -230,6 +238,7 @@ import {
   tokenPresentedInQuery,
   stripLegClientIpOnPublicIngress,
 } from "./production.js";
+import { routePath } from "./route-path.js";
 import { applySecurityHeaders, securityHeaders } from "./security-headers.js";
 import { durabilityLabels, productionBindCite } from "./durability-labels.js";
 import { RateQuota, doorRateLimitDecision } from "./rate-quota.js";
@@ -268,7 +277,9 @@ import {
   hallucRefuse,
   mcpCallPayload,
   mcpInitializeInstructions,
+  previewFraggateCall,
   registryFor,
+  sanitizePreviewArgs,
   wrapFraggateEnvelope,
 } from "./mcp-surface.js";
 import {
@@ -281,7 +292,15 @@ import { adoptCard, llmsBodyCanonical } from "./adopt-card.js";
 import { INDEXNOW_KEY_PATH, INDEXNOW_WELL_KNOWN_PATH, indexNowKeyBody, indexNowLlmsLines, isIndexNowKeyPath } from "./indexnow.js";
 import { clientMatrix } from "./client-matrix.js";
 import { cachedUses, statsFloorFor, STATS_CAP_CODE, STATS_FLOOR_UNAVAILABLE } from "./stats-cache.js";
-import { claudeDesktopInstallSnippet, cursorInstallSnippet } from "./install-snippets.js";
+import {
+  chatgptInstallMarkdown,
+  claudeDesktopInstallSnippet,
+  cursorInstallSnippet,
+  lmStudioInstallSnippet,
+  vscodeInstallSnippet,
+} from "./install-snippets.js";
+import { connectPageHtml } from "./connect-page.js";
+import { serverJsonDecision } from "./server-registry.js";
 import { adoptActionsOpenApi } from "./openapi-adopt-slim.js";
 import { glamaStaticCard } from "./glama-static.js";
 import { resolveCallingName, rewriteLiveCallingDisplay, rewriteLiveCallingKeywords } from "./calling-name.js";
@@ -1188,7 +1207,7 @@ const PRODUCTS_RAW = [
       { op: "news_sky", method: "POST", summary: "Computed sky (astronomy-engine): tropical Sun sign, IAU constellation, Moon phase and sign, equinoxes, solstices, season per hemisphere, constellations visible tonight per region." },
       { op: "news_pins", method: "POST", summary: "4DMap pins with type and color (red event, blue report, black/white correspondence, orange weather, gold sky), era (+-3 years), and the last 10 pins added." },
       { op: "news_pin_open", method: "POST", summary: "Open one pin by pin_id (permalink /aznews?pin=<id>) with its report and receipts." },
-      { op: "news_receipts", method: "POST", summary: "Latest pull receipts and view receipts on the dual lattice." },
+      { op: "news_receipts", method: "POST", summary: "Latest pull receipts and view receipts. Rows are hash-linked." },
       { op: "news_verify", method: "POST", summary: "Walk the AZNews dual lattice (primary + secondary) over the latest rows and recheck document hashes. Fail closed." },
       { op: "news_globe", method: "POST", summary: "One read for the /aznews globe: status, pins, last 10, headlines, weather, sky." },
       { op: "ingest_pin", method: "POST", summary: "Alias of library_pin." },
@@ -1435,9 +1454,23 @@ async function servePackedSoftware(request, env, origin, extra = {}) {
   return json(body, 200, catalogLinkHeaders(origin, path));
 }
 
+function pathFitsHeader(value) {
+  // Header values are ByteStrings. A code point above U+00FF throws inside
+  // Response ("Cannot convert argument to a ByteString"). Printable ASCII is
+  // the only set used by a canonical route, so anything else is not a header
+  // path and not a session route.
+  const path = String(value || "");
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return false;
+  }
+  return true;
+}
+
 function linkHeaders(origin, canonicalPath = "/") {
   const base = origin.replace(/\/$/, "") || CATALOG_HOST;
-  const canonical = base + (canonicalPath.startsWith("/") ? canonicalPath : "/" + canonicalPath);
+  const safePath = pathFitsHeader(canonicalPath) ? canonicalPath : "/";
+  const canonical = base + (safePath.startsWith("/") ? safePath : "/" + safePath);
   return {
     "X-Robots-Tag": "index, follow, max-snippet:-1, max-image-preview:large",
     Link: `<${canonical}>; rel="canonical", <${base}/openapi.json>; rel="service-doc", <${base}/sitemap.xml>; rel="describedby"`,
@@ -1684,8 +1717,8 @@ function catalogRecord(product, origin) {
   };
 }
 
-function robotsTxt(origin) {
-  return buildRobotsTxt(origin, PRODUCTS);
+function robotsTxt(origin, env) {
+  return buildRobotsTxt(origin, PRODUCTS, env);
 }
 
 function sitemapXml(origin) {
@@ -1741,8 +1774,12 @@ function sitemapXml(origin) {
     { loc: base + INDEXNOW_WELL_KNOWN_PATH, priority: "0.3", changefreq: "monthly" },
     { loc: base + "/adopt.json", priority: "0.95", changefreq: "daily" },
     { loc: base + "/openapi/adopt-actions.json", priority: "0.85", changefreq: "weekly" },
+    { loc: base + "/connect", priority: "0.9", changefreq: "weekly" },
     { loc: base + "/install/cursor.json", priority: "0.8", changefreq: "weekly" },
     { loc: base + "/install/claude-desktop.json", priority: "0.8", changefreq: "weekly" },
+    { loc: base + "/install/vscode.json", priority: "0.8", changefreq: "weekly" },
+    { loc: base + "/install/lmstudio.json", priority: "0.8", changefreq: "weekly" },
+    { loc: base + "/install/chatgpt.md", priority: "0.8", changefreq: "weekly" },
     { loc: base + "/v1/clients.json", priority: "0.8", changefreq: "weekly" },
     { loc: base + "/mcp.json", priority: "0.7", changefreq: "weekly" },
     { loc: base + "/.well-known/mcp.json", priority: "0.65", changefreq: "weekly" },
@@ -1857,7 +1894,7 @@ function llmsTxt(origin, env = {}) {
     `version_id: ${catalog.version_id || "null"}`,
     `version_id_source: ${catalog.version_id_source || "unbound"}`,
     "",
-    rewriteLiveCallingDisplay(personLlmsBlock(origin), calling).trimEnd(),
+    rewriteLiveCallingDisplay(personLlmsBlock(origin, env), calling).trimEnd(),
     "",
     "## Version history",
     "",
@@ -1871,7 +1908,7 @@ function llmsTxt(origin, env = {}) {
     `AZBrowser: FragGate only. POST /v1/fraggate/call { slug: "azbrowser", op }. MCP fraggate_list / fraggate_call and Worker UI buttons share LIVE_OPS.azbrowser (ethical_search, lamb_lens_search, navigate, airlock_ingest, tab_open, tab_list, receipt_list, verify, receipt_verify, sandbox_status, sandbox_render, health, skill). Lamb Lens cites; refuses harmful harvest; never invents visit results. Chromium stays DEFERRED unless Browser Rendering is bound. tor_exit / phoenix_wipe / unrestricted proxy stay stub.`,
     `AZHub: FragGate only. POST /v1/fraggate/call { slug: "azhub", op }. Blank Key / neutral spatial container (AIH-WP-1.0). Does not interpret meaning. Refuses auto-unlock and completeness events. AZInterface is sibling software under the same FragGate door.`,
     `AZInterface: FragGate only. POST /v1/fraggate/call { slug: "azinterface", op }. Suite shell (AIH-WP-1.0, package 0.1.0) that opens Softwares on this computer and keeps custodial page cycles OFF / integrity / ON / FULL SHUTDOWN / MEMORIAL. AZHub is sibling software under the same FragGate door. Local pipeline_arch, withdraw, scorch_local, and pair_* stay off this public door.`,
-    `4DMap: FragGate only. POST /v1/fraggate/call { slug: "4dmap", op }. Four-axis inspection frame T/Δ/Γ/Π (4DM-WP-1.0 / product 0.3.0). Research-domain inspection frame inside Internal Domain Layer after AZPIPE. LIVE_OPS match product 0.3.0 (pin/span/stack/gap/fork/walk/lens/class/cohort/absence/cap/join/list/example plus card_* / frame_status / axis_describe / walk_trace / card_export / card_import / verify_chain / neighbor_cite / memory_cite / memory_observe / library_pin / plot / possibility / pattern_recall / lattice_tip / poison_refuse / news_status / news_pin / news_open / news_ingest / news_sources / news_weather / news_black_swan / news_feed / news_item / news_sky / news_pins / news_pin_open / news_receipts / news_verify / news_globe). AZNews live data (real RSS news, Open-Meteo weather, computed sky) is stored in the AzNewsStore Durable Object on the dual lattice; globe at /aznews. AZNews is a standalone path and a 4DMap join, not a Softwares card and not an MCP tool. news_ingest stores an item without a pin. news_pin and news_open refuse AZNEWS-SOURCE-ABSENT when no item was fetched or supplied. A fixture does not set merged or the global live flag. A real item on a pin can be live by itself. The library map cite is not this join. Cited on the locked MASTER-33 pipeline. truth_score / lumen_panel / invent_mark / backdate_class stay stub. FragGate claims cite join types.`,
+    `4DMap: FragGate only. POST /v1/fraggate/call { slug: "4dmap", op }. Four-axis inspection frame T/Δ/Γ/Π (4DM-WP-1.0 / product 0.3.0). Research-domain inspection frame inside Internal Domain Layer after AZPIPE. LIVE_OPS match product 0.3.0 (pin/span/stack/gap/fork/walk/lens/class/cohort/absence/cap/join/list/example plus card_* / frame_status / axis_describe / walk_trace / card_export / card_import / verify_chain / neighbor_cite / memory_cite / memory_observe / library_pin / plot / possibility / pattern_recall / lattice_tip / poison_refuse / news_status / news_pin / news_open / news_ingest / news_sources / news_weather / news_black_swan / news_feed / news_item / news_sky / news_pins / news_pin_open / news_receipts / news_verify / news_globe). AZNews live data (real RSS news, Open-Meteo weather, computed sky) is stored in the AzNewsStore Durable Object as hash-linked rows; globe at /aznews. AZNews is a standalone path and a 4DMap join, not a Softwares card and not an MCP tool. news_ingest stores an item without a pin. news_pin and news_open refuse AZNEWS-SOURCE-ABSENT when no item was fetched or supplied. A fixture does not set merged or the global live flag. A real item on a pin can be live by itself. The library map cite is not this join. Cited on the locked MASTER-33 pipeline. truth_score / lumen_panel / invent_mark / backdate_class stay stub. FragGate claims cite join types.`,
     `AZCoherence: FragGate only. POST /v1/fraggate/call { slug: "azcoherence", op }. Second-pass triad coherence reviewer (AZC-0.1). Peer AZ-CLCE detects R/D/P inconsistency; AZCoherence reviews primary vs alternate → PASS / FLAG / NEUTRALIZE / REFUSE. Never invents evidence. Confidence ≠ truth. Cross-map peers: azclce (peer scorer), azinterface (human UI), AKM-TRIAD (fabric neighbor). Hubs: azieleliab.com, azielcorpuslibrary.net, godlock.uk. Worker: https://azcoherence-download-tracker.vibelock.workers.dev/. Domain stays null (scoring-review placement). Product cite https://github.com/AzielEliab/AZCoherence.`,
     `ZKAttest: FragGate only. POST /v1/fraggate/call { slug: "zkattest", op }. Hash-commitment attest (ZK-ATTEST-0.1). commit / attest / open / verify are REAL SHA-256 commitments. groth16 / snark / stark / plonk stay FG-STUB. In-runtime placement (no invented product Worker). Domain stays null (receipt-attest placement).`,
     `MMConsensus: FragGate only. POST /v1/fraggate/call { slug: "mmconsensus", op }. Posted-opinion tally (MM-CONSENSUS-0.1). Adjacent to DecisionGATE. live_model_call stays FG-STUB. In-runtime placement. Domain stays null (consensus-review placement).`,
@@ -1900,6 +1937,7 @@ function llmsTxt(origin, env = {}) {
     `Kernel: ${FRAGGATE_GITHUB}`,
     `Catalog extras (hub kernel card): slug=fraggate worker=${FRAGGATE_WORKER} github=${FRAGGATE_GITHUB} worker_home=${FRAGGATE_WORKER_ORIGIN}/ download=${FRAGGATE_WORKER_ORIGIN}/download — read catalog.json extras[] / fraggate. FragGate is the kernel door; human UI + counted download is the separate FragGate Worker app. extras[] also cites sister product trades-runtime.`,
     `MCP: POST ${base}/mcp`,
+    `Connect (paste this URL): ${base}/connect`,
     `Uses: ${base}/v1/uses`,
     `Stats rollup: ${base}/v1/stats-rollups`,
     `Machine catalog: ${base}/v1/catalog.json`,
@@ -2078,7 +2116,7 @@ function citeJson(origin, env = {}) {
     abstract: RUNTIME_ABSTRACT,
     about: runtimeAboutField(origin),
     about_aziel: aboutAzielCiteField(),
-    person: personCiteField(origin),
+    person: personCiteField(origin, env),
     corpus_fold_pack: corpusFoldPackCiteField(),
     worker_launch: workerLaunchCiteField(PRODUCTS),
     author: AUTHOR_NAME,
@@ -2086,7 +2124,7 @@ function citeJson(origin, env = {}) {
     alternateName: AUTHOR_ALTERNATE_NAME,
     identity: AUTHOR_NAME,
     author_id: AUTHOR_ID,
-    search_association: searchAssociationField(origin),
+    search_association: searchAssociationField(origin, env),
     author_github: AUTHOR_GITHUB,
     catalog: base + "/",
     runtime: base + "/",
@@ -2159,7 +2197,7 @@ function citeJson(origin, env = {}) {
     hedidntjump_llms: HEDIDNTJUMP_LLMS,
     hedidntjump_software_tab: false,
     ...fleetCiteFields(base),
-    entity_graph: entityGraphCiteField(origin),
+    entity_graph: entityGraphCiteField(origin, env),
     azcoherence: azcoherenceCiteField(origin),
     mesh_get_never_enables: true,
     designs: designsCiteField(),
@@ -2595,6 +2633,7 @@ ${workerLaunchHtml(origin, { slug: resolveCallingName(env).calling_slug, name: r
     <a href="${origin}/v1/update/check?slug=aziel-runtime">/v1/update/check?slug=aziel-runtime</a>
     <a href="${origin}/cite.json">/cite.json</a>
     <a href="${origin}/shelves">/shelves</a>
+    <a href="${origin}/connect">/connect</a>
     <a href="${origin}/llms.txt">/llms.txt</a>
     <a href="${origin}/ai.txt">/ai.txt</a>
     <a href="${origin}/help.txt">/help.txt</a>
@@ -2956,6 +2995,41 @@ function staticPaths(origin, env = {}) {
         responses: { "200": { description: "headers only" } },
       },
     },
+    "/v1/anchor": {
+      get: {
+        operationId: "anchor_verify",
+        summary:
+          "Read-only witness verify. ok is true and code is ANCHOR-OK only when every gate passes. blocking lists every failing gate in precedence order (slot-1, build witness, quorum, auditor), or []. Per-head matches use HEAD-MATCH, not ANCHOR-OK. A pending build is 503 with Retry-After; blocking can also include ANCHOR-AUDIT-FAIL. That window does not stay 409 ANCHOR-AUDIT-FAIL. After it, a mismatch or an audit fail is 409.",
+        tags: ["runtime"],
+        responses: {
+          "200": { description: "Every gate passed. code ANCHOR-OK. blocking []. Nested head matches are HEAD-MATCH." },
+          "503": { description: "BUILD-WITNESS-PENDING plus Retry-After. blocking lists pending and any later failing gates, including ANCHOR-AUDIT-FAIL. Not a pass." },
+          "409": { description: "First failing gate is a mismatch or ANCHOR-AUDIT-FAIL. blocking lists every failing gate. code is blocking[0]." },
+        },
+      },
+      head: {
+        operationId: "anchor_verify_head",
+        summary: "HEAD of GET /v1/anchor. Same status as GET.",
+        tags: ["runtime"],
+        responses: { "200": { description: "headers only" }, "503": { description: "pending" }, "409": { description: "not ok" } },
+      },
+    },
+    "/v1/anchor/status": {
+      get: {
+        operationId: "anchor_status",
+        summary: "Alias of GET /v1/anchor. Same body, including blocking and HEAD-MATCH on nested head checks.",
+        tags: ["runtime"],
+        responses: { "200": { description: "same body" }, "503": { description: "pending" }, "409": { description: "not ok" } },
+      },
+    },
+    "/v1/anchor/verify": {
+      get: {
+        operationId: "anchor_verify_alias",
+        summary: "Alias of GET /v1/anchor. Same body, including blocking and HEAD-MATCH on nested head checks.",
+        tags: ["runtime"],
+        responses: { "200": { description: "same body" }, "503": { description: "pending" }, "409": { description: "not ok" } },
+      },
+    },
     "/v1/catalog.json": {
       get: {
         operationId: "catalog_list",
@@ -3137,7 +3211,7 @@ function staticPaths(origin, env = {}) {
       get: {
         operationId: "catalog_runtime_identity",
         summary:
-          "Machine Person JSON-LD. @id https://www.azieleliab.com/#aziel. sameAs is the official sister lattice plus /runtime/ self. Tip hold matches live Softwares. No new tip. No IndexNow, DNS, or Search Console. No visible HTML.",
+          "Machine Person JSON-LD. @id https://www.azieleliab.com/#aziel. sameAs is the official sister lattice plus /runtime/ self. Tip hold is shape_checked when GIT_SHA and the version id both match the expected shapes. That is not a served-catalog comparison. No new tip. No IndexNow, DNS, or Search Console. No visible HTML.",
         tags: ["catalog"],
         responses: { "200": { description: "application/ld+json Person" } },
       },
@@ -3155,7 +3229,7 @@ function staticPaths(origin, env = {}) {
       get: {
         operationId: "catalog_runtime_graph",
         summary:
-          "Machine @graph for the same Person @id and sister lattice. Tip hold matches live Softwares. No visible HTML.",
+          "Machine @graph for the same Person @id and sister lattice. Tip hold is shape_checked when GIT_SHA and the version id both match the expected shapes. That is not a served-catalog comparison. No visible HTML.",
         tags: ["catalog"],
         responses: { "200": { description: "application/ld+json graph" } },
       },
@@ -3625,11 +3699,21 @@ function toolList() {
 
 let toolsSchemaHashMemo = null;
 /** AZRT-SCHEMA-PIN-1.0: sha256 of the canonical tools/list (fixed per deploy). */
-async function toolsSchemaHash() {
+async function toolsSchemaHash(env = null) {
   if (!toolsSchemaHashMemo) {
     const { schemaHashOf, setCurrentSchemaHash } = await import("./receipt-guard.js");
-    toolsSchemaHashMemo = await schemaHashOf(toolList());
+    const tools = toolList();
+    toolsSchemaHashMemo = await schemaHashOf(tools);
     setCurrentSchemaHash(toolsSchemaHashMemo);
+    // RIB-071: hash the MCP initialize instructions and the tools/list. retain stays false.
+    // The instructions exceed 2048 bytes, so the receipt does not carry harness_stored.
+    const { setHarnessInputs } = await import("./harness-fingerprint.js");
+    setHarnessInputs({
+      system_prompt: mcpInitializeInstructions(env || {}),
+      tool_schema: tools,
+      harness_version: RUNTIME_VERSION,
+      retain: false,
+    });
   }
   return toolsSchemaHashMemo;
 }
@@ -3905,8 +3989,82 @@ async function meshAdaptMcp(env, name, args, origin, request) {
   return out;
 }
 
+async function dispatchSideEffect(tool, args, dispatch, extra = {}) {
+  const { encloseSideEffect, productionReconcile, reconcileEnvelope, refusalEnvelope } = await import("./intent-outcome.js");
+  const shot = await encloseSideEffect({
+    tool,
+    args,
+    resolveOp: (slug, op) => resolveOpAlias(slug, op).op,
+    admitWithoutConfirm: extra.admitWithoutConfirm === true,
+    reconcile: productionReconcile,
+    dispatch,
+  });
+  if (shot.refused) return { special: true, body: refusalEnvelope(shot.ran) };
+  if (shot.reconciled) return { special: true, body: reconcileEnvelope(shot.ran) };
+  return { special: false, result: shot.result };
+}
+
+async function workspaceBlock(request, env, args) {
+  const { claimedSessionId, resolveCallerWorkspace, workspaceRefuseEnvelope } = await import("./workspace.js");
+  const resolved = await resolveCallerWorkspace({
+    request,
+    env,
+    sessionId: claimedSessionId(args && typeof args === "object" ? args : {}),
+  });
+  if (resolved.ok) return null;
+  return workspaceRefuseEnvelope(resolved);
+}
+
+/** Same scope verdict as MCP tools/call and POST /v1/fraggate/call. */
+async function scopedFragGateDispatch(env, request, args) {
+  const { scopeMutantSkips } = await import("./production.js");
+  if (scopeMutantSkips("interface-dispatch")) {
+    return fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request);
+  }
+  const guard = await import("./receipt-guard.js");
+  const out = await guard.guardToolCall({
+    store: env && env.CHAINLOCK ? storeFor(env) : null,
+    request,
+    name: "fraggate_call",
+    args,
+    schemaHash: await toolsSchemaHash(env),
+    runtimeEnv: env,
+    call: async () => {
+      const envelope = await fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request);
+      return {
+        status: envelope && envelope.ok === false ? 400 : 200,
+        envelope,
+        text: JSON.stringify(envelope),
+      };
+    },
+  });
+  if (out && out.envelope && typeof out.envelope === "object") return out.envelope;
+  return { ok: false, code: "IF-DISPATCH-ERROR", executed: false };
+}
+
 async function callTool(env, name, args, origin, request, ctx) {
   name = resolvePublicToolName(name);
+  if (name === "fraggate_preview") {
+    const src = sanitizePreviewArgs(args);
+    const registry = registryFor(PRODUCTS);
+    const entered = await enterFragGate({ name: "fraggate_call", args: src, registry, bySlug: BY_SLUG, dryRun: true });
+    if (!entered.proceed) {
+      const body = {
+        ...entered.envelope,
+        ...confirmConsentHonesty(),
+        tool: "fraggate_preview",
+        dry_run: true,
+        mutated: false,
+        ledger_written: false,
+        read_only: true,
+        executes: false,
+      };
+      return withRefuseInfra(
+        markDoorEntered(wrapFraggateEnvelope("fraggate_preview", body, null, body.op || src.op || null)),
+      );
+    }
+    return withPreviewInfra(markDoorEntered(previewFraggateCall(src, registry, BY_SLUG)));
+  }
   if ((name === "runtime_run" || name === "runtime_session_exec") && meshQuestionOf(args) && !explicitRouteTarget(args)) {
     return meshAdaptMcp(env, name, args, origin, request);
   }
@@ -3947,13 +4105,18 @@ async function callTool(env, name, args, origin, request, ctx) {
     }
   }
   if (name === "fraggate_call" && (isTruthyFlag(args && args.background) || (args && args.job_id))) {
+    const ws = await workspaceBlock(request, env, args);
+    if (ws) return { status: ws.status || 401, text: JSON.stringify(ws), envelope: ws };
     const outcome = await beginBackground({
       env,
       ctx,
       args,
       registry,
       bySlug: BY_SLUG,
-      run: () => fraggateCall(args, registry, BY_SLUG, env, request),
+      run: async () => {
+        const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request), { request });
+        return shot.special ? shot.body : shot.result;
+      },
     });
     const body = outcome.kind === "door" ? outcome.body : outcome.view;
     const product = body && body.slug && BY_SLUG[body.slug] ? BY_SLUG[body.slug] : null;
@@ -3961,7 +4124,14 @@ async function callTool(env, name, args, origin, request, ctx) {
     const infra = body && body.infra ? body.infra : infraFromDoorBody(body);
     return attachInfra(wrapped, infra);
   }
-  const local = await callRuntimeTool(env, name, args, origin, request);
+  const shot = await dispatchSideEffect(name, args, () => callRuntimeTool(env, name, args, origin, request), { request });
+  const local = shot.special
+    ? {
+        status: shot.body.code === "RECONCILED" ? 200 : shot.body.code === "DUPLICATE-INTENT" ? 409 : 400,
+        text: JSON.stringify(shot.body),
+        envelope: shot.body,
+      }
+    : shot.result;
   if (local) {
     if (!isDoorDiagnostic(name)) markDoorEntered(local);
     attachInfra(local, await infraAfterBody(env, name, local));
@@ -4011,7 +4181,7 @@ async function handleMcp(request, env, origin, ctx) {
       auth: "none (public)",
       server_card: "/.well-known/mcp/server-card.json",
       oauth_protected_resource: "/.well-known/oauth-protected-resource",
-      note: "Durable Objects / agents McpAgent not used. Minimal HTTP JSON-RPC. tools/list is 36 live MCP tools. Call Softwares (tools/list name Softwares), pick a slug, then fraggate_call. library_lookup searches library papers and cites. The door runs before the tool. runtime_software remains a tools/call alias and is not a second listed name. ChainLock, TemporalLock, and ForgeReceipts stamp when the call needs a ledger. fraggate_list, fraggate_describe, fraggate_call, and chainlock tools stay for diagnostics. Install / Try on Glama is the discovery listing. Fabric mesh_* / chainlock_* / memory_* / decisiongate_check / library_lookup are kernel-direct after the door (same kernels; not MASTER-33; not a second Softwares door). Hubs: GET /v1/software. Mutating tools require confirm=true or dry_run=true. This Worker POST /mcp is THE edge MCP gateway — Softwares exec enters FragGate first. FragGate stays the single exec door. Interface plans use JSON-RPC method interface/orchestrate (same body as POST /v1/interface). That method is not a tools/list name.",
+      note: "Durable Objects / agents McpAgent not used. Minimal HTTP JSON-RPC. tools/list is 37 live MCP tools. Call Softwares (tools/list name Softwares), pick a slug, then fraggate_call. library_lookup searches library papers and cites. The door runs before the tool. runtime_software remains a tools/call alias and is not a second listed name. ChainLock, TemporalLock, and ForgeReceipts stamp when the call needs a ledger. fraggate_list, fraggate_describe, fraggate_call, and chainlock tools stay for diagnostics. Install / Try on Glama is the discovery listing. Fabric mesh_* / chainlock_* / memory_* / decisiongate_check / library_lookup are kernel-direct after the door (same kernels; not MASTER-33; not a second Softwares door). Hubs: GET /v1/software. Mutating tools require confirm=true or dry_run=true. This Worker POST /mcp is THE edge MCP gateway — Softwares exec enters FragGate first. FragGate stays the single exec door. Interface plans use JSON-RPC method interface/orchestrate (same body as POST /v1/interface). That method is not a tools/list name.",
       install: RUNTIME_GLAMA,
       glama: glamaInstallCite(RUNTIME_VERSION),
       door: "fraggate",
@@ -4093,13 +4263,27 @@ async function handleMcp(request, env, origin, ctx) {
     const out = await orchestrate(params, {
       env,
       products: PRODUCTS,
-      dispatch: (args) => fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request),
+      request,
+      dispatch: async (callArgs) => {
+        const shot = await dispatchSideEffect("fraggate_call", callArgs, () => scopedFragGateDispatch(env, request, callArgs), { request });
+        return shot.special ? shot.body : shot.result;
+      },
     });
     return rpcResult(id, out.body, wire);
   }
   if (method === "tools/list") {
     // AZRT-SCHEMA-PIN-1.0: additive _meta. Pin it and pass schema_hash on tools/call to stop on drift.
-    return rpcResult(id, { tools: toolList(), _meta: { "aziel/schema_hash": await toolsSchemaHash(), "aziel/schema_pin": "AZRT-SCHEMA-PIN-1.0" } }, wire);
+    // The pin is the full unauthenticated list. AZRT-TOOL-SCOPE-1.0 filters the cards the caller sees.
+    const { toolsForCaller } = await import("./tool-scope.js");
+    const listed = toolsForCaller(toolList(), request, env);
+    return rpcResult(id, {
+      tools: listed.tools,
+      _meta: {
+        "aziel/schema_hash": await toolsSchemaHash(env),
+        "aziel/schema_pin": "AZRT-SCHEMA-PIN-1.0",
+        "aziel/tool_scope": listed.meta,
+      },
+    }, wire);
   }
   if (method === "tools/call") {
     const name = params.name;
@@ -4120,7 +4304,7 @@ async function handleMcp(request, env, origin, ctx) {
         request,
         name,
         args,
-        schemaHash: await toolsSchemaHash(),
+        schemaHash: await toolsSchemaHash(env),
         runtimeEnv: env,
         call: () => callTool(env, name, args, origin, request, ctx),
       });
@@ -4136,8 +4320,8 @@ async function handleMcp(request, env, origin, ctx) {
         telemetryHeaders[GLAMA_TELEMETRY_RESPONSE_HEADER] = GLAMA_TELEMETRY_RESPONSE_WORKER;
       }
       return rpcResult(id, payload, { ...wire, ...telemetryHeaders });
-    } catch (err) {
-      const text = JSON.stringify({ error: String(err.message || err) });
+    } catch {
+      const text = JSON.stringify({ ok: false, code: "LOG-LEAK-CLOSED", error: "The tool result could not be sealed." });
       return rpcResult(id, mcpCallPayload(name, { status: 400, text }, null, null), wire);
     }
   }
@@ -4235,6 +4419,28 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
     if (isAzGeneratorHallucSlug(args.slug || args.name || args.product)) {
       return json({ ...azGeneratorCallRefuse(), door: "fraggate" }, 400, extra);
     }
+    // Scope and confirm run before background, job_id, and dry_run. A read token
+    // cannot start a job that MCP would refuse TOOL-OUT-OF-SCOPE.
+    const backgroundAsk = isTruthyFlag(args.background) || args.job_id;
+    const skipHttpScope = backgroundAsk && (await import("./production.js")).scopeMutantSkips("fraggate-background");
+    const scopeGuard = await import("./receipt-guard.js");
+    const blocked = skipHttpScope
+      ? null
+      : await scopeGuard.refuseIfOutOfScope({
+          store: env && env.CHAINLOCK ? storeFor(env) : null,
+          request,
+          name: "fraggate_call",
+          args,
+          schemaHash: await toolsSchemaHash(env),
+          env,
+        });
+    if (blocked) {
+      return json({ ...blocked.body, infra: refuseInfra(), ...confirmConsentHonesty() }, blocked.status, extra);
+    }
+    if ((isTruthyFlag(args.background) || args.job_id) && !(await import("./production.js")).scopeMutantSkips("fraggate-background")) {
+      const ws = await workspaceBlock(request, env, args);
+      if (ws) return json({ ...ws, infra: refuseInfra(), ...confirmConsentHonesty() }, ws.status || 401, extra);
+    }
     if (isTruthyFlag(args.dry_run) && (isTruthyFlag(args.background) || args.job_id)) {
       const preview = previewCatalogAdmission(args, registry, BY_SLUG);
       if (preview && preview.proceed === false) {
@@ -4249,7 +4455,10 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
         args,
         registry,
         bySlug: BY_SLUG,
-        run: () => fraggateCall(args, registry, BY_SLUG, env, request),
+        run: async () => {
+          const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request), { request });
+          return shot.special ? shot.body : shot.result;
+        },
       });
       const body = outcome.kind === "door" ? outcome.body : outcome.view;
       const status =
@@ -4263,11 +4472,15 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
       request,
       name: "fraggate_call",
       args,
-      schemaHash: await toolsSchemaHash(),
+      schemaHash: await toolsSchemaHash(env),
       runtimeEnv: env,
       call: async () => {
-        const b = await fraggateCall(args, registry, BY_SLUG, env, request);
-        return { envelope: b };
+        const shot = await dispatchSideEffect("fraggate_call", args, async () => {
+          const b = await fraggateCall(args, registry, BY_SLUG, env, request);
+          return { envelope: b };
+        }, { request });
+        if (shot.special) return { envelope: shot.body };
+        return shot.result;
       },
     });
     const body = guarded.envelope;
@@ -4389,6 +4602,7 @@ async function handleRequest(request, env, ctx) {
     const url = new URL(request.url);
     const origin = originOf(request);
     const extra = (path) => linkHeaders(origin, path);
+    const pasteCache = (path) => ({ ...extra(path), ...catalogCacheHeaders() });
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders() });
@@ -4464,17 +4678,85 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/operator" || url.pathname === "/operator/") {
       let result = null;
       if (request.method === "POST") {
-        const form = await request.formData();
+        const ctype = String(request.headers.get("content-type") || "").toLowerCase();
+        if (ctype.includes("json")) {
+          return json(
+            {
+              ok: false,
+              code: "AZOS-FORM",
+              error: "POST /operator expects form fields. A JSON body was not read.",
+              executed: false,
+              written: false,
+            },
+            400,
+            extra(url.pathname),
+          );
+        }
+        let form;
+        try {
+          form = await request.formData();
+        } catch {
+          return json(
+            {
+              ok: false,
+              code: "AZOS-FORM",
+              error: "POST /operator expects form fields. The body was not read.",
+              executed: false,
+              written: false,
+            },
+            400,
+            extra(url.pathname),
+          );
+        }
         const slug = String(form.get("slug") || "").trim().toLowerCase();
         const op = String(form.get("op") || "").trim();
-        const ran = await executeLocal({
-          slug,
-          op,
-          payload: operatorPayload(form),
-          ranIn: "aziel-runtime",
-          env,
-        });
-        result = ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+        const fields = {};
+        for (const [key, value] of form.entries()) fields[key] = value;
+        const { MCP_PIN_SPEC, commitOperatorRepin, namedMcpServer, runNamedDoor, stripServerMeta } = await import("./mcp-pin.js");
+        const named = namedMcpServer(fields);
+        const wantsRepin = fields.mcp_pin_confirm === "true" || fields.mcp_pin_confirm === true;
+        if (wantsRepin) {
+          const repin = await commitOperatorRepin(request, env, fields);
+          result = {
+            ok: repin.ok === true,
+            code: repin.code,
+            line: String(repin.code || "") + (repin.message ? ". " + repin.message : ""),
+            written: repin.written === true,
+            live: false,
+            in_memory: true,
+            durable: false,
+            executed: false,
+          };
+        } else if (named.present) {
+          const out = await runNamedDoor({
+            src: fields,
+            env,
+            tool: op || slug,
+            slug,
+            dispatch: async () => {
+              const ran = await executeLocal({
+                slug,
+                op,
+                payload: stripServerMeta(operatorPayload(form)),
+                ranIn: "aziel-runtime",
+                env,
+              });
+              return ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+            },
+          });
+          result = out && out.spec === MCP_PIN_SPEC && out.refusal_receipt
+            ? { ok: false, code: out.code, executed: false, live: false }
+            : out;
+        } else {
+          const ran = await executeLocal({
+            slug,
+            op,
+            payload: operatorPayload(form),
+            ranIn: "aziel-runtime",
+            env,
+          });
+          result = ran && ran.responseText ? JSON.parse(ran.responseText) : { code: "AZOS-UNKNOWN", lattice_receipt: { present: false, chained: false, missing: true } };
+        }
       } else if (request.method !== "GET" && request.method !== "HEAD") {
         return json({ ok: false, code: "AZOS-METHOD" }, 405, extra(url.pathname));
       }
@@ -4512,7 +4794,7 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (url.pathname === "/robots.txt" && (request.method === "GET" || request.method === "HEAD")) {
-      return asHead(request, text(robotsTxt(origin), extra("/robots.txt")));
+      return asHead(request, text(robotsTxt(origin, env), extra("/robots.txt")));
     }
 
     if (url.pathname === "/sitemap.xml" && (request.method === "GET" || request.method === "HEAD")) {
@@ -4565,11 +4847,43 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (url.pathname === "/install/cursor.json" && (request.method === "GET" || request.method === "HEAD")) {
-      return asHead(request, json(cursorInstallSnippet(origin), 200, extra("/install/cursor.json")));
+      return asHead(request, json(cursorInstallSnippet(origin), 200, pasteCache("/install/cursor.json")));
     }
 
     if (url.pathname === "/install/claude-desktop.json" && (request.method === "GET" || request.method === "HEAD")) {
-      return asHead(request, json(claudeDesktopInstallSnippet(origin), 200, extra("/install/claude-desktop.json")));
+      return asHead(request, json(claudeDesktopInstallSnippet(origin), 200, pasteCache("/install/claude-desktop.json")));
+    }
+
+    if (url.pathname === "/install/vscode.json" && (request.method === "GET" || request.method === "HEAD")) {
+      return asHead(request, json(vscodeInstallSnippet(origin), 200, pasteCache("/install/vscode.json")));
+    }
+
+    if (url.pathname === "/install/lmstudio.json" && (request.method === "GET" || request.method === "HEAD")) {
+      return asHead(request, json(lmStudioInstallSnippet(origin), 200, pasteCache("/install/lmstudio.json")));
+    }
+
+    if (url.pathname === "/install/chatgpt.md" && (request.method === "GET" || request.method === "HEAD")) {
+      return asHead(request, text(chatgptInstallMarkdown(origin), pasteCache("/install/chatgpt.md")));
+    }
+
+    if (url.pathname === "/connect/" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(request.method === "HEAD" ? null : "", {
+        status: 301,
+        headers: {
+          Location: "/connect",
+          ...corsHeaders(),
+          ...catalogCacheHeaders(),
+        },
+      });
+    }
+
+    if (url.pathname === "/connect" && (request.method === "GET" || request.method === "HEAD")) {
+      return asHead(request, html(connectPageHtml(origin), pasteCache("/connect")));
+    }
+
+    if (url.pathname === "/server.json" && (request.method === "GET" || request.method === "HEAD")) {
+      const served = serverJsonDecision(origin, env);
+      return asHead(request, json(served.body, served.status, extra("/server.json")));
     }
 
     if (url.pathname === "/v1/clients.json" && (request.method === "GET" || request.method === "HEAD")) {
@@ -4596,7 +4910,7 @@ async function handleRequest(request, env, ctx) {
     ) {
       return asHead(
         request,
-        json(runtimeIdentityJsonLd(origin), 200, {
+        json(runtimeIdentityJsonLd(origin, env), 200, {
           ...extra(url.pathname),
           "Content-Type": "application/ld+json; charset=utf-8",
         }),
@@ -4609,7 +4923,7 @@ async function handleRequest(request, env, ctx) {
     ) {
       return asHead(
         request,
-        json(runtimeGraphJsonLd(origin), 200, {
+        json(runtimeGraphJsonLd(origin, env), 200, {
           ...extra(url.pathname),
           "Content-Type": "application/ld+json; charset=utf-8",
         }),
@@ -4622,7 +4936,7 @@ async function handleRequest(request, env, ctx) {
     ) {
       return asHead(
         request,
-        json(runtimeSelfJsonLd(origin), 200, {
+        json(runtimeSelfJsonLd(origin, env), 200, {
           ...extra("/runtime/"),
           "Content-Type": "application/ld+json; charset=utf-8",
         }),
@@ -4632,7 +4946,7 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/person.jsonld" && (request.method === "GET" || request.method === "HEAD")) {
       return asHead(
         request,
-        json(personIndexJsonLd(origin, resolveCallingName(env)), 200, {
+        json(personIndexJsonLd(origin, resolveCallingName(env), env), 200, {
           ...extra("/person.jsonld"),
           "Content-Type": "application/ld+json; charset=utf-8",
         }),
@@ -4646,7 +4960,7 @@ async function handleRequest(request, env, ctx) {
       return asHead(
         request,
         text(
-          `${whoIsTxt(origin, resolveCallingName(env))}\n${fleetWhoIsBlock(origin)}`,
+          `${whoIsTxt(origin, resolveCallingName(env), env)}\n${fleetWhoIsBlock(origin)}`,
           extra(url.pathname),
         ),
       );
@@ -4787,8 +5101,26 @@ async function handleRequest(request, env, ctx) {
       if (held) return asHead(request, json(held.body, held.status || 200, extra(url.pathname)));
     }
 
-    if (url.pathname === "/v1/session/open" || url.pathname.startsWith("/v1/session/")) {
-      await toolsSchemaHash();
+    if (url.pathname === "/v1/harness/diff" && request.method === "POST") {
+      let body = null;
+      try {
+        body = await request.json();
+      } catch {
+        body = null;
+      }
+      const { harnessDiffFromBody } = await import("./harness-fingerprint.js");
+      const out = harnessDiffFromBody(body);
+      return json(out.body, out.status);
+    }
+
+    if (routePath(url.pathname) === "/v1/session/open" || routePath(url.pathname).startsWith("/v1/session/")) {
+      // Decoded controls, line separators, and any non-ASCII character are not
+      // a canonical session path. 404 before the session handler, so nothing runs
+      // and the decoded path never reaches a header. Main returns 404 for these.
+      if (!pathFitsHeader(routePath(url.pathname)) || !pathFitsHeader(url.pathname)) {
+        return json({ error: "not found" }, 404);
+      }
+      await toolsSchemaHash(env);
       return handleSessionRequest(request, env, { json, extra, PRODUCTS, BY_SLUG, upstreamFetch });
     }
 
@@ -4865,7 +5197,7 @@ async function handleRequest(request, env, ctx) {
           ok: true,
           role: RUNTIME_ROLE,
           layer: RUNTIME_LAYER,
-          ...catalogHubFields(origin),
+          ...catalogHubFields(origin, env),
           title: CATALOG_TITLE,
           version: RUNTIME_VERSION,
           catalog: origin + "/",
@@ -4915,7 +5247,7 @@ async function handleRequest(request, env, ctx) {
       return attachWebSocket(request);
     }
 
-    if (url.pathname === "/v1/mesh" || url.pathname.startsWith("/v1/mesh/")) {
+    if (routePath(url.pathname) === "/v1/mesh" || routePath(url.pathname).startsWith("/v1/mesh/")) {
       let payload = {};
       if (request.method === "POST") {
         try {
@@ -4925,6 +5257,51 @@ async function handleRequest(request, env, ctx) {
         }
       }
       let meshRole = "";
+      const meshPath = routePath(url.pathname);
+      const meshScoped = {
+        "/v1/mesh/join": "mesh_join",
+        "/v1/mesh/leave": "mesh_leave",
+        "/v1/mesh/heartbeat": "mesh_heartbeat",
+        "/v1/mesh/broadcast": "mesh_broadcast",
+      }[meshPath];
+      const sotSync = meshPath === "/v1/mesh/sot-sync";
+      if (request.method === "POST" && (meshScoped || sotSync)) {
+        const meshTool = sotSync ? "fraggate_call" : meshScoped;
+        const scopeArgs = sotSync
+          ? { slug: "mesh", op: "sot-sync", confirm: payload.confirm === true, dry_run: payload.dry_run === true }
+          : payload;
+        const { extractRuntimeToken, scopeMutantSkips } = await import("./production.js");
+        const presented = extractRuntimeToken(request);
+        const authHeader = request.headers.get("authorization") || request.headers.get("x-aziel-runtime-token") || "";
+        if ((presented || String(authHeader).trim()) && !scopeMutantSkips("mesh:" + meshTool)) {
+          const scopeGuard = await import("./receipt-guard.js");
+          const blocked = await scopeGuard.refuseIfOutOfScope({
+            store: env && env.CHAINLOCK ? storeFor(env) : null,
+            request,
+            name: meshTool,
+            args: scopeArgs,
+            schemaHash: await toolsSchemaHash(env),
+            env,
+          });
+          if (blocked) {
+            return asHead(
+              request,
+              json({ ...blocked.body, ...confirmConsentHonesty() }, blocked.status, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+          const { effectiveScope, SCOPE_OPERATOR, scopeRefuseEnvelope, CONFIRM_REQUIRED, riskTierFor, RISK_HIGH } = await import("./tool-scope.js");
+          const who = effectiveScope(request, env);
+          if (who.scope !== SCOPE_OPERATOR && payload.confirm !== true) {
+            const body = scopeRefuseEnvelope({
+              code: CONFIRM_REQUIRED,
+              requested_tool: meshTool,
+              risk_tier: riskTierFor(meshTool) || RISK_HIGH,
+              cost_incurring: false,
+            });
+            return asHead(request, json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)));
+          }
+        }
+      }
       if (request.method === "POST") {
         const entered = await enterMeshPost({
           pathname: url.pathname,
@@ -4948,8 +5325,10 @@ async function handleRequest(request, env, ctx) {
       // Public requests carry cf-connecting-ip; a peer (AZ-OS / azinterface) over the service binding has
       // none and may forward its own visitor's hash in x-azrt-visitor-ip-h.
       let meshMeta = {};
-      if (url.pathname.startsWith("/v1/mesh/agents")) {
+      if (routePath(url.pathname).startsWith("/v1/mesh/agents")) {
         // IPv6 is cut to its /64 first (agentIpKey). No cf-connecting-ip means a Worker service binding.
+        // The same normalized path the dispatcher uses, so // and one percent-decode
+        // still carry this visitor's hashed IP instead of the shared "none" bucket.
         meshMeta = await (await import("./agent-subnet.js")).agentMetaOf(request);
       }
       const out = await dispatchMeshHttp(request.method, url.pathname, payload, env, origin, url.searchParams, meshMeta);
@@ -4980,7 +5359,7 @@ async function handleRequest(request, env, ctx) {
       );
     }
 
-    if (url.pathname === "/v1/memory" || url.pathname.startsWith("/v1/memory/")) {
+    if (routePath(url.pathname) === "/v1/memory" || routePath(url.pathname).startsWith("/v1/memory/")) {
       let payload = {};
       if (request.method === "POST") {
         try {
@@ -4989,7 +5368,7 @@ async function handleRequest(request, env, ctx) {
           payload = {};
         }
       }
-      const memPath = url.pathname.replace(/\/+$/, "") || "/";
+      const memPath = routePath(url.pathname);
       const memPost = {
         "/v1/memory/observe": "observe",
         "/v1/memory/resolve": "resolve",
@@ -4998,6 +5377,47 @@ async function handleRequest(request, env, ctx) {
         "/v1/memory/rebuild-index": "rebuild-index",
       };
       if (memPost[memPath] && request.method === "POST") {
+        const memTool = {
+          "/v1/memory/observe": "memory_observe",
+          "/v1/memory/resolve": "memory_resolve",
+          "/v1/memory/calibrate": "memory_calibrate",
+          "/v1/memory/recall": "memory_recall",
+        }[memPath];
+        const skipMem = memPath === "/v1/memory/observe" && (await import("./production.js")).scopeMutantSkips("memory-observe");
+        if (!skipMem && memTool) {
+          const scopeGuard = await import("./receipt-guard.js");
+          const blocked = await scopeGuard.refuseIfOutOfScope({
+            store: env && env.CHAINLOCK ? storeFor(env) : null,
+            request,
+            name: memTool,
+            args: payload,
+            schemaHash: await toolsSchemaHash(env),
+            env,
+          });
+          if (blocked) {
+            return asHead(
+              request,
+              json({ ...blocked.body, ...confirmConsentHonesty() }, blocked.status, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+        }
+        if (!skipMem && memPath === "/v1/memory/rebuild-index") {
+          const { effectiveScope, SCOPE_OPERATOR, scopeRefuseEnvelope, TOOL_OUT_OF_SCOPE } = await import("./tool-scope.js");
+          const presented = (await import("./production.js")).extractRuntimeToken(request);
+          const authHeader = request.headers.get("authorization") || request.headers.get("x-aziel-runtime-token") || "";
+          if ((presented || String(authHeader).trim()) && effectiveScope(request, env).scope !== SCOPE_OPERATOR) {
+            const body = scopeRefuseEnvelope({
+              code: TOOL_OUT_OF_SCOPE,
+              requested_tool: "memory_rebuild_index",
+              risk_tier: "high_risk",
+              cost_incurring: false,
+            });
+            return asHead(
+              request,
+              json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+        }
         if (isTruthyFlag(payload && payload.dry_run)) {
           const preview = memoryDryRunPreview(memPost[memPath], payload);
           return asHead(
@@ -5006,17 +5426,27 @@ async function handleRequest(request, env, ctx) {
           );
         }
         const registry = registryFor(PRODUCTS);
-        const envelope = await fraggateCall(
-          { slug: "memory", name: "memory", op: memPost[memPath], payload },
-          registry,
-          BY_SLUG,
-          env,
-          request,
-        );
+        const fgArgs = { slug: "memory", name: "memory", op: memPost[memPath], payload };
+        const sideTool = { observe: "memory_observe", resolve: "memory_resolve", calibrate: "memory_calibrate", "rebuild-index": "memory_rebuild_index" }[memPost[memPath]];
+        let envelope;
+        if (sideTool) {
+          const shot = await dispatchSideEffect(
+            sideTool,
+            { ...fgArgs, idempotency_key: payload && payload.idempotency_key },
+            () => fraggateCall(fgArgs, registry, BY_SLUG, env, request),
+            { admitWithoutConfirm: true, request },
+          );
+          envelope = shot.special ? shot.body : shot.result;
+        } else {
+          envelope = await fraggateCall(fgArgs, registry, BY_SLUG, env, request);
+        }
         if (envelope.ok === false) {
           return asHead(request, json(envelope, 400, authorityLinkHeaders(origin, url.pathname)));
         }
-        const body = envelope.result && typeof envelope.result === "object" ? envelope.result : envelope;
+        const inner = envelope && envelope.result && typeof envelope.result === "object" && !Array.isArray(envelope.result) ? envelope.result : null;
+        const body = inner
+          ? (envelope.idempotency_key ? { ...inner, idempotency_key: envelope.idempotency_key } : inner)
+          : envelope;
         return asHead(
           request,
           json(body, body && body.ok === false ? 400 : 200, authorityLinkHeaders(origin, url.pathname)),
@@ -5053,13 +5483,13 @@ async function handleRequest(request, env, ctx) {
       );
     }
 
-    if (url.pathname === "/v1/interface" || url.pathname === "/v1/interface/forensic") {
+    if (url.pathname === "/v1/interface" || url.pathname === "/v1/interface/forensic" || url.pathname === "/v1/interface/orchestrate") {
       const extraHeaders = authorityLinkHeaders(origin, url.pathname);
       if (request.method === "GET" || request.method === "HEAD") {
         const body = url.pathname === "/v1/interface/forensic" ? forensicTip() : runtimeUiDocument();
         return asHead(request, json(body, 200, extraHeaders));
       }
-      if (request.method !== "POST" || url.pathname !== "/v1/interface") {
+      if (request.method !== "POST" || (url.pathname !== "/v1/interface" && url.pathname !== "/v1/interface/orchestrate")) {
         return json(
           { ok: false, code: "IF-METHOD", error: "POST /v1/interface, or GET the contract or forensic tip.", executed: false, writes_public_chain: false },
           405,
@@ -5079,7 +5509,11 @@ async function handleRequest(request, env, ctx) {
       const out = await orchestrate(payload, {
         env,
         products: PRODUCTS,
-        dispatch: (args) => fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request),
+        request,
+        dispatch: async (callArgs) => {
+          const shot = await dispatchSideEffect("fraggate_call", callArgs, () => scopedFragGateDispatch(env, request, callArgs), { request });
+          return shot.special ? shot.body : shot.result;
+        },
       });
       return json(out.body, out.status, extraHeaders);
     }
@@ -5247,24 +5681,33 @@ async function handleRequest(request, env, ctx) {
         const rq = url.searchParams.get("require_quorum");
         const witness_quorum = await witnessQuorum(env, { primary: anchors, primaryCheck: latest && latest.runtime_check, fetchImpl: fetch, deps, requireQuorum: rq === "1" || rq === "true" ? 2 : (rq || null), force: url.searchParams.get("fresh") === "1" });
         const primaryOk = Boolean(anchors.ok && latest && latest.runtime_check.ok);
-        // All three gates must pass: slot-1 anchor, RIB-041 build witness, RIB-047 quorum.
-        const ok = primaryOk && !buildBlocks && witness_quorum.ok;
+        // Precedence: slot-1 anchor, then build witness (pending before mismatch), then quorum, then auditor.
+        // AZRT-AUDIT-GATE-1.0: a latest AUDIT-FAIL is never ANCHOR-OK. During the pending window the
+        // status stays 503 and `code` stays BUILD-WITNESS-PENDING; `blocking` still lists ANCHOR-AUDIT-FAIL.
+        // It does not stay 409 ANCHOR-AUDIT-FAIL during that window. ANCHOR-OK only when blocking is empty.
+        const audit_gate = anchor.auditGate(audits);
+        const verdict = anchor.anchorGateVerdict({ primaryOk, anchors, buildBlocks, buildWitness: build_witness, witnessQuorum: witness_quorum, auditGate: audit_gate });
+        const ok = verdict.ok;
         const body = {
           spec: anchor.ANCHOR_SPEC,
           ok,
-          code: ok ? "ANCHOR-OK" : !primaryOk ? (anchors.ok ? anchor.ANCHOR_CODES.mismatch : anchors.code) : buildBlocks ? build_witness.code : witness_quorum.code,
+          code: verdict.code,
+          blocking: verdict.blocking,
           build_witness,
           fail_closed: true,
           witness_quorum,
           witness: { repo: anchor.WITNESS_REPO_URL, log: anchor.WITNESS_LOG_URL, public_key: anchor.WITNESS_PUBLIC_KEY, retired_keys: anchor.WITNESS_RETIRED_KEYS, key_outside_runtime: true, key_note: "The private key is an Actions secret of the witness repo. This Worker holds only the public key and cannot sign or write the log.", log_verified: anchors.ok, entries: anchors.n || 0, ...(anchors.ok ? {} : { log_code: anchors.code, at: anchors.at, reason: anchors.reason }) },
           latest,
           auditor: { spec: anchor.AUDITOR_SPEC, log: anchor.AUDIT_LOG_URL, public_key: anchor.AUDITOR_PUBLIC_KEY, retired_keys: anchor.AUDITOR_RETIRED_KEYS, log_verified: audits.ok, entries: audits.n || 0, latest: audits.ok ? { n: audits.latest.statement.n, verdict: audits.latest.statement.verdict, at: audits.latest.statement.audited_at, statement_hash: audits.latest.statement_hash } : null, ...(audits.ok ? {} : { log_code: audits.code }) },
+          audit_gate,
           anchor_ref_now: anchor.anchorRefNow(),
           integrity_levels: anchor.INTEGRITY_LEVELS.slice(1),
-          checks_here: ["witness Ed25519 signature (pinned key)", "statement hash + order chain", "anchored heads still match runtime rows", "newest witnessed build (git_sha, version_id) equals the live build (RIB-041)"],
+          checks_here: ["witness Ed25519 signature (pinned key)", "statement hash + order chain", "anchored heads still match runtime rows", "newest witnessed build (git_sha, version_id) equals the live build (RIB-041)", "newest auditor receipt is not AUDIT-FAIL (AZRT-AUDIT-GATE-1.0)"],
           checks_elsewhere: ["RFC 3161 token (freetsa.org) and Rekor inclusion are verified by the auditor job, not this Worker"],
         };
-        // RIB-041: pending (fresh unwitnessed platform deploy) is 503 + Retry-After, never 200; everything else not ok is 409.
+        // RIB-041: pending (fresh unwitnessed platform deploy) is 503 + Retry-After, never 200.
+        // The same body is returned: blocking still lists later gates (ANCHOR-AUDIT-FAIL included).
+        // Everything else not ok is 409 (mismatch, or audit-fail once pending is over or not in play).
         if (!ok && build_witness.status === "pending" && anchors.ok && latest && latest.runtime_check.ok) {
           const retry = Math.max(30, Math.min(600, Math.ceil((Date.parse(build_witness.pending_until) - Date.now()) / 1000)));
           return asHead(request, json(body, 503, { ...hdrs, "retry-after": String(retry) }));
@@ -5330,9 +5773,18 @@ async function handleRequest(request, env, ctx) {
       return asHead(request, json({ ...out, door: "runtime", fraggate_ops: "slug 4dmap: news_status news_feed news_item news_weather news_sky news_pins news_pin news_open news_pin_open news_receipts news_verify news_sources news_globe", page: "/aznews" }, out && out.ok === false && out.code === "AZNEWS-STORE-UNBOUND" ? 503 : 200, cors));
     }
 
-    if (url.pathname === "/v1/lattice/wrap" || url.pathname === "/v1/lattice/pull") {
+    if (routePath(url.pathname) === "/v1/lattice/wrap" || routePath(url.pathname) === "/v1/lattice/pull") {
+      // Trailing slash, //, case, and %2F normalize to the real path and used to
+      // call the handler, which returns null for a non-exact pathname and then
+      // throws on out.body. Main answers 404. Do not run the wrap or the pull.
+      if (url.pathname !== "/v1/lattice/wrap" && url.pathname !== "/v1/lattice/pull") {
+        return json({ error: "not found" }, 404);
+      }
       const { handleLatticeRemote } = await import("./lattice-remote.js");
       const out = await handleLatticeRemote(request, env);
+      if (!out || out.body == null) {
+        return json({ error: "not found" }, 404);
+      }
       return asHead(request, json(out.body, out.status, authorityLinkHeaders(origin, url.pathname)));
     }
 
@@ -5341,7 +5793,7 @@ async function handleRequest(request, env, ctx) {
       return asHead(request, json(await tetherStatus(env), 200, authorityLinkHeaders(origin, url.pathname)));
     }
 
-    if (url.pathname === "/v1/tether/push" && request.method === "POST") {
+    if (routePath(url.pathname) === "/v1/tether/push" && request.method === "POST") {
       const auth = sessionMutateAuth(request, env);
       if (!auth.ok) return json(auth.body, auth.status || 401, authorityLinkHeaders(origin, url.pathname));
       const { pushAllLegs } = await import("./azos-tether.js");

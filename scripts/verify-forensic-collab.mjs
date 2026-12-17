@@ -179,7 +179,7 @@ assert.equal(tetherRead.data.tether.radios_enabled_by_this_call, false);
 const afterPartyTether = await meshStatus({}, env);
 assert.equal(afterPartyTether.enabled, before.enabled);
 
-const exec = await jsonReq(`/v1/session/${sid}/exec`, "POST", { slug: "azbot", op: "route", payload: { q: "tether" } });
+const exec = await jsonReq(`/v1/session/${sid}/exec`, "POST", { confirm: true,  slug: "azbot", op: "route", payload: { q: "tether" } });
 assert.equal(exec.status, 200, JSON.stringify(exec.data).slice(0, 500));
 const sealedIntent = exec.data.receipt.intent || (exec.data.receipt.payload && exec.data.receipt.payload.intent);
 assert.equal(sealedIntent.slug, "azbot");

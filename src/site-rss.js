@@ -26,6 +26,16 @@ export const RELEASE_PUBLISHED_AT = "2026-09-11T01:23:57Z";
  */
 export const RIB_RECORDS = Object.freeze([
   {
+    id: "intent-outcome",
+    ribs: Object.freeze(["RIB-070"]),
+    date: "2026-12-10",
+    date_role: "source date",
+    source: "docs/designs/AZRT-INTENT-OUTCOME-1.0.md",
+    line: 5,
+    title: "RIB-070",
+    link: `${GITHUB}/blob/main/docs/designs/AZRT-INTENT-OUTCOME-1.0.md#L5`,
+  },
+  {
     id: "ack-clock",
     ribs: Object.freeze(["RIB-064", "RIB-065", "RIB-066", "RIB-067"]),
     date: "2026-10-30",

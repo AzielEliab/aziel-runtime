@@ -4,6 +4,7 @@
  * plus BODY_TOO_DEEP and REQUEST_DEADLINE. Not a second door.
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
+import { routePath } from "./route-path.js";
 
 export const MAX_BODY_BYTES = 256 * 1024;
 export const MAX_JSON_DEPTH = 12;
@@ -33,7 +34,10 @@ export function deadlineExceeded(startedAt, now, budgetMs) {
 }
 
 function meshRoute(pathname) {
-  const path = String(pathname || "").replace(/\/+$/, "").toLowerCase() || "/";
+  // Same normalizer the mesh, memory, and session dispatchers use. Lowercase
+  // and a trailing slash are not enough: // and one percent-decode must match
+  // or a variant of a limited POST skips the bucket.
+  const path = routePath(pathname);
   if (path === "/v1/fedmesh" || path.startsWith("/v1/fedmesh/")) {
     return "/v1/mesh/relay" + path.slice("/v1/fedmesh".length);
   }
@@ -50,8 +54,8 @@ export function requestLimitKind(pathname, method) {
     if (path === "/v1/fraggate/call" && m === "POST") return "fraggate_call";
     return "fraggate_read";
   }
-  // Seal on this path can dispatch a live FragGate op. Bill it as a call, not a read.
-  if (path === "/v1/interface" && m === "POST") return "fraggate_call";
+  // Seal on these paths can dispatch a live FragGate op. Bill both as a call, not a read.
+  if ((path === "/v1/interface" || path === "/v1/interface/orchestrate") && m === "POST") return "fraggate_call";
   // AGENT-SUBNET-1.0 (AZBot N2): every POST /v1/mesh/agents/* shares mesh_mutate; the status, directory
   // and challenge GETs get their own per-IP agent_read limit. GET receipts is the cached hourly snapshot.
   if (path === "/v1/mesh/agents" || path.startsWith("/v1/mesh/agents/")) {
@@ -63,6 +67,7 @@ export function requestLimitKind(pathname, method) {
   // GET, HEAD, HTML, and crawler reads stay outside this bucket.
   if (m === "POST" && (path === "/v1/mesh" || path.startsWith("/v1/mesh/"))) return "mesh_mutate";
   if (m === "POST" && (path === "/v1/memory" || path.startsWith("/v1/memory/"))) return "memory_mutate";
+  if (path === "/v1/harness/diff" && m === "POST") return "harness_diff";
   return null;
 }
 

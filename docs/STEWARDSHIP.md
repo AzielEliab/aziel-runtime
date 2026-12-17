@@ -2,7 +2,7 @@
 
 Author: Aziel Eliab only.
 
-Status: **mixed**. The protocol is spec. The checks and local receipts below are implemented in this tree. This paper is not LIVE fabric. It is not a Softwares card. It is not an MCP tool. `tools/list` stays 36. Softwares stay 42.
+Status: **mixed**. The protocol is spec. The checks and local receipts below are implemented in this tree. This paper is not LIVE fabric. It is not a Softwares card. It is not an MCP tool. Softwares stay 42. 2026-12-17: `tools/list` is 37 after main added `fraggate_preview`. The 2026-12-04 draft of this paper said 36. This paper still adds no MCP tool.
 
 Public identity: **Aziel Eliab**. The aka Aziel Elroi Eliab appears in `docs/steward-constitution.json` and `src/steward-constitution.js`. A legal name and a home address stay off public surfaces.
 

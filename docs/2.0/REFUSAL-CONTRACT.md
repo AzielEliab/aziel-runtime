@@ -170,6 +170,7 @@ New names only; no existing code changed or recycled. All are `ok: false`.
 | `ANCHOR-KEY-MISMATCH` | AZRT-ANCHOR-1.0 | Statement names a key other than the pinned one |
 | `ANCHOR-ORDER-BREAK` | AZRT-ANCHOR-1.0 | Statement `n` gap or `prev_statement_hash` break |
 | `ANCHOR-MISMATCH` | AZRT-ANCHOR-1.0 | Statement hash wrong, or an anchored head is no longer the runtime's row at that seq |
+| `ANCHOR-AUDIT-FAIL` | AZRT-AUDIT-GATE-1.0 | Newest verified auditor verdict is `AUDIT-FAIL`. On `GET /v1/anchor` this is 409 only when it is the first failing gate. During a build-witness pending window the status stays 503 `BUILD-WITNESS-PENDING` and `blocking` still lists `ANCHOR-AUDIT-FAIL`. Nested head matches use `HEAD-MATCH`, not `ANCHOR-OK` |
 | `ANCHOR-STORE-UNBOUND` / `ANCHOR-NO-ROW` / `ANCHOR-WALK-TOO-LONG` / `ANCHOR-BAD-QUERY` | AZRT-ANCHOR-1.0 | `/v1/anchor/row` cannot check |
 | `ANCHOR-PENDING` | AZRT-ANCHOR-COVERAGE-1.0 | A refusal head is not in the outside anchor log yet. The refusal still stands. Verify flags the row. Not a witness signature. |
 | `SCHEMA-DRIFT` | AZRT-SCHEMA-PIN-1.0 | Caller or session pinned a `tools/list` schema hash that no longer matches (409, nothing ran) |
@@ -179,6 +180,7 @@ New names only; no existing code changed or recycled. All are `ok: false`.
 | `STALE-WRITER-FENCED` | AZRT-WRITER-FENCE-1.0 | Presented writer epoch is older than the current fence (409, nothing ran). Not live. |
 | `SESSION-STOPPED` | AZRT-WRITER-FENCE-1.0 | The runtime stopped the session or chain. External effects are not undone (409). Not live. |
 | `SELF-AUDIT-REFUSED` | AZRT-HARNESS-SEAL-1.0 | A script or agent client tried to mint `issuer_kind=harness` (nothing appended). Not live. |
+| `SELF-CERTIFY-REFUSED` | AZRT-INDEPENDENT-VERIFY-1.0 | `verifier_id` matches any of the seven sealed id fields (`receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, `attribution.agent_id`, `intent.attribution.agent_id`) or `caller_identity` on the receipt, the payload, or attribution, including `intent.caller_identity` and `intent.attribution.caller_identity`, and the name after the first colon. A caller `writer_id` cannot hide those. A refusal receipt is sealed; the verification is not. Names are not authenticated. Not live. |
 | `EXPECT-SPEC-INVALID` / `EXPECT-VERDICT-INVALID` | AZRT-EXPECT-SPEC-1.0 | Malformed `expect` on open / `verdict` on close (400) |
 
 Every refusal above and every existing refuse code on `tools/call` / `POST /v1/fraggate/call` additionally returns `refusal_receipt` (AZRT-REFUSAL-RECEIPT-1.0). The code and envelope fields are unchanged.
@@ -232,3 +234,18 @@ internal `refusals` chain (`refusal.kind: "auth_rollup"`). New row code: `AUTH-R
 the per-minute row cap, summed). Cron log codes: `AUTH-ROLLUP-UNBOUND`, `AUTH-ROLLUP-STORE-UNBOUND`.
 Rollup rows spend their own reserved `rollup` share (9/min) of the writer's refusal cap, outside the REST
 240 (writer total 609). The header is documented at `#/components/headers/X-Azrt-Auth-Rollup`.
+
+## 5e. Tool scope refusals (additive, AZRT-TOOL-SCOPE-1.0, not live)
+
+| Code | When |
+|------|------|
+| `CONFIRM-REQUIRED` | A `high_risk` or `cost_incurring` call without `confirm: true`. Nothing ran. The refusal is sealed. |
+| `TOOL-OUT-OF-SCOPE` | The name is on the full list and outside the caller's scope. The sealed refusal records `requested_tool`. |
+| `COST-HELD` | A cost-incurring declaration with confirm. No paid provider path is enabled. Paid satellite stays HELD. Nothing ran. |
+| `TARGET-CONFLICT` | `name`, `slug`, `product`, and `tool` do not resolve to one target, or `op` and `verb` do not name one op. Aliases that resolve to the same target, such as `mesh` and `qnm`, are not a conflict. Nothing ran. |
+
+In-scope read calls are unchanged. Unauthenticated and operator `tools/list` stay 36. A read-only token's listing has no write tools. Cap-7 is not ICANN. Remain-OFF stays untouched. Receipts are hash-linked, sealed, and tamper-evident.
+
+Correction 2026-12-10: unauthenticated and operator `tools/list` are 37. Main added `fraggate_preview`. The sentence above that says 36 is the earlier contract text and is not rewritten. `TARGET-CONFLICT` refuses a `fraggate_call` or session exec whose `name`, `slug`, `product`, and `tool` do not resolve to one target, or whose `op` and `verb` do not name one op. Aliases that resolve to the same catalog target are not a conflict. Nothing ran.
+
+Correction 2026-12-17: `CONFIRM-REQUIRED` on session exec and session close also covers `dry_run: true` without boolean `confirm: true`. Nothing ran.
