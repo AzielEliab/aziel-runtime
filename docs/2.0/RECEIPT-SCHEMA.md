@@ -311,3 +311,27 @@ Kind stays `aziel-runtime.receipt`. New events `counterparty`, `probe`, and `aer
 `GET /v1/session/{id}/aer` requires no account. `aer1_conformance` is `draft-zambo-aer1-08` with kit `v1.4.0` result `43/43`. `aer1_chain_corpus` is `not_in_v1.4.0_tag`. Paper: [AZRT-RIB-021-022-025](../designs/AZRT-RIB-021-022-025.md).
 
 ---
+
+## 12. Decision-level error budget (AZRT-DECISION-BUDGET-1.0, not live)
+
+Kind: `aziel-runtime.decision-budget`. Spec: `AZRT-DECISION-BUDGET-1.0`. Code: `src/decision-budget.js`. Tests: `scripts/verify-decision-budget.mjs`. Paper: [AZRT-DECISION-BUDGET-1.0](../designs/AZRT-DECISION-BUDGET-1.0.md).
+
+This is its own hash-linked log. It is not a session receipt, not a ForgeReceipts body, not a ChainLock stamp, and not a FragGate ledger row. Hash is SHA-256 of `canonicalize(receipt without hash)`, the same canonicalizer as session receipts. The receipt is sealed and tamper-evident. `live` is false. `spec_status` is `not-live`.
+
+A row sealed before this kind exists is unchanged. This kind does not add keys to those canonical bytes.
+
+Events: `decision`, `budget_report`, `cap_drop`.
+
+A `decision` row records `agent_version`, `decision_class` (`action`, `refusal`, `rollback`, `checkpoint_miss`, `reversed`), and `ts_ms`. `policy_checkpoint_miss` is the checkpoint-miss class. `readBudget` is read-only. Per agent version and per `window_ms` window it counts `total_actions`, `actions`, `refusals`, `rollbacks`, `checkpoint_misses`, and `reversed` from decision rows only. A budget-report row is not an action. A caller-supplied tally is not a count.
+
+Caps are parts per million: `max_refusal_rate`, `max_rollback_rate`, `max_checkpoint_miss_rate`, `max_reversed_rate`. At least one cap is required. A missing or empty budget is `BUDGET-BAD-BUDGET`. A class is over budget when `count * 1_000_000 > cap_ppm * total_actions`. Equal to the cap stays within budget.
+
+`canaryGate` holds on any doubt and does not throw (`BUDGET-GATE-HOLD`). It recomputes every body hash. The caller must pass `expected_tip` and `expected_length`. They have to match the stored anchor and a fresh verify. Omitting either one is `BUDGET-TIP-REQUIRED`. A wrong tip or length is `BUDGET-TIP-MISMATCH`. `ledger.tip` is a same-object record. An append is refused unless that stored tip and sealed length already equal the verified chain, so a dropped tail is not repaired by a later seal. `readBudget().promote` is a row summary, not a promotion decision. When a `budget_report` for the window is sealed, the gate reads the caps from that receipt. With no sealed report, the caps stay caller-asserted. The evaluation clock stays caller-asserted either way. A time string needs `Z` or a numeric offset. The version needs decisions in the window that contains `now`. An over-budget window at or before that clock holds, and so does a later over-budget window. The chain cap holds every version. The total seal cap holds every version for that evaluation minute. A dropped refusal, rollback, checkpoint miss, or reversed record seals a cap-exempt `cap_drop` marker for that version only. The marker window is the decision time. A later minute does not clear it. A marker dated ahead of the gate, within the seal skew, holds the current window. The gate caps are the per-key minimum of the caller caps and every sealed report for that window. `ledger.tip` is a field on the ledger object, not an independent shelf. One version at its own cap, with no drop, does not hold the others, and the next minute can promote.
+
+Seals on one ledger are serialized. A `decision_id` is not scoped to a version. An exact replay (same id, class, version, and `ts_ms`) is idempotent. Any other reuse by a refusal, rollback, checkpoint miss, or reversed action seals one `cap_drop` marker (`cap: "id"`) for that id and version. Repeats do not append. `clearCapDrop` is a tip-guarded ledger-holder clear. It names that marker seq, must present the stored tip, and records a caller-asserted `actor` and `reason` with `operator_identity` `none`. A cleared marker is ignored, so the next collision seals a new marker. The first retry that omits `ts` seals one marker and holds. Only a later repeat of that id and version appends nothing, and that repeat still holds. A chain at 180 rotates by opening a new ledger. An action reuse returns `BUDGET-DUP-ID` and writes nothing. `ledger.tip` and `sealed_length` stay fields on the ledger object. They are not an independent shelf. A budget report spends the total cap, the `budget_report` class, and each version it names. The same window, budget, and decision tip is `BUDGET-DEDUPE`. Counts come from the receipts. `DECISION_SEAL_CAP.total` is 170 and `per_class` is 160, both below `DECISION_CHAIN_CAP` 180. Verify refuses a chain longer than 180 before the walk. It hashes each receipt once and folds each decision into a window once per distinct window, not once per report. A chain that does not verify holds the canary and seals nothing further.
+
+`sealBudgetReport` recomputes the rows and appends one `budget_report`. Verify recomputes those rows from the decision receipts before the report. A mismatch is `BUDGET-REPORT-DIVERGE`.
+
+A rollback row records that an agent action was rolled back. It does not remove or rewrite a receipt.
+
+Cap-7 and `.aziel` strings on a row stay names (`name_resolved: false`). The sealed `boundary` says Cap-7 is not ICANN and not a public egress IP. `paid_sat` is `HELD`. Not a Softwares card. Not an MCP tool. Not a public door.
