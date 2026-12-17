@@ -55,4 +55,8 @@ Honest: HTML CSP is not a nonce lock. The door script stays inline.
 
 `scripts/verify-f03-f05.mjs`
 
+## 2026-12-17 — RATE fetch is not an RPC outage
+
+The table row above stays as written. RateQuota does not extend `DurableObject`. workerd still exposes `stub.take`, and that call throws `does not support RPC`. The limiter counts through `stub.fetch` (`POST https://rate/take`). That throw is not RATE down. A `fetch` throw or HTTP 5xx on a sensitive bucket (`mcp`, `open`, `exec`, `anon_mutate`, `mesh_mutate`, `memory_mutate`, `fraggate_call`) still refuses HTTP 429 `RATE-DEGRADED` with enforcement `fail-closed`. Test: `scripts/verify-rate-quota-rpc.mjs`.
+
 Identity: Aziel Eliab only.
