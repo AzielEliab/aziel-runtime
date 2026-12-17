@@ -142,6 +142,7 @@ export const ADDITIVE_RECEIPT_FIELDS = Object.freeze([
   "model_version",
   "model_basis",
   "model_finding",
+  "mcp_pin_receipt", // AZRT-MCP-PIN-1.0 (RIB-073, session-chain copy of an in-memory pin receipt)
 ]);
 // RIB-071 harness_fingerprint, harness_stored, and harness_label are runtime-stamped
 // after appendReceipt strips caller extras. They are not caller additive fields, so
