@@ -89,13 +89,14 @@ export async function runCleanRoomProbe() {
     slug: "godlock",
     op: "score",
     payload: { text: "ABAD does not layer on phi." },
+    confirm: true,
   });
   if (exec.status !== 200) throw new Error(`session exec status ${exec.status}`);
   const receiptsRes = await json(`/v1/session/${sid}/receipts`);
   const receipts = receiptsRes.data.receipts;
   const chain = await verifyChainStrict(Array.isArray(receipts) ? receipts : []);
   if (!chain.ok) throw new Error(`receipt chain failed: ${JSON.stringify(chain.errors)}`);
-  await json(`/v1/session/${sid}/close`, "POST", {});
+  await json(`/v1/session/${sid}/close`, "POST", { confirm: true });
 
   return {
     mcp: {
