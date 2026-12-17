@@ -1569,7 +1569,7 @@ const schema = readFileSync(new URL("../docs/2.0/RECEIPT-SCHEMA.md", import.meta
 const tests = readFileSync(new URL("../docs/2.0/TESTS.md", import.meta.url), "utf8");
 const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
 ok(readme.includes("AZRT-DECISION-BUDGET-1.0") && readme.includes("RIB-069"), "design index names the budget");
-ok(schema.includes("## 13. Decision-level error budget") && schema.includes(DECISION_BUDGET_KIND), "receipt schema names the kind");
+ok(schema.includes("## 12. Decision-level error budget") && schema.includes(DECISION_BUDGET_KIND), "receipt schema names the kind");
 ok(tests.includes("verify-decision-budget.mjs"), "test index names the script");
 ok(changelog.includes("AZRT-DECISION-BUDGET-1.0") && changelog.includes("RIB-069"), "changelog names the budget");
 
