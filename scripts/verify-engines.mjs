@@ -14,7 +14,9 @@ import { verifyChainStrict } from "../src/session-core.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
+const OPERATOR = "engines-test-operator-token";
 const env = {
+  RUNTIME_TOKEN: OPERATOR,
   VIBELOCK: {
     fetch: async () =>
       new Response(JSON.stringify({ ok: true, mocked: true }), {
@@ -123,7 +125,7 @@ async function jsonReq(path, method, body) {
   const res = await handler(
     new Request(origin + path, {
       method,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", Authorization: "Bearer " + OPERATOR },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
     env,

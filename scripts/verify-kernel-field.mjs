@@ -28,7 +28,7 @@ assert.equal(list.kernel_repo_url, "https://github.com/AzielEliab/fraggate");
 // and with the AZVPN artifact (isolate-inbox honesty: not the QNM packet path; counts unchanged).
 // and with the 4dmap artifact (hermetic tests do not dial news or weather feeds; counts unchanged).
 // and with the aznet skill line (tools/list is 37; fraggate_preview is the read-only dry run).
-assert.equal(list.registry_digest, "7f438ccf0ceae8d6168248be2cdea06ada62b92335ea7740d0ed9d4bb5561c36");
+assert.equal(list.registry_digest, "f900446d0a60bfee2d7de9ae037fd70fd246d2fda7d59eb29263dd2727f1a33a");
 assert.equal(list.stub_op_count, 363);
 assert.equal(list.live_count, 42);
 n += 5;

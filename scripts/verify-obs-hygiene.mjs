@@ -704,12 +704,12 @@ const PASS = "hunter2-password-value";
   const { default: worker } = await import("../src/index.js");
   const { memorySessionNamespace } = await import("../src/session-do.js");
   const origin = "https://aziel-runtime.example";
-  const env = {};
+  const env = { RUNTIME_TOKEN: "obs-hygiene-operator-token" };
   env.SESSION = memorySessionNamespace(env);
   const post = async (path, body) => {
     const res = await worker.fetch(new Request(origin + path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", Authorization: "Bearer obs-hygiene-operator-token" },
       body: JSON.stringify(body),
     }), env);
     return { status: res.status, data: await res.json() };
@@ -718,6 +718,7 @@ const PASS = "hunter2-password-value";
   assert.equal(opened.status, 200, JSON.stringify(opened.data).slice(0, 240));
   const id = opened.data.session.id;
   const elevated = await post(`/v1/session/${id}/exec`, {
+    confirm: true,
     slug: "azclce",
     op: "score",
     payload: { r: "a", d: "b", p: "c" },
@@ -729,7 +730,9 @@ const PASS = "hunter2-password-value";
   assert.equal(elevated.data.ok, false);
   assert.equal(JSON.stringify(elevated.data).includes('"TRUSTED"'), false);
   assert.equal(JSON.stringify(elevated.data).includes("admin"), false);
-  const receiptRes = await worker.fetch(new Request(origin + `/v1/session/${id}/receipt`), env);
+  const receiptRes = await worker.fetch(new Request(origin + `/v1/session/${id}/receipt`, {
+    headers: { Authorization: "Bearer obs-hygiene-operator-token" },
+  }), env);
   const receiptBody = await receiptRes.json();
   assert.notEqual(receiptBody.receipt && receiptBody.receipt.event, "exec");
   check(true, "http exec guard");
