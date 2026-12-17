@@ -230,3 +230,5 @@ Binding-only / unsupported isolate ops may still return `FG-LOCAL-ONLY` with mes
 - No flattening of `tools/list`.
 - No public SMTP, remote shell, VPN hop, deanonymize, Tor/phoenix, or unknown-tool fallback.
 - No invented OAuth IdP / Zenodo DOI / Framagit URL / Glama UUID / .
+
+Correction 2026-12-17: the earlier `token` row stays as written. `authoritySnapshot.token` is `required-on-privileged`. Privileged routes (session private state, tether push, lattice wrap) require the operator token in every configuration. `REQUIRE_TOKEN` does not reopen them. A missing `RUNTIME_TOKEN` fail-closes those routes. When `REQUIRE_TOKEN` is on and the secret is missing, `GET /v1/ready` is 503. Public read discovery and public FragGate call stay open. Identity Aziel Eliab only.
