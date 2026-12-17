@@ -1017,6 +1017,9 @@ function recheckBody(body) {
     if (!HANDLE_RE.test(String(body.peer || ""))) throw new StewardError("STEWARD-ACTOR", "A peer id is a short handle.");
     if (body.direction !== "in" && body.direction !== "out") throw new StewardError("STEWARD-INTEROP-DIRECTION", "Direction is in or out.");
     if (!isHex64(body.payload_hash)) throw new StewardError("STEWARD-PREV", "The payload hash is 64 hex characters.");
+    if ((body.refused !== true && body.refused !== false) || typeof body.code !== "string" || !body.code) {
+      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An external runtime stays untrusted.");
+    }
   }
   if (body.spec === MODEL_RUN_SPEC) {
     const model = body.model;
@@ -1030,7 +1033,26 @@ function recheckBody(body) {
     if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.some((hash) => !isHex64(hash))) {
       throw new StewardError("STEWARD-PREV", "The outcome names 64-hex receipt hashes.");
     }
+    if (body.run_hashes.length < 2 || body.run_hashes.length > 8) {
+      throw new StewardError("STEWARD-SHAPE", "The outcome names the sealed runs.");
+    }
   }}
+
+function outcomeFields(body) {
+  if (!body || body.majority_vote !== false) return "vote";
+  const agree = body.agreement === "agree"
+    && body.disagreement === false
+    && body.human_review === false
+    && body.decision === "unanimous"
+    && isHex64(body.outcome_hash);
+  const disagree = body.agreement === "disagree"
+    && body.disagreement === true
+    && body.human_review === true
+    && body.decision === "human-review"
+    && body.outcome_hash == null;
+  if (agree || disagree) return null;
+  return body.agreement === "agree" ? "agreement" : "review";
+}
 
 export async function verifyStewardReceipt(row) {
   if (!row || !RECEIPT_SPECS.has(row.spec) || row.spec !== row.body?.spec || row.live !== false || row.public_append !== false) {
@@ -1058,13 +1080,8 @@ export async function verifyStewardReceipt(row) {
     return { ok: false, reason: "model" };
   }
   if (row.spec === ENSEMBLE_OUTCOME_SPEC) {
-    if (row.body.majority_vote !== false) return { ok: false, reason: "vote" };
-    if (row.body.disagreement === true && (row.body.human_review !== true || row.body.outcome_hash != null || row.body.decision !== "human-review")) {
-      return { ok: false, reason: "review" };
-    }
-    if (row.body.agreement === "agree" && (row.body.disagreement !== false || row.body.human_review !== false || !isHex64(row.body.outcome_hash))) {
-      return { ok: false, reason: "agreement" };
-    }
+    const fields = outcomeFields(row.body);
+    if (fields) return { ok: false, reason: fields };
   }
   return { ok: true };
 }
