@@ -110,13 +110,20 @@ function intentIsInFlight(row) {
   return row && row.type === "intent" && inFlight.has(flightId(row.caller_scope, row.idempotency_key));
 }
 
+function outcomeIndex(intentHash, from) {
+  if (!intentHash) return -1;
+  for (let i = from; i < receipts.length; i++) {
+    if (receipts[i].type === "outcome" && receipts[i].intent_hash === intentHash) return i;
+  }
+  return -1;
+}
+
 /**
- * How many leading rows can leave together. A refusal that cites the head
- * intent leaves in the same prefix, including the finished pairs between
- * them. A refusal that cites one of those pairs leaves in that same prefix
- * too, even when it sits further on. Nothing is rewritten, and a hole is not
- * cut in the middle. An in-flight intent stops the prefix. 0 means nothing
- * can leave.
+ * How many leading rows can leave together. A finished intent leaves with its
+ * outcome even when another intent sits between them. A refusal that cites
+ * any intent in that prefix leaves in the same prefix. Nothing is rewritten,
+ * and a hole is not cut in the middle. An in-flight intent stops the prefix.
+ * 0 means nothing can leave.
  */
 function evictionSpan() {
   const head = receipts[0];
@@ -127,20 +134,33 @@ function evictionSpan() {
     return still ? 0 : 1;
   }
   if (head.type !== "intent") return 0;
-  const next = receipts[1];
-  if (!next || next.type !== "outcome" || next.intent_hash !== head.hash) return 0;
-  let lastCite = 1;
-  for (let i = 2; i < receipts.length; i++) {
+  const own = outcomeIndex(head.hash, 1);
+  if (own < 0) return 0;
+  let lastCite = own;
+  for (let i = own + 1; i < receipts.length; i++) {
     if (receipts[i].type === "refusal" && receipts[i].intent_hash === head.hash) lastCite = i;
   }
-  if (lastCite === 1) return 2;
   let end = lastCite;
   let grew = true;
   while (grew) {
     grew = false;
+    for (let i = 0; i <= end; i++) {
+      const row = receipts[i];
+      if (intentIsInFlight(row)) return 0;
+      if (row.type === "intent") {
+        const at = outcomeIndex(row.hash, i + 1);
+        if (at < 0) return 0;
+        if (at > end) {
+          end = at;
+          grew = true;
+          break;
+        }
+      }
+    }
+    if (grew) continue;
     const inside = new Set();
     for (let i = 0; i <= end; i++) {
-      if (receipts[i].type === "intent" && receipts[i].hash) inside.add(receipts[i].hash);
+      if (receipts[i].type === "intent" && receipts[i].hash && receipts[i].hash !== head.hash) inside.add(receipts[i].hash);
     }
     for (let i = end + 1; i < receipts.length; i++) {
       const row = receipts[i];
@@ -150,22 +170,6 @@ function evictionSpan() {
         break;
       }
     }
-  }
-  for (let i = 2; i <= end; i++) {
-    const row = receipts[i];
-    if (intentIsInFlight(row)) return 0;
-    if (row.type === "intent") {
-      const paired = receipts[i + 1];
-      if (!paired || paired.type !== "outcome" || paired.intent_hash !== row.hash) return 0;
-      continue;
-    }
-    if (row.type === "outcome") {
-      const prev = receipts[i - 1];
-      if (!prev || prev.type !== "intent" || row.intent_hash !== prev.hash) return 0;
-      continue;
-    }
-    if (row.type === "refusal") continue;
-    return 0;
   }
   return end + 1;
 }
@@ -674,17 +678,19 @@ async function runLocked(opts) {
   // One turn so a same-key caller that skipped the key lock can observe this gap.
   await new Promise((resolve) => setImmediate(resolve));
   if (prior && prior.binding_hash && prior.binding_hash !== binding_hash) {
-    const refusal = prior.intent_row
-      ? await withChain(() => sealRefusalReceipt({
+    const refusal = await withChain(() => {
+      const live = priorFor(key, scope);
+      if (!live || !live.intent_row) return unrecordedRefusal(key, IDEMPOTENCY_BINDING, live && live.intent_hash);
+      return sealRefusalReceipt({
         ...names,
         idempotency_key: key,
         caller_scope: scope,
         binding_hash,
-        intent_hash: prior.intent_hash,
+        intent_hash: live.intent_hash,
         code: IDEMPOTENCY_BINDING,
         at,
-      }))
-      : unrecordedRefusal(key, IDEMPOTENCY_BINDING, prior.intent_hash);
+      });
+    });
     if (refusal && refusal.capped) {
       return {
         refused: true,
@@ -718,33 +724,38 @@ async function runLocked(opts) {
   }
   const opened = await withChain(async () => {
     const decision = decideSideEffect(prior, report);
+    const live = priorFor(key, scope);
     if (decision.action === "refuse") {
-      if (!prior || !prior.intent_row) {
-        return { phase: "refuse", key, prior, refusal: unrecordedRefusal(key, decision.code, prior && prior.intent_hash) };
+      if (!live || !live.intent_row) {
+        return { phase: "refuse", key, prior: live, refusal: unrecordedRefusal(key, decision.code, live && live.intent_hash) };
       }
       const refusal = await sealRefusalReceipt({
         ...names,
         idempotency_key: key,
         caller_scope: scope,
         binding_hash,
-        intent_hash: prior && prior.intent_hash,
+        intent_hash: live.intent_hash,
         code: decision.code,
         at,
       });
       if (refusal && refusal.capped) {
-        return { phase: "refuse", key, prior, refusal: unrecordedRefusal(key, decision.code, prior && prior.intent_hash) };
+        return { phase: "refuse", key, prior: live, refusal: unrecordedRefusal(key, decision.code, live && live.intent_hash) };
       }
-      return { phase: "refuse", key, prior, refusal };
+      return { phase: "refuse", key, prior: live, refusal };
     }
     if (decision.action === "reconcile" && decision.redispatch === false) {
       if (slotsLeft() < 1) evictCompleted(1);
       if (slotsLeft() < 1) return { phase: "cap" };
+      const cited = priorFor(key, scope);
+      if (!cited || !cited.intent_row) {
+        return { phase: "reconcile", key, prior: cited, outcome: null };
+      }
       const outcome = await sealOutcomeReceipt({
         ...names,
         idempotency_key: key,
         caller_scope: scope,
         binding_hash,
-        intent_hash: prior.intent_hash,
+        intent_hash: cited.intent_hash,
         outcome: "ok",
         call_ok: true,
         call_code: "RECONCILED",
@@ -752,9 +763,9 @@ async function runLocked(opts) {
         at,
       });
       if (outcome && !outcome.capped) {
-        rememberSettled(scope, key, { binding_hash, outcome: "ok", intent_hash: prior.intent_hash });
+        rememberSettled(scope, key, { binding_hash, outcome: "ok", intent_hash: cited.intent_hash });
       }
-      return { phase: outcome && outcome.capped ? "cap" : "reconcile", key, prior, outcome };
+      return { phase: outcome && outcome.capped ? "cap" : "reconcile", key, prior: cited, outcome };
     }
     const reuse = Boolean(prior && prior.intent_row && prior.outcome === "sent_no_ack");
     const need = reuse ? 1 : 2;

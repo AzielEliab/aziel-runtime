@@ -1016,6 +1016,8 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   await nestedRefusal(live);
   await emptyWindowAnchor(live);
   await doorNestedRefusal();
+  await overlapThenSequential(live);
+  await staleRefusalOrphan(live);
   n += 1;
 }
 
@@ -1325,6 +1327,83 @@ async function doorNestedRefusal() {
   const ledger = await verifyLedger({ kind: "aziel-runtime.fraggate.ledger", seq: 0, tip: "0".repeat(64), entries: [] });
   assert.equal(ledger.intent_outcome.ok, true, JSON.stringify(ledger.intent_outcome.errors));
   assert.equal(ledger.ok, true);
+}
+
+async function overlapThenSequential(mod) {
+  mod.resetIntentOutcomes();
+  let release;
+  const hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  let aEntered = false;
+  let bEntered = false;
+  const first = mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "over-a-0001", payload: { n: 1 } },
+    dispatch: async () => {
+      aEntered = true;
+      await hold;
+      return { ok: true };
+    },
+  });
+  while (!aEntered) await new Promise((resolve) => setTimeout(resolve, 5));
+  const second = mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "over-b-0001", payload: { n: 2 } },
+    dispatch: async () => {
+      bEntered = true;
+      return { ok: true };
+    },
+  });
+  while (!bEntered) await new Promise((resolve) => setTimeout(resolve, 5));
+  release();
+  const [aDone, bDone] = await Promise.all([first, second]);
+  assert.equal(aDone.dispatched, true);
+  assert.equal(bDone.dispatched, true);
+  const rows = mod.intentOutcomeReceipts();
+  const aIntent = rows.find((row) => row.type === "intent" && row.idempotency_key === "over-a-0001");
+  const aOutcome = rows.find((row) => row.type === "outcome" && row.intent_hash === aIntent.hash);
+  assert.ok(rows.indexOf(aOutcome) > rows.indexOf(aIntent) + 1);
+  let capped = 0;
+  for (let i = 0; i < 40; i++) {
+    const row = await callOk(mod, "over-seq-" + String(i).padStart(4, "0"), { i });
+    if (row.code === "INTENT-CHAIN-CAP") capped += 1;
+    else assert.equal(row.dispatched, true, "seq " + i + " " + JSON.stringify(row).slice(0, 180));
+  }
+  assert.equal(capped, 0);
+  const checked = await mod.verifyIntentOutcomes(mod.intentOutcomeReceipts(), { anchor: mod.intentOutcomeAnchor() });
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
+}
+
+async function staleRefusalOrphan(mod) {
+  mod.resetIntentOutcomes();
+  const head = "stale-head-001";
+  assert.equal((await callOk(mod, head, { n: 1 })).dispatched, true);
+  for (let i = 0; i < 30; i++) {
+    assert.equal((await callOk(mod, "stale-fill-" + String(i).padStart(4, "0"), { i })).dispatched, true);
+  }
+  const planted = await mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: head, payload: { n: 1 } },
+  });
+  assert.equal(planted.refusal && planted.refusal.code, "DUPLICATE-INTENT");
+  const dup = mod.runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: head, payload: { n: 1 } },
+    dispatch: async () => ({ ok: true }),
+  });
+  const neu = callOk(mod, "stale-next-0001", { n: 9 });
+  const [dupRow, neuRow] = await Promise.all([dup, neu]);
+  assert.equal(dupRow.refusal && dupRow.refusal.code, "DUPLICATE-INTENT");
+  assert.equal(neuRow.dispatched, true, JSON.stringify(neuRow).slice(0, 200));
+  const rows = mod.intentOutcomeReceipts();
+  assert.equal(refusalOrphan(rows), null, JSON.stringify(refusalOrphan(rows)));
+  const checked = await mod.verifyIntentOutcomes(rows, { anchor: mod.intentOutcomeAnchor() });
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
+  assert.equal(checked.errors.some((item) => item.error === "INTENT-LINK-BROKEN"), false);
+  const again = await callOk(mod, "stale-next-0002", { n: 8 });
+  assert.notEqual(again.code, "INTENT-CHAIN-CAP");
+  assert.equal(again.dispatched, true);
 }
 
 async function orphanHeadOutcome(mod) {
@@ -1801,7 +1880,7 @@ const mutants = [
   { id: "M17 seq", from: "const seq = (receipts.length ? receipts[receipts.length - 1].seq : windowAnchor.seq) + 1;", to: "const seq = (receipts.length ? receipts[receipts.length - 1].seq : windowAnchor.seq);", run: seqStartsAtOne },
   { id: "M19 seq", from: 'if (row.seq !== origin + i) errors.push({ seq, error: "seq_mismatch" });', to: 'if (false && row.seq !== origin + i) errors.push({ seq, error: "seq_mismatch" });', run: seqGap },
   { id: "X05 later refusal", from: 'if (receipts[i].type === "refusal" && receipts[i].intent_hash === head.hash) lastCite = i;', to: 'if (false && receipts[i].type === "refusal" && receipts[i].intent_hash === head.hash) lastCite = i;', run: laterRefusal },
-  { id: "X06 in-flight blocks prefix", from: "if (intentIsInFlight(row)) return 0;\n    if (row.type === \"intent\") {\n      const paired = receipts[i + 1];\n      if (!paired || paired.type !== \"outcome\" || paired.intent_hash !== row.hash) return 0;", to: "if (row.type === \"intent\") {\n      const paired = receipts[i + 1];\n      if (false && (!paired || paired.type !== \"outcome\" || paired.intent_hash !== row.hash)) return 0;", run: inFlightBlocksRefusal },
+  { id: "X06 in-flight blocks prefix", from: "if (intentIsInFlight(row)) return 0;\n      if (row.type === \"intent\") {\n        const at = outcomeIndex(row.hash, i + 1);\n        if (at < 0) return 0;", to: "if (row.type === \"intent\") {\n        const at = outcomeIndex(row.hash, i + 1);\n        if (false && at < 0) return 0;", run: inFlightBlocksRefusal },
   { id: "X08 orphan head outcome", from: 'if (head.type === "outcome") return 1;', to: 'if (false && head.type === "outcome") return 1;', run: orphanHeadOutcome },
   { id: "X09 nested refusal", from: 'if (row.type === "refusal" && inside.has(row.intent_hash))', to: 'if (false && row.type === "refusal" && inside.has(row.intent_hash))', run: nestedRefusal },
   { id: "T07 empty anchor", from: "const prev = receipts.length ? receipts[receipts.length - 1].hash : windowAnchor.prev_hash;", to: "const prev = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;", run: emptyWindowAnchor },

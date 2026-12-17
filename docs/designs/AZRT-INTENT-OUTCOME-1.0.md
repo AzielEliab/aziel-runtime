@@ -14,6 +14,8 @@ Sources: RIB-070 (@vishwanath_tns, 2026-12-10). Code: `src/intent-outcome.js`. T
 
 2026-12-17, fourth correction. When that refusal is the newest row, the pairs between it and its intent stay. The refusal leaves from the tail. The chain does not restart at seq 1. Restart and another isolate still dispatch the same key.
 
+2026-12-17, sixth correction. Overlapping calls do not leave the window stuck when an intent's outcome is not the next row. A refusal re-reads its intent in the same chain step that seals the refusal. Restart and another isolate still dispatch the same key.
+
 2026-12-17, fifth correction. A refusal of a later key whose pair sits inside the head prefix leaves in that same prefix, even when the refusal itself sits further on. The later pair is not dropped while its refusal stays. Stored rows are not rewritten. An in-flight intent still stops the prefix. Restart and another isolate still dispatch the same key.
 
 A side-effecting tool call carries one idempotency key. The runtime records an intent receipt before dispatch and an outcome receipt after it. The outcome is `ok`, `failed`, or `sent_no_ack`. The outcome receipt's `intent_hash` is the intent receipt hash, and `prev_hash` links the chain. Both receipts carry the same key and the same `binding_hash` (sha256 of canonical tool, slug, op, and the remaining arguments). When the caller omits the key, the runtime generates an `idem_` key and returns it on the result.
