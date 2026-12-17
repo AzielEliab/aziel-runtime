@@ -172,44 +172,66 @@ function quotaStub(env, name) {
   return null;
 }
 
+/**
+ * workerd's DurableObjectStub exposes every name, including take, as an RPC
+ * function. RateQuota does not extend DurableObject (Node tests import this
+ * file with no cloudflare:workers binding), so stub.take throws
+ * "does not support RPC". That throw is not an outage. The fetch handler is
+ * the quota contract. A fetch throw or HTTP 5xx is an outage.
+ */
+function rpcUnsupported(err) {
+  const msg = err && err.message != null ? String(err.message) : String(err || "");
+  return /does not support RPC/i.test(msg) || /not declared with extends DurableObject/i.test(msg);
+}
+
+function durableQuota(taken) {
+  return {
+    ...taken,
+    rate_backend: "durable-object",
+    shared_across_isolates: true,
+    global_quota: false,
+    cf_overwrite_proven: false,
+    degraded: false,
+    degradation_explicit: true,
+  };
+}
+
+async function readFetchQuota(stub, limit, now) {
+  const res = await stub.fetch(
+    new Request("https://rate/take", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ limit, window_ms: RATE_WINDOW_MS, now }),
+    }),
+  );
+  if (!res || typeof res.status !== "number" || res.status >= 500) {
+    const status = res && typeof res.status === "number" ? res.status : "missing";
+    throw new Error("RATE fetch " + status);
+  }
+  return res.json();
+}
+
+async function readQuotaDecision(stub, limit, now) {
+  const payload = { limit, window_ms: RATE_WINDOW_MS, now };
+  if (typeof stub.take === "function") {
+    try {
+      const taken = await stub.take(payload);
+      if (taken && typeof taken.ok === "boolean") return taken;
+    } catch (err) {
+      if (!rpcUnsupported(err)) throw err;
+    }
+  }
+  if (typeof stub.fetch !== "function") return null;
+  return readFetchQuota(stub, limit, now);
+}
+
 export async function takeDistributedRateSlot(env, bucket, key, limit, now = Date.now()) {
   const sensitive = SENSITIVE_WRITE_BUCKETS.has(bucket);
   const stub = quotaStub(env, `${bucket}:${key}`);
   if (stub) {
     try {
-      if (typeof stub.take === "function") {
-        const taken = await stub.take({ limit, window_ms: RATE_WINDOW_MS, now });
-        if (taken && typeof taken.ok === "boolean") {
-          return {
-            ...taken,
-            rate_backend: "durable-object",
-            shared_across_isolates: true,
-            global_quota: false,
-            cf_overwrite_proven: false,
-            degraded: false,
-            degradation_explicit: true,
-          };
-        }
-      }
-      const res = await stub.fetch(
-        new Request("https://rate/take", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ limit, window_ms: RATE_WINDOW_MS, now }),
-        }),
-      );
-      const body = await res.json();
-      if (body && typeof body.ok === "boolean") {
-        return {
-          ...body,
-          rate_backend: "durable-object",
-          shared_across_isolates: true,
-          global_quota: false,
-          cf_overwrite_proven: false,
-          degraded: false,
-          degradation_explicit: true,
-        };
-      }
+      const taken = await readQuotaDecision(stub, limit, now);
+      if (taken && typeof taken.ok === "boolean") return durableQuota(taken);
       const refused = degradedSlot(bucket, limit, sensitive);
       if (refused) return refused;
     } catch {
