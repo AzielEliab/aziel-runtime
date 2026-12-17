@@ -273,15 +273,15 @@ const ORDINARY_WORDS = new Set([
   "a", "about", "accepted", "after", "again", "all", "already", "also", "always",
   "an", "and", "another", "any", "are", "as", "at", "auth", "be", "because",
   "been", "before", "being", "but", "by", "can", "change", "changed", "for",
-  "from", "further", "has", "have", "here", "if", "in", "into", "is", "it",
+  "from", "further", "has", "have", "header", "here", "if", "in", "into", "is", "it",
   "its", "just", "keep", "kept", "lab", "later", "like", "local", "made",
-  "make", "many", "may", "more", "most", "must", "need", "needed", "next",
+  "make", "many", "may", "missing", "more", "most", "must", "need", "needed", "next",
   "no", "not", "note", "now", "of", "on", "once", "only", "or", "ordinary",
   "other", "our", "out", "over", "password", "planned", "please", "public",
-  "rather", "ready", "really", "rotation", "same", "setup", "should", "so",
+  "rather", "ready", "really", "rotate", "rotated", "rotation", "same", "setup", "should", "so",
   "some", "soon", "still", "such", "than", "that", "the", "their", "them",
-  "then", "there", "these", "they", "this", "those", "through", "to", "today",
-  "under", "until", "up", "used", "using", "was", "we", "were", "what", "when",
+  "then", "there", "these", "they", "this", "those", "through", "to", "today", "token", "tokens",
+  "under", "until", "up", "used", "using", "was", "we", "were", "weekly", "what", "when",
   "where", "which", "while", "will", "with", "within", "without", "would",
   "you", "your",
 ]);
@@ -290,39 +290,113 @@ function looksLikeWord(token) {
   return ORDINARY_WORDS.has(token);
 }
 
+function unknownLetterToken(token) {
+  return /^[a-z]+$/u.test(token) && !looksLikeWord(token);
+}
+
 function gluedScheme(text, index) {
   return index > 0 && /[a-z0-9_]/.test(text[index - 1]);
 }
 
-/** A Basic credential is base64 or an opaque token, not a word after "basic". */
+function isOpenSep(ch) {
+  return /[\s:;=,"'`()<>\[\]{}|\\]/u.test(ch);
+}
+
+function isCloser(ch) {
+  return /["'`)>\]}]/u.test(ch);
+}
+
+/** Tokens after a scheme. The first separator may be punctuation, quotes, or brackets. */
+function readTokens(text, start, tokenChar) {
+  let i = start;
+  while (i < text.length && isOpenSep(text[i])) i += 1;
+  if (i === start) return [];
+  const tokens = [];
+  while (i < text.length && tokenChar(text[i])) {
+    let j = i + 1;
+    while (j < text.length && tokenChar(text[j])) j += 1;
+    tokens.push(text.slice(i, j));
+    i = j;
+    while (i < text.length && isCloser(text[i])) i += 1;
+    const before = i;
+    while (i < text.length && isOpenSep(text[i])) i += 1;
+    if (i === before) break;
+  }
+  return tokens;
+}
+
+function basicTokenChar(ch) {
+  return /[a-z0-9+/=]/u.test(ch);
+}
+
+function bearerTokenChar(ch) {
+  return /[a-z0-9\-._~+/]/u.test(ch);
+}
+
+function bearerLater(token) {
+  if (looksLikeWord(token)) return false;
+  if (unknownLetterToken(token)) return true;
+  return token.length >= 8;
+}
+
+/** A Basic credential is base64 or a letters-only token, not a known word after "basic". */
 function basicCredential(text) {
-  const re = /basic\s+([a-z0-9+/=]+)/g;
+  const re = /basic/g;
   let match;
   while ((match = re.exec(text))) {
-    const token = match[1];
+    const after = match.index + "basic".length;
+    if (after < text.length && /[a-z0-9_]/u.test(text[after])) continue;
+    const tokens = readTokens(text, after, basicTokenChar);
+    if (!tokens.length) continue;
+    let token = tokens[0];
     if (gluedScheme(text, match.index)) {
       if (token.length >= 4) return true;
       continue;
     }
-    if (looksLikeWord(token)) continue;
-    if (token.length === 8 || token.length === 10 || token.length === 14) return true;
-    if (token.length < 8 || token.length % 4 !== 0) continue;
-    if (!/^(?:[a-z0-9+/]{4}|[a-z0-9+/]{3}=|[a-z0-9+/]{2}==)+$/.test(token)) continue;
-    if (/[0-9+/=]/.test(token) || token.length >= 12) return true;
+    for (token of tokens) {
+      if (looksLikeWord(token)) continue;
+      if (unknownLetterToken(token)) return true;
+      if (token.length === 8 || token.length === 10 || token.length === 14) return true;
+      if (token.length < 8 || token.length % 4 !== 0) continue;
+      if (!/^(?:[a-z0-9+/]{4}|[a-z0-9+/]{3}=|[a-z0-9+/]{2}==)+$/.test(token)) continue;
+      if (/[0-9+/=]/.test(token) || token.length >= 12) return true;
+    }
   }
   return false;
 }
 
-/** A Bearer credential is an opaque token, not a word after a whole-word "bearer". */
+/** A Bearer credential is a later opaque token, not only the first word after "bearer". */
 function bearerCredential(text) {
-  const re = /bearer\s+([a-z0-9\-._~+/]+)/g;
+  const re = /bearer/g;
   let match;
   while ((match = re.exec(text))) {
-    const token = match[1];
-    if (token.length < 8) continue;
-    if (gluedScheme(text, match.index) || !looksLikeWord(token)) return true;
+    const after = match.index + "bearer".length;
+    if (after < text.length && /[a-z0-9_]/u.test(text[after])) continue;
+    const tokens = readTokens(text, after, bearerTokenChar);
+    if (!tokens.length) continue;
+    const token = tokens[0];
+    if (token.length < 8) {
+      if (unknownLetterToken(token)) return true;
+    } else if (gluedScheme(text, match.index) || !looksLikeWord(token)) return true;
+    for (let i = 1; i < tokens.length; i += 1) {
+      if (bearerLater(tokens[i])) return true;
+    }
   }
   return false;
+}
+
+function foldConfusables(text) {
+  let folded = "";
+  for (const ch of text) folded += CONFUSABLE[ch] || ch;
+  return folded;
+}
+
+/** Invisible separators after the scheme become spaces. Other format characters drop. */
+function foldSchemeSeparators(text) {
+  return text
+    .replace(/(bearer|basic)[\u200b\u200c\u200d\u2060\u180e\ufeff]+/g, (m, scheme) => scheme + " ".repeat(m.length - scheme.length))
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "");
 }
 
 function folded(key) {
@@ -392,13 +466,12 @@ export function isTaintedKey(key) {
 
 /** True when text still carries a secret-shaped token. */
 export function hasTokenText(text) {
-  const s = String(text || "")
+  const prepared = String(text || "")
     .normalize("NFKC")
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
-    .replace(/\p{Cf}/gu, "")
-    .replace(/[\u{E0000}-\u{E007F}]/gu, "")
     .toLowerCase();
+  const s = foldSchemeSeparators(foldConfusables(prepared));
   if (basicCredential(s) || bearerCredential(s)) return true;
   return TOKEN_TEXT.some((re) => re.test(s));
 }

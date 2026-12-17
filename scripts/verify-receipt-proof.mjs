@@ -370,6 +370,49 @@ const opaquePhrases = [
   "basic deadbeefcafe",
 ];
 for (const phrase of opaquePhrases) ok(hasTokenText(phrase) === true, "refuses " + phrase);
+const separatorPhrases = [
+  ["bearer: deadbeefcafebabe", "deadbeefcafebabe"],
+  ["bearer=deadbeefcafebabe", "deadbeefcafebabe"],
+  ["bearer, deadbeefcafebabe", "deadbeefcafebabe"],
+  ["bearer \"deadbeefcafebabe\"", "deadbeefcafebabe"],
+  ["bearer 'deadbeefcafebabe'", "deadbeefcafebabe"],
+  ["bearer `deadbeefcafebabe`", "deadbeefcafebabe"],
+  ["bearer (deadbeefcafebabe)", "deadbeefcafebabe"],
+  ["bearer <deadbeefcafebabe>", "deadbeefcafebabe"],
+  ["Basic: dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA=="],
+  ["basic \"dXNlcjpwYXNzd29yZA==\"", "dXNlcjpwYXNzd29yZA=="],
+  ["bearer\u200bdeadbeefcafebabe", "deadbeefcafebabe"],
+  ["bearer\u2060deadbeefcafebabe", "deadbeefcafebabe"],
+  ["bearer\u180edeadbeefcafebabe", "deadbeefcafebabe"],
+  ["b\u0435arer deadbeefcafebabe", "deadbeefcafebabe"],
+  ["bearer rotation deadbeefcafebabe", "deadbeefcafebabe"],
+  ["bearer accepted secretpassword", "secretpassword"],
+  ["bearer the deadbeefcafebabe", "deadbeefcafebabe"],
+  ["bearer is secretpassword", "secretpassword"],
+  ["bearer the deadbee", "bearer the deadbee"],
+  ["bearer is deadbee", "bearer is deadbee"],
+  ["bearer correct horse battery staple", "correct horse battery staple"],
+  ["bearer deadbee", "bearer deadbee"],
+  ["bearer token deadbeefcafebabe", "deadbeefcafebabe"],
+  ["basic letmeinplease", "letmeinplease"],
+  ["basic correcthorsebattery", "correcthorsebattery"],
+  ["basic correcthorsebatterystaple", "correcthorsebatterystaple"],
+  ["basic auth deadbeefcafe", "deadbeefcafe"],
+];
+for (const [phrase] of separatorPhrases) ok(hasTokenText(phrase) === true, "refuses " + phrase);
+const ordinaryPhrases = [
+  "bearer rotation planned",
+  "bearer accepted",
+  "the bearer of this note",
+  "basic auth used",
+  "basic setup for the lab",
+  "basic password for the lab",
+  "bearer token rotated",
+  "bearer tokens rotate weekly",
+  "bearer header missing",
+];
+for (const phrase of ordinaryPhrases) ok(hasTokenText(phrase) === false, "ordinary stays " + phrase);
+ok(hasTokenText("bearer: rotation planned") === false && hasTokenText("bearer, accepted") === false && hasTokenText("basic: setup for the lab") === false && hasTokenText("basic: password for the lab") === false && hasTokenText("b\u0435arer rotation planned") === false && hasTokenText("bearer\u200brotation planned") === false, "separators do not refuse ordinary prose");
 ok(hasTokenText("xbearer aaaaaaaa") === true && hasTokenText("XBearer aaaaaaaa") === true && hasTokenText("mybearer accepted") === true && hasTokenText("1bearer aaaaaaaa") === true && hasTokenText("_bearer accepted") === true, "glued bearer prefixes are refused");
 ok(hasTokenText("xbasic dG9rZW4=") === true && hasTokenText("xbasic auth") === true, "glued basic prefixes are refused");
 ok(hasTokenText("-----BEGIN CERTIFICATE-----") === true, "a certificate header is refused");
@@ -652,6 +695,34 @@ for (const phrase of opaquePhrases) {
   }
   const heldExport = await buildReceiptProof({ receipts: held, seq: "2", sealed: true, tip: tipOf(held), anchor: ANCHOR });
   ok(heldExport.ok === false && heldExport.code === "PROOF-REDACT" && !JSON.stringify(heldExport).includes(phrase), "array and auth_note refuse " + phrase);
+}
+for (const [phrase, marker] of separatorPhrases) {
+  const noted = await rechain(["alpha", phrase, "gamma"]);
+  const notedExport = await buildReceiptProof({ receipts: noted, seq: "2", sealed: true, tip: tipOf(noted), anchor: ANCHOR });
+  const notedPacked = JSON.stringify(notedExport);
+  ok(notedExport.ok === false && notedExport.code === "PROOF-REDACT" && !notedPacked.includes(marker) && (!/["'`]/.test(phrase) || !notedPacked.includes(phrase)), "note refuses " + marker);
+  let prev = ZERO_HASH;
+  const held = [];
+  for (const payload of [{ note: "alpha" }, { labels: [phrase], auth_note: phrase }, { note: "gamma" }]) {
+    const partial = { kind: "aziel-runtime.receipt", seq: held.length + 1, prev_hash: prev, event: "note", payload };
+    partial.hash = await chainHash(partial);
+    held.push(partial);
+    prev = partial.hash;
+  }
+  const heldExport = await buildReceiptProof({ receipts: held, seq: "2", sealed: true, tip: tipOf(held), anchor: ANCHOR });
+  const heldPacked = JSON.stringify(heldExport);
+  ok(heldExport.ok === false && heldExport.code === "PROOF-REDACT" && !heldPacked.includes(marker) && !heldPacked.includes(phrase), "array and auth_note refuse " + marker);
+}
+for (const phrase of ordinaryPhrases) {
+  const rows = await rechain(["alpha", phrase, "gamma"]);
+  const exp = await buildReceiptProof({ receipts: rows, seq: "2", sealed: true, tip: tipOf(rows), anchor: ANCHOR });
+  ok(exp.ok === true && JSON.stringify(exp.bundle).includes(phrase), "ordinary exports " + phrase);
+}
+const proseStill = ["bearer: rotation planned", "bearer, accepted", "basic: setup for the lab", "b\u0435arer rotation planned", "bearer\u200brotation planned"];
+for (const phrase of proseStill) {
+  const rows = await rechain(["alpha", phrase, "gamma"]);
+  const exp = await buildReceiptProof({ receipts: rows, seq: "2", sealed: true, tip: tipOf(rows), anchor: ANCHOR });
+  ok(exp.ok === true && JSON.stringify(exp.bundle).includes(phrase), "separator prose exports " + phrase);
 }
 const bearerProse = await rechain(["alpha", "the bearer of this note", "gamma"]);
 const bearerProseExport = await buildReceiptProof({ receipts: bearerProse, seq: "2", sealed: true, tip: tipOf(bearerProse), anchor: ANCHOR });

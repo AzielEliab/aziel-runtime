@@ -56,6 +56,10 @@ A whole word basic or bearer followed by an ordinary word still exports. That in
 
 An ordinary word after basic or bearer is one from a fixed list, including rotation, accepted, password, setup, and auth. A letters-only token that is not on that list still refuses, including hex-like and passphrase-like tokens, and including when that text is in an array or under `auth_note`.
 
+## 2026-12-17 separators
+
+The pattern-list sentence that says a real Bearer credential is that word plus a token of 8 or more characters stays as written. A letters-only token that is not a known ordinary word still refuses when it is shorter than 8 characters, and a letters-only Basic token still refuses at lengths 13, 19, and 25. Optional punctuation, quotes, and brackets may sit between the scheme and the token (`bearer:`, `bearer=`, `bearer,`, quotes, and `()<>`). A zero-width space (U+200B), word joiner (U+2060), or Mongolian vowel separator (U+180E) in that place still refuses. Confusable letters in the scheme fold the same way as a key, including Cyrillic е. An ordinary word does not end the scan: a later credential-shaped token on that scheme still refuses, including `bearer the <token>`, `bearer is <token>`, and a spaced passphrase such as "bearer correct horse battery staple", in an array or under `auth_note`. Known ordinary prose still exports, including "bearer token rotated", "bearer tokens rotate weekly", and "bearer header missing". Cap-7 is not ICANN. Paid satellite stays HELD.
+
 ## Honest limit
 
 Internal consistency is not publication. A pass without an independent head value does not show that a third party published that anchor, and it does not show the original entry was honest.
