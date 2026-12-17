@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
 import { canonicalize } from "../src/session-core.js";
 import {
-  CLAIM_STALE_MS,
   CONTENT_CAP,
   GENESIS_PREV,
   SHARED_MEMORY_FILE,
@@ -153,6 +152,27 @@ function leaksAccount(value) {
 
 const A = "2026-11-26T20:46:40.000Z";
 const B = "2026-11-26T20:47:40.000Z";
+/** Wall time past the one-second reclaim. A larger bound leaves this claim in place and wedges the write. */
+const STALE_CLAIM_PIN_MS = 2_500;
+
+function procState(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+  } catch (err) {
+    return err.code || "unread";
+  }
+}
+
+async function waitProcState(pid, want, boundMs) {
+  const start = Date.now();
+  let state = procState(pid);
+  while (state !== want && Date.now() - start <= boundMs) {
+    await pause(5);
+    state = procState(pid);
+  }
+  return state;
+}
 const AGENT_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 
 function rehash(row) {
@@ -879,10 +899,30 @@ const STRESS_WRITERS = 3;
   const { utimes } = await import("node:fs/promises");
   const claim = join(dir, ".write.seq.1");
   await writeFile(claim, "");
-  const old = new Date(Date.now() - CLAIM_STALE_MS - 1000);
+  const old = new Date(Date.now() - STALE_CLAIM_PIN_MS);
   await utimes(claim, old, old);
   const store = await openSharedMemory(dir);
   const wrote = await store.write({ key: "note", content: "after-empty-claim", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.equal(wrote.row.seq, 1);
+  n++;
+}
+
+// An empty claim planted after cleanup is reclaimed from the pinned age. The next write is not wedged.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-stale-pin-"));
+  const { utimes } = await import("node:fs/promises");
+  const store = await openSharedMemory(dir, {
+    hooks: {
+      async hold() {
+        const claim = join(dir, ".write.seq.1");
+        await writeFile(claim, "");
+        const old = new Date(Date.now() - STALE_CLAIM_PIN_MS);
+        await utimes(claim, old, old);
+      },
+    },
+  });
+  const wrote = await store.write({ key: "note", content: "after-pinned-stale", writer_agent_id: "agent-a", written_at: A });
   assert.equal(wrote.ok, true, JSON.stringify(wrote));
   assert.equal(wrote.row.seq, 1);
   n++;
@@ -928,7 +968,7 @@ const STRESS_WRITERS = 3;
   await writeFile(join(dir, `.write.released.${"cd".repeat(16)}`), JSON.stringify({ pid: dead, nonce: "cd".repeat(16) }));
   const claim = join(dir, ".write.seq.1");
   await writeFile(claim, "");
-  const old = new Date(Date.now() - CLAIM_STALE_MS - 1000);
+  const old = new Date(Date.now() - STALE_CLAIM_PIN_MS);
   await utimes(claim, old, old);
   const store = await openSharedMemory(dir);
   const wrote = await store.write({ key: "note", content: "after-kill", writer_agent_id: "agent-a", written_at: A });
@@ -951,7 +991,7 @@ const STRESS_WRITERS = 3;
   const claim = join(dir, ".write.seq.1");
   await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify({ pid: process.pid, nonce }));
   await writeFile(claim, JSON.stringify(token));
-  const old = new Date(Date.now() - CLAIM_STALE_MS - 1000);
+  const old = new Date(Date.now() - STALE_CLAIM_PIN_MS);
   await utimes(claim, old, old);
   const store = await openSharedMemory(dir);
   const wrote = await store.write({ key: "note", content: "past-owner-claim", writer_agent_id: "agent-a", written_at: A });
@@ -992,7 +1032,7 @@ const STRESS_WRITERS = 3;
   const { utimes } = await import("node:fs/promises");
   const claim = join(dir, ".write.seq.1");
   await writeFile(claim, JSON.stringify({ pid: process.pid, nonce: "ee".repeat(16), seq: 1, at: 1 }));
-  const old = new Date(Date.now() - CLAIM_STALE_MS - 1000);
+  const old = new Date(Date.now() - STALE_CLAIM_PIN_MS);
   await utimes(claim, old, old);
   const store = await openSharedMemory(dir);
   const wrote = await store.write({ key: "note", content: "past-live-claim", writer_agent_id: "agent-a", written_at: A });
@@ -1137,8 +1177,7 @@ const STRESS_WRITERS = 3;
     });
   });
   zombiePid = Number(line.trim());
-  const stat = readFileSync(`/proc/${zombiePid}/stat`, "utf8");
-  const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+  const state = await waitProcState(zombiePid, "Z", 2_000);
   assert.equal(state, "Z");
   const dir = await mkdtemp(join(tmpdir(), "rib067-defunct-"));
   const nonce = "de".repeat(16);
@@ -1151,6 +1190,40 @@ const STRESS_WRITERS = 3;
   assert.equal(wrote.ok, true, JSON.stringify(wrote));
   assert.ok(Date.now() - started < 2000, `defunct wait ${Date.now() - started}`);
   py.kill("SIGKILL");
+  n++;
+}
+
+// A recycled pid is not the holder when the start time differs, so the next write does not wait out the lock.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-recycled-pid-"));
+  const stat = readFileSync("/proc/self/stat", "utf8");
+  const starttime = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
+  assert.equal(Number.isFinite(starttime), true);
+  const nonce = "a1".repeat(16);
+  const token = { pid: process.pid, nonce, started: starttime + 1, at: Date.now() };
+  await writeFile(join(dir, `.write.owner.${nonce}`), JSON.stringify(token));
+  await writeFile(join(dir, ".write.lock"), JSON.stringify(token));
+  const store = await openSharedMemory(dir);
+  const started = Date.now();
+  const wrote = await store.write({ key: "note", content: "recycled-pid", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.ok(Date.now() - started < 2000, `recycled wait ${Date.now() - started}`);
+  n++;
+}
+
+// A finished release writes the released marker.
+{
+  const dir = await mkdtemp(join(tmpdir(), "rib067-released-marker-"));
+  const { readdir } = await import("node:fs/promises");
+  const store = await openSharedMemory(dir);
+  const wrote = await store.write({ key: "note", content: "marked", writer_agent_id: "agent-a", written_at: A });
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  const names = await readdir(dir);
+  const markers = names.filter((name) => name.startsWith(".write.released."));
+  assert.equal(markers.length, 1, names.join(","));
+  const marker = JSON.parse(await readFile(join(dir, markers[0]), "utf8"));
+  assert.equal(marker.pid, process.pid);
+  assert.equal(markers[0], `.write.released.${marker.nonce}`);
   n++;
 }
 
