@@ -70,6 +70,9 @@ Hash is SHA-256 of `canonicalize(unsigned)` where `unsigned` is the receipt **wi
 - `MODEL-VERSION-SWAP` (RIB-068: provider `model_version` changed under the same `requested_alias`)
 - `MODEL-FINDING-TAMPER` (a sealed model finding on the receipt does not match the recomputed finding)
 - `MODEL-PROVENANCE-PARTIAL` (some model fields are present and the triple is not valid)
+- `HARNESS-FINGERPRINT-MISMATCH` (RIB-071: stored prompt or schema does not recompute to the stamped `harness_fingerprint` hashes)
+- `HARNESS-FINGERPRINT-MALFORMED` (the fingerprint is not the four-field hash object)
+- `HARNESS-FINGERPRINT-PROMPT-TEXT` (prompt text was copied onto the fingerprint)
 
 Model fields are additive and only on model-backed receipts. A receipt with none of `requested_alias`, `model_id`, and `model_version` is unchanged. The spec is not LIVE until AZBot CLEAR. Findings are hash-linked and not signed. Cap-7 and `.aziel` strings in those fields are names only. Cap-7 is not ICANN. Paid satellite stays HELD.
 
@@ -338,7 +341,13 @@ Cap-7 and `.aziel` strings on a row stay names (`name_resolved: false`). The sea
 
 ---
 
-## 13. Shared local memory write receipts (AZRT-SHARED-MEMORY-1.0, status off)
+## 13. Harness fingerprint (AZRT-HARNESS-FINGERPRINT-1.0, not live)
+
+RIB-071 adds `harness_fingerprint` on new session receipts and new FragGate ledger rows after the isolate registers its inputs: `system_prompt_hash` (MCP initialize instructions, not an LLM prompt), `tool_schema_hash`, `harness_version`, and `model_id` (self-reported; session extras do not set it). Hashes only. An uninitialized isolate stamps nothing. Canonical key order does not change `tool_schema_hash`. `POST /v1/harness/diff` reports which validated fields changed and does not echo a bad shape. Production `retain` is false and the instructions exceed 2048 bytes, so production receipts carry no `harness_stored`. Verify status is `not_recomputed` (shape-only) until a stored copy is recomputed, and `recomputed_match` only after every receipt in the window was recomputed and matched. `recomputed_match` means the stored copy matches the stamp. It is self-consistent only, not an outside check. `partial` means at least one receipt was recomputed and another was not: a leading row may have no stamp, or a stamp may have no `harness_stored`. `partial` has `ok` null. A receipt with no fingerprint after a stamped one is advisory (`HARNESS-FINGERPRINT-ABSENT`) and does not by itself fail the hash chain. With no `harness_stored`, a well-formed stamp stays `not_recomputed`. `schema_hash` is sha256 of `{ spec: "AZRT-SCHEMA-PIN-1.0", tools }`. `tool_schema_hash` is sha256 of the tools array alone, so the two digests differ. Production fingerprint `model_id` is null. `session-do.js` does not register harness inputs, so production Durable Object session receipts are unstamped. A partial model triple is still stored and verify reports `MODEL-PROVENANCE-PARTIAL`. `harness_stored` must include both fields. The spec is not LIVE.
+
+---
+
+## 14. Shared local memory write receipts (AZRT-SHARED-MEMORY-1.0, status off)
 
 Kind: `aziel-runtime.shared-memory`. Spec: `AZRT-SHARED-MEMORY-1.0`. Code: `src/shared-memory.js`. Tests: `scripts/verify-rib-067-memory.mjs`. Paper: [AZRT-SHARED-MEMORY-1.0](../designs/AZRT-SHARED-MEMORY-1.0.md).
 
