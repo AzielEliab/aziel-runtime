@@ -329,6 +329,8 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { checkModelVersion } = await import("./model-provenance.js");
   const model_provenance = await checkModelVersion((receipts || []).filter(Boolean));
   for (const e of model_provenance.errors) errors.push({ seq: e.seq, error: e.error, requested_alias: e.requested_alias });
+  // RIB-070 lives on its own in-memory log. Session receipts are not that log.
+  // verifyLedger checks intentOutcomeReceipts(). This walk does not.
   // RIB-071: recomputes the harness fingerprint when the prompt or schema was stored.
   const { checkHarnessFingerprints } = await import("./harness-fingerprint.js");
   const harness_fingerprint = await checkHarnessFingerprints((receipts || []).filter(Boolean));
