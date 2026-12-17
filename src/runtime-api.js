@@ -1132,6 +1132,7 @@ export function runtimeStaticPaths() {
         responses: {
           "200": { description: "Field diff. changed lists fingerprint fields whose values differ. No prompt text." },
           "400": { description: "HARNESS-DIFF-INPUT. Both receipts need a harness_fingerprint." },
+          "429": { description: "RATE_LIMIT harness_diff. The compare did not run." },
         },
       },
     },

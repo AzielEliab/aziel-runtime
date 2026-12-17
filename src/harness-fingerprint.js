@@ -423,7 +423,7 @@ function reportNote(status, checked, recomputed, count) {
   if (status === "mismatch") return "Harness fingerprint mismatch. This spec is not LIVE.";
   if (status === "malformed") return "Harness fingerprint or harness_stored is not usable. This spec is not LIVE.";
   if (status === "recomputed_match") return "recomputed_match means every receipt was recomputed and harness_stored matches the stamp. That is self-consistent only, not an outside check. " + recomputed + " receipt(s). This spec is not LIVE. Production receipts do not carry harness_stored. Production model_id is null.";
-  if (status === "partial") return "Some receipts were recomputed and later receipts have no stamp. That is partial, not recomputed_match. This spec is not LIVE.";
+  if (status === "partial") return "Not every receipt was recomputed. A receipt may have no stamp, including a leading row, or a stamp may have no harness_stored. That is partial, not recomputed_match. This spec is not LIVE.";
   if (status === "not_recomputed") return "Shape-only. Stamp checked, nothing recomputed (not_recomputed). A mismatched stamp fails only when harness_stored is present. With no harness_stored the status stays not_recomputed. Production retain is false and the MCP initialize instructions exceed " + STORED_MAX + " bytes, so prod receipts carry no harness_stored. This spec is not LIVE.";
   return "Harness fingerprint not checked: no stamped receipts in this window (" + count + " receipt(s), checked " + checked + "). Receipts from before this spec are unchanged. This spec is not LIVE.";
 }
@@ -504,18 +504,20 @@ export async function checkHarnessFingerprints(receipts) {
     recomputed,
     receipts: list.length,
     errors,
-    advisory,
-    note: reportNote(status, checked, recomputed, list.length) + (advisory.length ? " Later receipts with no fingerprint are listed in advisory. recomputed_match is withheld." : ""),
+    advisory_count: advisory.length,
+    advisory: advisory.slice(0, HARNESS_ADVISORY_CAP),
+    note: reportNote(status, checked, recomputed, list.length) + (advisory.length ? " Receipts with no fingerprint after a stamped receipt are listed in advisory. recomputed_match is withheld." : ""),
   };
 }
 
 /** Top-level verify summary. The list is capped. The count is the full advisory length. */
 export function harnessAdvisorySummary(report) {
   const all = report && Array.isArray(report.advisory) ? report.advisory : [];
+  const count = report && Number.isInteger(report.advisory_count) ? report.advisory_count : all.length;
   return {
     harness_status: report && report.status ? report.status : "not_checked",
     harness_ok: report ? report.ok : null,
-    harness_advisory_count: all.length,
+    harness_advisory_count: count,
     harness_advisory_cap: HARNESS_ADVISORY_CAP,
     harness_advisory: all.slice(0, HARNESS_ADVISORY_CAP),
   };

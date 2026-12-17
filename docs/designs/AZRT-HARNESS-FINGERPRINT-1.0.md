@@ -27,7 +27,7 @@ Verify:
 |---|---|
 | `not_checked` | no fingerprint in the window |
 | `not_recomputed` | shape-only. Nothing was recomputed. Not verified. |
-| `recomputed_match` | every stamped receipt was recomputed from `harness_stored` and matched. Self-consistent with that copy only. Not an outside check. |
+| `recomputed_match` | every receipt in the window was recomputed from `harness_stored` and matched. Self-consistent with that copy only. Not an outside check. |
 | `mismatch` | a stamp that is present does not match `harness_stored` |
 | `malformed` | the fingerprint shape is bad, or `harness_stored` is not both fields |
 
@@ -44,3 +44,5 @@ Not a new MCP tool. `tools/list` is 37. Softwares stay 42. Version stays 2.0.0-r
 Cap-7 and `.aziel` strings are names. They are not resolved. Cap-7 is not ICANN. Paid satellite stays HELD.
 
 2026-12-10: `session-do.js` does not register harness inputs, so production Durable Object session receipts are unstamped. `recomputed_match` requires every receipt in the window to have been recomputed. A later receipt with no stamp is `partial` when any receipt was recomputed, and `not_recomputed` when none were. Verify does not report ok true together with `recomputed_match` while an advisory is present. A mismatched stamp fails only when `harness_stored` is present. With no `harness_stored` the status stays `not_recomputed`.
+
+2026-12-17: `partial` also covers a leading row with no stamp, and a stamp that has no `harness_stored`. Those two are not advisories, and `ok` is null. `recomputed_match` is `recomputed === total` over every receipt in the window, not only the stamped rows. The nested advisory list is capped. `POST /v1/harness/diff` uses the `harness_diff` rate bucket.

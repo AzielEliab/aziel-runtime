@@ -142,10 +142,10 @@ export const ADDITIVE_RECEIPT_FIELDS = Object.freeze([
   "model_version",
   "model_basis",
   "model_finding",
-  "harness_fingerprint", // AZRT-HARNESS-FINGERPRINT-1.0 (RIB-071). Runtime-stamped. Hashes only.
-  "harness_stored",
-  "harness_label", // labels for that stamp. Small. Caller extras are stripped before the runtime sets it.
 ]);
+// RIB-071 harness_fingerprint, harness_stored, and harness_label are runtime-stamped
+// after appendReceipt strips caller extras. They are not caller additive fields, so
+// they are not listed here. An old receipt that lacks them stays unchanged.
 
 export function additiveReceiptFields(src) {
   const out = {};

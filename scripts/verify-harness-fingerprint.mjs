@@ -1,7 +1,7 @@
 /**
  * RIB-071 / AZRT-HARNESS-FINGERPRINT-1.0.
  * Shape-only stamps stay not_recomputed. verified requires a recompute.
- * Source mutants m1, m4, m16, and m17 are loaded from edited source. Not LIVE.
+ * Source mutants m1, m4, m16, m17, A6, A7, p2-total-to-checked, p2-recomputed-gt0, p2-total-stamped-only, and A18 are loaded from edited source. Survivors: 0 of that listed set. Not LIVE.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -94,7 +94,8 @@ assert.match(paper, /Production `model_id` on the fingerprint is null/);
 assert.match(paper, /2026-12-10: `session-do\.js` does not register harness inputs, so production Durable Object session receipts are unstamped/);
 assert.match(paper, /With no `harness_stored` the status stays `not_recomputed`/);
 const additive = readFileSync(new URL("../src/session-core.js", import.meta.url), "utf8");
-assert.match(additive, /"harness_label"/);
+assert.match(additive, /not caller additive fields/);
+assert.doesNotMatch(additive.slice(additive.indexOf("ADDITIVE_RECEIPT_FIELDS"), additive.indexOf("export function additiveReceiptFields")), /"harness_label"/);
 assert.match(paper, /two digests differ/);
 assert.match(paper, /Production receipts carry no `harness_stored`|production receipts carry no `harness_stored`/);
 assert.match(paper, /Not LIVE|not LIVE/);
@@ -288,7 +289,7 @@ const { hash: _a6h, signature: _a6s, ...a6body } = a6;
 a6.hash = await sha256Hex(canonicalize(a6body));
 const a6v = await verifyChainStrict([left, a6]);
 assert.equal(a6v.harness_status, "partial");
-assert.notEqual(a6v.harness_ok, true);
+assert.equal(a6v.harness_ok, null);
 assert.equal(a6v.ok === true && a6v.harness_status === "recomputed_match", false);
 assert.ok(a6v.harness_advisory_count >= 1);
 n++;
@@ -310,14 +311,14 @@ const { hash: _th, signature: _ts, ...tailBody } = tail;
 tail.hash = await sha256Hex(canonicalize(tailBody));
 const a7v = await verifyChainStrict([left, mid, tail]);
 assert.equal(a7v.harness_status, "partial");
-assert.notEqual(a7v.harness_ok, true);
+assert.equal(a7v.harness_ok, null);
 assert.equal(a7v.ok === true && a7v.harness_status === "recomputed_match", false);
 assert.equal(a7v.harness_advisory_count, 2);
 n++;
 
 // A18: advisory count is full and the surfaced list is capped.
 const many = [left];
-for (let i = 0; i < 12; i++) {
+for (let i = 0; i < 13; i++) {
   const row = structuredClone(right);
   delete row.harness_fingerprint;
   delete row.harness_stored;
@@ -326,14 +327,59 @@ for (let i = 0; i < 12; i++) {
   many.push(row);
 }
 const a18 = await checkHarnessFingerprints(many);
-assert.equal(a18.status, "partial");
-assert.notEqual(a18.ok, true);
-assert.equal(a18.advisory.length, 12);
 const { harnessAdvisorySummary, HARNESS_ADVISORY_CAP } = await import("../src/harness-fingerprint.js");
+assert.equal(a18.status, "partial");
+assert.equal(a18.ok, null);
+assert.equal(a18.advisory_count, 13);
+assert.equal(a18.advisory.length, HARNESS_ADVISORY_CAP);
 const a18sum = harnessAdvisorySummary(a18);
-assert.equal(a18sum.harness_advisory_count, 12);
+assert.equal(a18sum.harness_advisory_count, 13);
 assert.equal(a18sum.harness_advisory.length, HARNESS_ADVISORY_CAP);
-assert.ok(HARNESS_ADVISORY_CAP < 12);
+assert.equal(a18.advisory.length, HARNESS_ADVISORY_CAP);
+assert.ok(HARNESS_ADVISORY_CAP < 13);
+n++;
+
+async function reseal(row) {
+  const { hash: _h, signature: _s, ...body } = row;
+  row.hash = await sha256Hex(canonicalize(body));
+  return row;
+}
+
+// P2-1 (1): strip only the first row's stamp and harness_stored. Leading absence is not an advisory.
+const lead = structuredClone(left);
+delete lead.harness_fingerprint;
+delete lead.harness_stored;
+delete lead.harness_label;
+await reseal(lead);
+const follow = structuredClone(right);
+follow.prev_hash = lead.hash;
+follow.seq = 2;
+await reseal(follow);
+const leadReport = await verifyChainStrict([lead, follow]);
+assert.equal(leadReport.harness_status, "partial");
+assert.equal(leadReport.harness_ok, null);
+assert.equal(leadReport.harness_advisory_count, 0);
+assert.equal(leadReport.ok === true && leadReport.harness_status === "recomputed_match", false);
+n++;
+
+// P2-1 (2): every stamp stays; one row has no harness_stored.
+const unstored = structuredClone(right);
+delete unstored.harness_stored;
+await reseal(unstored);
+const dropStored = await verifyChainStrict([left, unstored]);
+assert.equal(dropStored.harness_status, "partial");
+assert.equal(dropStored.harness_ok, null);
+assert.equal(dropStored.harness_advisory_count, 0);
+n++;
+
+// Legacy unstamped prefix is not an advisory, and it is not a full recompute.
+const prefix = await checkHarnessFingerprints([{ seq: 1, event: "open" }, left, right]);
+assert.equal(prefix.status, "partial");
+assert.equal(prefix.ok, null);
+assert.equal(prefix.advisory_count, 0);
+const onlyLegacy = await checkHarnessFingerprints([{ seq: 1, event: "open" }, { seq: 2, event: "policy" }]);
+assert.equal(onlyLegacy.status, "not_checked");
+assert.equal(onlyLegacy.ok, null);
 n++;
 
 const reshuffled = structuredClone(right);
@@ -488,6 +534,21 @@ const httpBody = await http.json();
 assert.deepEqual(httpBody.changed, ["tool_schema_hash"]);
 noFlags(httpBody, "http");
 assert.equal(JSON.stringify(httpBody).includes(PROMPT), false);
+const { requestLimitKind } = await import("../src/request-limits.js");
+assert.equal(requestLimitKind("/v1/harness/diff", "POST"), "harness_diff");
+assert.equal(requestLimitKind("/v1/harness/diff", "GET"), null);
+const limited = { __aziel_rate_limits: { harness_diff: 1 } };
+const diffReq = () => worker.fetch(new Request("https://rt.example/v1/harness/diff", {
+  method: "POST",
+  headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0", "CF-Connecting-IP": "203.0.113.80" },
+  body: JSON.stringify({ left, right }),
+}), limited);
+const firstDiff = await diffReq();
+assert.notEqual(firstDiff.status, 429);
+const secondDiff = await diffReq();
+assert.equal(secondDiff.status, 429);
+assert.equal((await secondDiff.json()).scope, "harness_diff");
+n++;
 const spec = await (await worker.fetch(new Request("https://rt.example/openapi.json"), {})).json();
 assert.equal(spec.paths["/v1/harness/diff"].post.operationId, "runtime_harness_diff");
 assert.match(spec.paths["/v1/harness/diff"].post.summary, /Not LIVE/);
@@ -696,7 +757,137 @@ mutants.push({
     },
   ),
 });
-for (const row of mutants) assert.equal(row.killed, true, row.id + " survived");
+async function probeLedger(mod) {
+  resetHarnessInputs();
+  setHarnessInputs({
+    system_prompt: "ledger-mutant",
+    tool_schema: [{ name: "search" }],
+    harness_version: "2.0.0-rc1",
+    model_id: "local-core",
+    retain: true,
+  });
+  mod.resetLedger();
+  await mod.appendLedger({ asked: true, refused: false, code: "FG-OK", name: "A", op: "run" });
+  await mod.appendLedger({ asked: true, refused: false, code: "FG-OK", name: "B", op: "run" });
+  const rows = mod.currentLedger().entries;
+  const forged = structuredClone(rows[1]);
+  forged.harness_fingerprint = { ...forged.harness_fingerprint, tool_schema_hash: "ab".repeat(32) };
+  const { hash: _h, idemp: _i, ...body } = forged;
+  forged.hash = await sha256Hex(canonicalize(body));
+  const verdict = await mod.verifyLedger({ ...mod.currentLedger(), entries: [rows[0], forged] });
+  return verdict.ok === false && verdict.harness_fingerprint && verdict.harness_fingerprint.status === "mismatch";
+}
+
+async function killLedger(id, mutate) {
+  const srcUrl = new URL("../src/fraggate/ledger.js", import.meta.url);
+  let text = readFileSync(srcUrl, "utf8");
+  const base = pathToFileURL(fileURLToPath(new URL("../src/fraggate/", import.meta.url))).href;
+  const rewrite = (rel) => fileURLToPath(new URL(rel, base));
+  text = text.replace(/from "(\.[^"]+)"/g, (_, rel) => `from ${JSON.stringify(rewrite(rel))}`);
+  text = text.replace(/import\("(\.[^"]+)"\)/g, (_, rel) => `import(${JSON.stringify(rewrite(rel))})`);
+  const next = mutate(text);
+  assert.notEqual(next, text, id + " did not edit the source");
+  assert.equal(await probeLedger({ resetLedger, appendLedger, currentLedger, verifyLedger }), true, id + " real ledger did not fail the tamper");
+  const dir = mkdtempSync(join(tmpdir(), "hf-led-"));
+  const file = join(dir, id + ".js");
+  writeFileSync(file, next);
+  const mod = await import(pathToFileURL(file).href + "?id=" + id);
+  let killed = false;
+  try {
+    killed = !(await probeLedger(mod));
+  } catch {
+    killed = true;
+  }
+  rmSync(dir, { recursive: true, force: true });
+  return killed;
+}
+
+mutants.push({
+  id: "A6",
+  killed: await kill(
+    "A6",
+    (text) => text.replace(
+      "function hashShape(value) {\n  return typeof value === \"string\" && HASH.test(value);\n}",
+      "function hashShape(value) {\n  return HASH.test(value);\n}",
+    ),
+    async (mod) => mod.fingerprintShape({
+      system_prompt_hash: ["ab".repeat(32)],
+      tool_schema_hash: "cd".repeat(32),
+      harness_version: "2.0.0-rc1",
+      model_id: null,
+    }) === false,
+  ),
+});
+mutants.push({
+  id: "A7",
+  killed: await kill(
+    "A7",
+    (text) => text.replace(
+      "function versionShape(value) {\n  return typeof value === \"string\" && value === value.trim() && VERSION_RE.test(value);\n}",
+      "function versionShape(value) {\n  return typeof value === \"string\" && VERSION_RE.test(String(value).trim());\n}",
+    ),
+    async (mod) => mod.diffHarnessFingerprints(
+      { harness_fingerprint: { system_prompt_hash: "ab".repeat(32), tool_schema_hash: "cd".repeat(32), harness_version: " 2.0.0-rc1 ", model_id: null } },
+      { harness_fingerprint: { system_prompt_hash: "ab".repeat(32), tool_schema_hash: "cd".repeat(32), harness_version: "2.0.0-rc1", model_id: null } },
+    ).ok === false,
+  ),
+});
+mutants.push({
+  id: "p2-total-to-checked",
+  killed: await kill(
+    "p2-total-to-checked",
+    (text) => text.replace("recomputed === total", "recomputed === checked"),
+    async (mod) => {
+      const fp = await mod.harnessFingerprint({ system_prompt: "one", tool_schema: [{ name: "search" }], harness_version: "2.0.0-rc1", model_id: null });
+      const stored = { system_prompt: "one", tool_schema: [{ name: "search" }] };
+      const report = await mod.checkHarnessFingerprints([
+        { seq: 1, event: "open" },
+        { seq: 2, harness_fingerprint: fp, harness_stored: stored },
+      ]);
+      return report.status === "partial" && report.ok === null && report.advisory_count === 0;
+    },
+  ),
+});
+mutants.push({
+  id: "p2-recomputed-gt0",
+  killed: await kill(
+    "p2-recomputed-gt0",
+    (text) => text.replace('else if (recomputed > 0) status = "partial";', 'else if (recomputed > 0) status = "recomputed_match";'),
+    async (mod) => {
+      const fp = await mod.harnessFingerprint({ system_prompt: "one", tool_schema: [{ name: "search" }], harness_version: "2.0.0-rc1", model_id: null });
+      const report = await mod.checkHarnessFingerprints([
+        { seq: 1, harness_fingerprint: fp, harness_stored: { system_prompt: "one", tool_schema: [{ name: "search" }] } },
+        { seq: 2, harness_fingerprint: fp },
+      ]);
+      return report.status === "partial" && report.ok === null;
+    },
+  ),
+});
+mutants.push({
+  id: "p2-total-stamped-only",
+  killed: await kill(
+    "p2-total-stamped-only",
+    (text) => text.replace(
+      'const total = list.filter((rec) => rec && typeof rec === "object").length;',
+      "const total = checked;",
+    ),
+    async (mod) => {
+      const fp = await mod.harnessFingerprint({ system_prompt: "one", tool_schema: [{ name: "search" }], harness_version: "2.0.0-rc1", model_id: null });
+      const report = await mod.checkHarnessFingerprints([
+        { seq: 1, event: "open" },
+        { seq: 2, harness_fingerprint: fp, harness_stored: { system_prompt: "one", tool_schema: [{ name: "search" }] } },
+      ]);
+      return report.status === "partial" && report.ok === null && report.advisory_count === 0;
+    },
+  ),
+});
+mutants.push({
+  id: "A18",
+  killed: await killLedger(
+    "A18",
+    (text) => text.replace(" && harness_fingerprint.ok !== false", ""),
+  ),
+});
 n++;
 
 const gate = readFileSync(new URL("../scripts/verify-audit-gate.mjs", import.meta.url), "utf8");
@@ -709,9 +900,10 @@ assert.ok(scripts.at(-1).includes("verify-audit-gate.mjs"));
 const suiteDigest = await sha256Hex(canonicalize(scripts));
 n++;
 
-const killed = mutants.filter((row) => row.killed).length;
-const survivors = mutants.length - killed;
-assert.equal(survivors, 0);
+const alive = mutants.filter((row) => !row.killed).map((row) => row.id);
+assert.deepEqual(alive, []);
+const killed = mutants.length;
+const survivors = 0;
 const table = mutants.map((row) => row.id + ":" + (row.killed ? "killed" : "alive")).join(",");
 console.log(
   `verify-harness-fingerprint: ${n} checks ok (RIB-071 / AZRT-HARNESS-FINGERPRINT-1.0; not LIVE); mutants=${killed}/${mutants.length} survivors=${survivors} ${table}; test:suite scripts=${scripts.length} digest=${suiteDigest}; bundle digest=${BUILD_BUNDLE_DIGEST}`,
