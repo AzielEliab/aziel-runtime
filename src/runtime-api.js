@@ -2563,6 +2563,25 @@ export function runtimeStaticPaths() {
         responses: {
           "200": { description: "Plan or seal. executed is true only when FragGate returned FG-OK." },
           "400": { description: "IF-BAD-INPUT, IF-SECRET-REFUSED, IF-CONFIRM-REQUIRED, IF-LOCAL-COMMAND, IF-UNKNOWN-CALL" },
+          "429": { description: "RATE_LIMIT. Same fraggate_call bucket as POST /v1/fraggate/call." },
+        },
+      },
+    },
+    "/v1/interface/orchestrate": {
+      post: {
+        operationId: "interface_orchestrate_alias",
+        summary:
+          "Alias of POST /v1/interface. Same planner as MCP method interface/orchestrate. Same fraggate_call rate bucket (429 from request 241). A named MCP server is checked before the planner runs. Not a tools/list name.",
+        tags: ["runtime"],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object" } } },
+        },
+        responses: {
+          "200": { description: "Plan or seal. executed is true only when FragGate returned FG-OK." },
+          "400": { description: "IF-BAD-INPUT, IF-SECRET-REFUSED, IF-CONFIRM-REQUIRED, IF-LOCAL-COMMAND, IF-UNKNOWN-CALL" },
+          "409": { description: "MCP-PIN-ABSENT, MCP-PIN-MISMATCH, or MCP-PIN-UNREADABLE. Nothing ran." },
+          "429": { description: "RATE_LIMIT on the fraggate_call bucket." },
         },
       },
     },

@@ -142,6 +142,7 @@ export const ADDITIVE_RECEIPT_FIELDS = Object.freeze([
   "model_version",
   "model_basis",
   "model_finding",
+  "mcp_pin_receipt", // AZRT-MCP-PIN-1.0 (RIB-073, session-chain copy of an in-memory pin receipt)
 ]);
 
 export function additiveReceiptFields(src) {
