@@ -291,7 +291,7 @@ const execDenied = await jsonReq(
   gatedEnv,
   `/v1/session/${sid}/exec`,
   "POST",
-  { slug: "azclce", op: "score", payload: { r: "a", d: "b", p: "c" } },
+  { confirm: true,  slug: "azclce", op: "score", payload: { r: "a", d: "b", p: "c" } },
 );
 assert.equal(execDenied.status, 401);
 
@@ -299,7 +299,7 @@ const execOk = await jsonReq(
   gatedEnv,
   `/v1/session/${sid}/exec`,
   "POST",
-  { slug: "azclce", op: "score", payload: { r: "login button blue", d: "login form submits", p: "login button submits" } },
+  { confirm: true,  slug: "azclce", op: "score", payload: { r: "login button blue", d: "login form submits", p: "login button submits" } },
   { Authorization: "Bearer prod-token" },
 );
 assert.equal(execOk.status, 200);
@@ -308,9 +308,9 @@ assert.equal(execOk.data.exec.true_engine_runtime, true);
 assert.match(execOk.data.exec.engine_digest, /^[a-f0-9]{64}$/);
 assert.equal(execOk.data.exec.ran_in, "aziel-runtime");
 
-const closeNoTok = await jsonReq(gatedEnv, `/v1/session/${sid}/close`, "POST", {});
+const closeNoTok = await jsonReq(gatedEnv, `/v1/session/${sid}/close`, "POST", { confirm: true });
 assert.equal(closeNoTok.status, 401);
-const closed = await jsonReq(gatedEnv, `/v1/session/${sid}/close`, "POST", {}, { Authorization: "Bearer prod-token" });
+const closed = await jsonReq(gatedEnv, `/v1/session/${sid}/close`, "POST", { confirm: true }, { Authorization: "Bearer prod-token" });
 assert.equal(closed.status, 200);
 
 // REQUIRE_TOKEN=1 without secret blocks mutate
@@ -343,7 +343,7 @@ for (let i = 0; i < RATE_EXEC_PER_MIN; i++) {
     execEnv,
     `/v1/session/${execSid}/exec`,
     "POST",
-    { slug: "azclce", op: "health", payload: {} },
+    { confirm: true,  slug: "azclce", op: "health", payload: {} },
     { "CF-Connecting-IP": "7.7.7.7" },
   );
   assert.equal(ex.status, 200, `exec ${i + 1}`);
@@ -352,7 +352,7 @@ const limitedExec = await jsonReq(
   execEnv,
   `/v1/session/${execSid}/exec`,
   "POST",
-  { slug: "azclce", op: "health", payload: {} },
+  { confirm: true,  slug: "azclce", op: "health", payload: {} },
   { "CF-Connecting-IP": "7.7.7.7" },
 );
 assert.equal(limitedExec.status, 429);

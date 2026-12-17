@@ -142,7 +142,13 @@ export const ADDITIVE_RECEIPT_FIELDS = Object.freeze([
   "model_version",
   "model_basis",
   "model_finding",
+  "risk_tier", // AZRT-TOOL-SCOPE-1.0 (tool declaration on the call receipt)
+  "cost_incurring",
+  "mcp_pin_receipt", // AZRT-MCP-PIN-1.0 (RIB-073, session-chain copy of an in-memory pin receipt)
 ]);
+// RIB-071 harness_fingerprint, harness_stored, and harness_label are runtime-stamped
+// after appendReceipt strips caller extras. They are not caller additive fields, so
+// they are not listed here. An old receipt that lacks them stays unchanged.
 
 export function additiveReceiptFields(src) {
   const out = {};
@@ -165,6 +171,8 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     defaultOutcome: extra && extra.outcome ? extra.outcome : "completed",
   });
   if (!link.ok) throw sessionError(link.status || 400, "bad_attempt_link", link.error);
+  const { redactValue } = await import("./run-observability.js");
+  payload = redactValue(payload);
   const attestFromRequest = Boolean(extra && extra.attestFromRequest);
   const witnessedAttest = extra ? extra.witnessedAttest : undefined;
   const rest = extra && typeof extra === "object" ? { ...extra } : {};
@@ -185,9 +193,16 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "build_attest",
     "witnessedAttest",
     "attestFromRequest",
+    "harness_material",
+    "harness_fingerprint",
+    "harness_stored",
+    "harness_label",
   ]) {
     delete rest[key];
   }
+  for (const key of Object.keys(rest)) rest[key] = redactValue(rest[key]);
+  const { stripCaseVariantExtras } = await import("./harness-fingerprint.js");
+  stripCaseVariantExtras(rest);
   // RIB-051: the harness mints issuer_kind. A caller field cannot.
   const { harnessFieldsFor } = await import("./harness-seal.js");
   const harness = harnessFieldsFor(event);
@@ -243,6 +258,12 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     ...epochFields,
     ...(buildAttest ? { build_attest: buildAttest } : {}),
   };
+  // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
+  // model_id on the fingerprint is the harness self-report, not this extra.
+  const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
+  await attachHarnessFingerprint(partial, {
+    harness_version: session.runtime_version || null,
+  });
   // Dual hash lattice: primary + secondary chain over every session receipt.
   // Session receipts are written by the online runtime, so the secondary is the online chain.
   const { latticeDocumentHash, planLattice } = await import("./dual-lattice.js");
@@ -299,10 +320,21 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { checkServerDrift } = await import("./server-provenance.js");
   const server_drift = checkServerDrift((receipts || []).filter(Boolean));
   for (const d of server_drift.drifts) errors.push({ seq: d.seq, error: d.code, tool: d.tool });
+  // AZRT-OBS-HYGIENE-1.0: snapshot, credential finding, taint, and tool-error shape.
+  // Receipts sealed before these fields are unchanged.
+  const { verifyObsReceipts } = await import("./run-observability.js");
+  const obs_hygiene = await verifyObsReceipts((receipts || []).filter(Boolean));
+  for (const e of obs_hygiene.errors) errors.push({ seq: e.seq, error: e.error });
   // RIB-068: version change under one requested alias. Non-model receipts add no errors.
   const { checkModelVersion } = await import("./model-provenance.js");
   const model_provenance = await checkModelVersion((receipts || []).filter(Boolean));
   for (const e of model_provenance.errors) errors.push({ seq: e.seq, error: e.error, requested_alias: e.requested_alias });
+  // RIB-071: recomputes the harness fingerprint when the prompt or schema was stored.
+  const { checkHarnessFingerprints } = await import("./harness-fingerprint.js");
+  const harness_fingerprint = await checkHarnessFingerprints((receipts || []).filter(Boolean));
+  for (const e of harness_fingerprint.errors) errors.push({ seq: e.seq, error: e.error });
+  const { harnessAdvisorySummary } = await import("./harness-fingerprint.js");
+  const harness_summary = harnessAdvisorySummary(harness_fingerprint);
   // RIB-013: the sealed expected-state spec (stamp #1) and every later spec_ref, fail closed.
   const { verifyExpectSpec } = await import("./expect-spec-verify.js");
   const expect_spec = await verifyExpectSpec((receipts || []).filter(Boolean), { hashOf: (r) => r.hash, requireRef: true });
@@ -377,6 +409,8 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     },
     server_drift,
     model_provenance,
+    harness_fingerprint,
+    ...harness_summary,
     expect_spec,
     spec_stale,
     issuer_append,
@@ -387,6 +421,7 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     audit_path,
     writer_fence,
     harness_seal,
+    obs_hygiene,
     counterparty,
     calibration,
     aer1,
@@ -706,10 +741,21 @@ export async function applyOpen(session, nowIso, extra = {}) {
   }
   const { beginSessionFence } = await import("./writer-fence.js");
   beginSessionFence(session);
+  // AZRT-CAPABILITY-SNAPSHOT-1.0: seal what was active at this timestamp. Fail closed.
+  const { snapshotForSession } = await import("./run-observability.js");
+  let capability_snapshot;
+  try {
+    capability_snapshot = await snapshotForSession(session, nowIso);
+  } catch (err) {
+    throw sessionError(500, "CAPABILITY-SNAPSHOT-ABORT", "The capability snapshot could not be sealed. The session was not opened.", {
+      executed: false,
+      detail: err && err.code ? err.code : "snapshot-failed",
+    });
+  }
   await appendReceipt(session, "open", {
     policy: session.policy,
     source: session.source,
-  }, nowIso, { ...additiveReceiptFields(extra), ...(issuer ? { issuer } : {}), ...(frozen || {}), ...(recorder || {}) });
+  }, nowIso, { ...additiveReceiptFields(extra), ...(issuer ? { issuer } : {}), ...(frozen || {}), ...(recorder || {}), capability_snapshot });
   return session;
 }
 
@@ -929,6 +975,15 @@ async function recordIntentInner(session, args, nowIso) {
       ? { hosted_azai: "protocol mirror + Lamb check, not the local blend (azai serve)" }
       : {}),
   };
+  // AZRT-CREDENTIAL-BASELINE-1.0: class names only. The payload digest stays the raw hash.
+  const { observeCredentialTouch } = await import("./run-observability.js");
+  const touch = await observeCredentialTouch({
+    store: session,
+    identity: session.policy && session.policy.identity,
+    value: payload,
+  });
+  if (touch.baselineView) intent.credential_baseline = touch.baselineView;
+  if (touch.anomaly) intent.credential_anomaly = touch.anomaly;
   session.pending_intent = intent;
   session.exec_count = (Number(session.exec_count) || 0) + 1;
   session.updated_at = nowIso;
@@ -1012,6 +1067,16 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
   }
   const modelStamp = modelStampOf(additive);
   const modelFields = modelStamp ? await withSwapFinding(session.receipts, modelStamp) : {};
+  const { scopeReceiptFields } = await import("./tool-scope.js");
+  const toolScope = scopeReceiptFields("runtime_session_exec");
+  const { redactLogText, resultTaintFromDigest, explicitToolError } = await import("./run-observability.js");
+  const safeError = error == null || error === "" ? null : redactLogText(String(error));
+  const tool_error = explicitToolError({ status, error: safeError });
+  const result_taint = resultTaintFromDigest({
+    tool: `${intent && intent.slug ? intent.slug : "tool"}/${intent && intent.op ? intent.op : "op"}`,
+    sha256: responseDigest,
+    bytes: responseBytes,
+  });
   const receipt = await appendReceipt(session, "exec", {
     // Seal the intent the session recorded (incl. any RIB-043 approver), not the caller's echo of it.
     intent: sealedIntent,
@@ -1022,7 +1087,9 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
       response_digest: responseDigest,
       response_bytes: responseBytes,
       content_type: contentType || null,
-      error: error || null,
+      error: safeError,
+      ...(tool_error ? { tool_error } : {}),
+      ...(result_taint ? { result_taint } : {}),
       upstream: isLocal ? null : (upstream || null),
       mode,
       true_engine_runtime: isLocal,
@@ -1042,6 +1109,7 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
   }, nowIso, {
     ...additiveReceiptFields(additiveInput),
     ...modelFields,
+    ...toolScope,
     ...binding,
     ...(evidence ? { evidence } : {}),
     ...(audit ? { audit_status: audit.audit_status, ...(audit.audit_path ? { audit_path: audit.audit_path } : {}) } : {}),

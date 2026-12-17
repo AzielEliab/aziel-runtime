@@ -61,7 +61,53 @@ export const ANCHOR_CODES = Object.freeze({
   key: "ANCHOR-KEY-MISMATCH",
   order: "ANCHOR-ORDER-BREAK",
   mismatch: "ANCHOR-MISMATCH",
+  auditFail: "ANCHOR-AUDIT-FAIL",
 });
+
+/**
+ * AZRT-AUDIT-GATE-1.0: the newest verified auditor receipt must not be AUDIT-FAIL. A pinned,
+ * verified audit log whose latest verdict is AUDIT-FAIL means the independent re-verification
+ * (TSA tokens, Rekor entries, live heads) is currently failing, so GET /v1/anchor must not say
+ * ANCHOR-OK. An unreachable/unverified audit log does not block here (log_verified reports it);
+ * AUDIT-PASS and AUDIT-EMPTY do not block. Pure; reads only the loadAudits() state.
+ */
+export function auditGate(audits) {
+  const st = audits && audits.ok && audits.latest && audits.latest.statement;
+  const verdict = st && st.verdict ? String(st.verdict) : null;
+  return { blocks: verdict === "AUDIT-FAIL", verdict, n: st ? Number(st.n) || null : null, at: st ? st.audited_at || null : null };
+}
+
+/** Per-head match inside GET /v1/anchor. Not the verdict. ANCHOR-OK is only the top-level code when every gate passes. */
+export const HEAD_MATCH = "HEAD-MATCH";
+
+/**
+ * Gate order for GET /v1/anchor. `code` is the first failing gate. `blocking` lists every
+ * failing gate in that same order, or [] when none fail. `ok` is true only then, and only
+ * then is `code` ANCHOR-OK. Pending stays ahead of the audit gate: a fresh unwitnessed
+ * deploy is 503 BUILD-WITNESS-PENDING even when the auditor also says AUDIT-FAIL, and
+ * blocking still includes ANCHOR-AUDIT-FAIL. It does not stay 409 ANCHOR-AUDIT-FAIL
+ * during that window. After the window, a mismatch is 409. An audit fail with the other
+ * gates passing is 409 ANCHOR-AUDIT-FAIL. A code is listed once, first-seen order.
+ * Slot-1 and quorum can name the same code; the later copy is not repeated.
+ */
+export function anchorGateVerdict({ primaryOk, anchors, buildBlocks, buildWitness, witnessQuorum, auditGate: gate } = {}) {
+  const blocking = [];
+  if (!primaryOk) blocking.push(anchors && anchors.ok ? ANCHOR_CODES.mismatch : (anchors && anchors.code) || ANCHOR_CODES.missing);
+  if (buildBlocks) blocking.push((buildWitness && buildWitness.code) || "BUILD-WITNESS-MISMATCH");
+  if (!witnessQuorum || witnessQuorum.ok !== true) blocking.push((witnessQuorum && witnessQuorum.code) || "WITNESS-QUORUM-NOT-MET");
+  if (gate && gate.blocks) blocking.push(ANCHOR_CODES.auditFail);
+  // Slot-1 and quorum can name the same code. Keep the first sighting so blocking stays unique.
+  const seen = new Set();
+  let write = 0;
+  for (let i = 0; i < blocking.length; i++) {
+    if (seen.has(blocking[i])) continue;
+    seen.add(blocking[i]);
+    blocking[write++] = blocking[i];
+  }
+  blocking.length = write;
+  const ok = blocking.length === 0;
+  return { ok, code: ok ? "ANCHOR-OK" : blocking[0], blocking: ok ? [] : blocking.slice() };
+}
 
 function b64urlToBytes(text) {
   const s = String(text || "").replace(/-/g, "+").replace(/_/g, "/");
@@ -316,7 +362,7 @@ export async function checkStatementAgainstRuntime(env, statement, { storeFor, a
     const got = await store.chainRow(head.c, head.seq);
     const row = got && got.row;
     const h = row ? row.stamp_sha256 || row.hash : null;
-    results.push({ c: head.c, seq: head.seq, ok: h === head.h, code: h === head.h ? "ANCHOR-OK" : ANCHOR_CODES.mismatch, ...(h === head.h ? {} : { runtime_h: h, anchored_h: head.h }) });
+    results.push({ c: head.c, seq: head.seq, ok: h === head.h, code: h === head.h ? HEAD_MATCH : ANCHOR_CODES.mismatch, ...(h === head.h ? {} : { runtime_h: h, anchored_h: head.h }) });
   }
   for (const [name, call] of [["aznews", aznewsCall], ["4dmap", mapCall]]) {
     const a = heads.stores && heads.stores[name];
@@ -324,7 +370,7 @@ export async function checkStatementAgainstRuntime(env, statement, { storeFor, a
     const out = await call(env, "checkpoints", { after: a.n - 1 });
     const cp = out && Array.isArray(out.checkpoints) ? out.checkpoints.find((x) => x && x.n === a.n) : null;
     const ok = Boolean(cp && cp.cp_hash === a.cp_hash);
-    results.push({ c: name, cp_n: a.n, ok, code: ok ? "ANCHOR-OK" : ANCHOR_CODES.mismatch });
+    results.push({ c: name, cp_n: a.n, ok, code: ok ? HEAD_MATCH : ANCHOR_CODES.mismatch });
   }
   return { ok: results.length > 0 && results.every((r) => r.ok), checked: results.length, results };
 }

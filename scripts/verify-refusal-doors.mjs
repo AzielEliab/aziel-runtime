@@ -358,66 +358,117 @@ assert.equal(innerOpRefusal({ result: { ok: true, code: "OK" } }), null);
   const row = (code, surface, extra = {}) => ({ c: "refusals", k: "refusal", s: code, f: "refusal " + code, refusal: { code, ...(surface ? { surface } : {}) }, idempotency_key: "k:" + code + ":" + (extra.goal_key || "") + (surface || ""), ...extra });
   const fill = async (st, prefix, surface, count) => { let last; for (let i = 0; i < count; i++) last = await append(st, row(prefix + i, surface), { internal: true }); return last; };
 
-  // (a) shares: each class stops at its own share and can't starve the others.
-  const gst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
-  assert.equal((await fill(gst, "M", null, REFUSAL_CAP.classes.mcp)).ok, true);
-  let o = await append(gst, row("M-over", null), { internal: true });
-  assert.equal(o.ok, false); assert.equal(o.refuse, "refusal-cap"); assert.equal(o.cap_class, "mcp");
-  assert.equal((await fill(gst, "R", "runtime", REFUSAL_CAP.classes.rest)).ok, true, "MCP junk does not starve REST");
-  o = await append(gst, row("R-over", "runtime"), { internal: true });
-  assert.equal(o.ok, false); assert.equal(o.cap_class, "rest");
-  assert.equal((await fill(gst, "P", "azos", REFUSAL_CAP.classes.peer)).ok, true, "MCP+REST do not starve peers");
-  o = await append(gst, row("P-over", "azinterface"), { internal: true });
-  assert.equal(o.ok, false); assert.equal(o.cap_class, "peer");
-  const rollRow = (code) => ({ c: "refusals", k: "refusal", s: code, f: "refusal " + code, refusal: { code, surface: "runtime", kind: "auth_rollup", tool: "auth-rollup" }, idempotency_key: "k:roll:" + code });
-  for (let i = 0; i < REFUSAL_CAP.classes.rollup; i++) assert.equal((await append(gst, rollRow("U" + i), { internal: true })).ok, true, "MCP+REST+peer do not starve the auth rollup");
-  o = await append(gst, rollRow("U-over"), { internal: true });
-  assert.equal(o.ok, false); assert.equal(o.cap_class, "rollup");
-  assert.equal((await loadChain(gst, "refusals")).length, REFUSAL_CAP.total, "exactly 609 new rows, no more");
-  // (b) replays are never capped and write no row.
-  const rep = await append(gst, row("R0", "runtime"), { internal: true });
-  assert.equal(rep.ok, true); assert.equal(rep.replayed, true);
-  assert.equal((await loadChain(gst, "refusals")).length, REFUSAL_CAP.total);
-  // (c) sealRefusal maps the writer cap to an honest rate_limited.
-  rgc._resetMcpSealCap();
-  const sealed = await rgc.sealRefusal(gst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "zz", args: {}, minuteBucket: 7 });
-  assert.equal(sealed.sealed, false); assert.equal(sealed.status, "rate_limited");
-  assert.equal((await verify(gst, { c: "refusals" })).ok, true);
+  // The writer cap is the wall-clock minute. A loop that crosses that minute would
+  // open a fresh bucket and look like the cap failed. Retry the whole loop in the new minute.
+  const sameMinute = async (run) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const start = Math.floor(Date.now() / 60000);
+      const got = await run(start);
+      if (got && Math.floor(Date.now() / 60000) === start) return got;
+    }
+    throw new Error("refusal cap loop crossed a minute boundary three times");
+  };
 
+  // (a) shares: each class stops at its own share and can't starve the others.
+  // (b) replays are never capped and write no row.
+  // (c) sealRefusal maps the writer cap to an honest rate_limited.
+  const shares = await sameMinute(async (start) => {
+    const crossed = () => Math.floor(Date.now() / 60000) !== start;
+    const gst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
+    if ((await fill(gst, "M", null, REFUSAL_CAP.classes.mcp)).ok !== true) return { fail: "mcp fill" };
+    if (crossed()) return null;
+    let o = await append(gst, row("M-over", null), { internal: true });
+    if (crossed()) return null;
+    assert.equal(o.ok, false); assert.equal(o.refuse, "refusal-cap"); assert.equal(o.cap_class, "mcp");
+    if ((await fill(gst, "R", "runtime", REFUSAL_CAP.classes.rest)).ok !== true) return { fail: "rest fill" };
+    if (crossed()) return null;
+    o = await append(gst, row("R-over", "runtime"), { internal: true });
+    if (crossed()) return null;
+    assert.equal(o.ok, false); assert.equal(o.cap_class, "rest");
+    if ((await fill(gst, "P", "azos", REFUSAL_CAP.classes.peer)).ok !== true) return { fail: "peer fill" };
+    if (crossed()) return null;
+    o = await append(gst, row("P-over", "azinterface"), { internal: true });
+    if (crossed()) return null;
+    assert.equal(o.ok, false); assert.equal(o.cap_class, "peer");
+    const rollRow = (code) => ({ c: "refusals", k: "refusal", s: code, f: "refusal " + code, refusal: { code, surface: "runtime", kind: "auth_rollup", tool: "auth-rollup" }, idempotency_key: "k:roll:" + code });
+    for (let i = 0; i < REFUSAL_CAP.classes.rollup; i++) {
+      if ((await append(gst, rollRow("U" + i), { internal: true })).ok !== true) return { fail: "rollup fill" };
+      if (crossed()) return null;
+    }
+    o = await append(gst, rollRow("U-over"), { internal: true });
+    if (crossed()) return null;
+    assert.equal(o.ok, false); assert.equal(o.cap_class, "rollup");
+    if (crossed()) return null;
+    if ((await loadChain(gst, "refusals")).length !== REFUSAL_CAP.total) return { fail: "row count" };
+    const rep = await append(gst, row("R0", "runtime"), { internal: true });
+    if (crossed()) return null;
+    assert.equal(rep.ok, true); assert.equal(rep.replayed, true);
+    if ((await loadChain(gst, "refusals")).length !== REFUSAL_CAP.total) return null;
+    rgc._resetMcpSealCap();
+    const sealed = await rgc.sealRefusal(gst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "zz", args: {}, minuteBucket: 7 });
+    if (crossed()) return null;
+    assert.equal(sealed.sealed, false); assert.equal(sealed.status, "rate_limited");
+    assert.equal((await verify(gst, { c: "refusals" })).ok, true);
+    return true;
+  });
+  assert.equal(shares, true, shares && shares.fail ? shares.fail : "each class stops at its own share inside one minute");
   // (d) goal-variant sub-cap: rows that differ only by goal_key stop at 30; another code still writes.
-  const vst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
-  let vlast;
-  for (let i = 0; i < REFUSAL_CAP.variant; i++) vlast = await append(vst, row("SAME-CODE", null, { goal_key: "goal:" + String(i).padStart(16, "0") }), { internal: true });
-  assert.equal(vlast.ok, true);
-  o = await append(vst, row("SAME-CODE", null, { goal_key: "goal:ffffffffffffffff" }), { internal: true });
-  assert.equal(o.ok, false); assert.match(o.message, /goal-variant sub-cap 30/);
-  assert.equal((await append(vst, row("OTHER-CODE", null, { goal_key: "goal:ffffffffffffffff" }), { internal: true })).ok, true);
-  assert.equal((await loadChain(vst, "refusals")).length, REFUSAL_CAP.variant + 1);
+  const variant = await sameMinute(async (start) => {
+    const vst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
+    let vlast;
+    for (let i = 0; i < REFUSAL_CAP.variant; i++) {
+      if (Math.floor(Date.now() / 60000) !== start) return null;
+      vlast = await append(vst, row("SAME-CODE", null, { goal_key: "goal:" + String(i).padStart(16, "0") }), { internal: true });
+    }
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const over = await append(vst, row("SAME-CODE", null, { goal_key: "goal:ffffffffffffffff" }), { internal: true });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const other = await append(vst, row("OTHER-CODE", null, { goal_key: "goal:ffffffffffffffff" }), { internal: true });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    return { vst, vlast, over, other };
+  });
+  assert.equal(variant.vlast.ok, true);
+  assert.equal(variant.over.ok, false); assert.match(variant.over.message, /goal-variant sub-cap 30/);
+  assert.equal(variant.other.ok, true);
+  assert.equal((await loadChain(variant.vst, "refusals")).length, REFUSAL_CAP.variant + 1);
   // (d2) AZBot bypass repro: a junk op AND the goal both vary. The op is bounded to "other" (its hash is
   //      not in the shape), so the sub-cap still stops it at 30.
-  const jst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
-  let jok = 0, jcap = 0;
-  for (let i = 0; i < 100; i++) {
-    rgc._resetMcpSealCap();
-    const jr = await rgc.sealRefusal(jst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "junk" + i, args: {}, goal: { key: "goal:" + String(i).padStart(16, "0"), source: "caller" } });
-    if (jr.sealed) jok++; else if (jr.status === "rate_limited") jcap++;
-  }
-  assert.equal(jok, REFUSAL_CAP.variant, "junk op + goal varied: stops at 30"); assert.equal(jcap, 100 - REFUSAL_CAP.variant);
-  assert.equal((await loadChain(jst, "refusals")).length, REFUSAL_CAP.variant);
+  const junk = await sameMinute(async (start) => {
+    const jst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
+    let jok = 0, jcap = 0;
+    for (let i = 0; i < 100; i++) {
+      if (Math.floor(Date.now() / 60000) !== start) return null;
+      rgc._resetMcpSealCap();
+      const jr = await rgc.sealRefusal(jst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "junk" + i, args: {}, goal: { key: "goal:" + String(i).padStart(16, "0"), source: "caller" } });
+      if (jr.sealed) jok++; else if (jr.status === "rate_limited") jcap++;
+    }
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    return { jst, jok, jcap };
+  });
+  assert.equal(junk.jok, REFUSAL_CAP.variant, "junk op + goal varied: stops at 30"); assert.equal(junk.jcap, 100 - REFUSAL_CAP.variant);
+  assert.equal((await loadChain(junk.jst, "refusals")).length, REFUSAL_CAP.variant);
   rgc._resetMcpSealCap();
   // (d3) AZBot collide repro: two MCP tools sharing one code have separate variant buckets (tool is in the shape).
-  const tst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
-  for (let i = 0; i < REFUSAL_CAP.variant; i++) {
+  const collided = await sameMinute(async (start) => {
+    const tst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
+    for (let i = 0; i < REFUSAL_CAP.variant; i++) {
+      if (Math.floor(Date.now() / 60000) !== start) return null;
+      rgc._resetMcpSealCap();
+      const tr = await rgc.sealRefusal(tst, { code: "SCHEMA-DRIFT", tool: "memory_get", args: {}, goal: { key: "goal:" + String(i).padStart(16, "0"), source: "caller" } });
+      if (tr.sealed !== true) return { tst, failed: i };
+    }
+    if (Math.floor(Date.now() / 60000) !== start) return null;
     rgc._resetMcpSealCap();
-    const tr = await rgc.sealRefusal(tst, { code: "SCHEMA-DRIFT", tool: "memory_get", args: {}, goal: { key: "goal:" + String(i).padStart(16, "0"), source: "caller" } });
-    assert.equal(tr.sealed, true, "memory_get variant " + i + " seals");
-  }
-  rgc._resetMcpSealCap();
-  const tover = await rgc.sealRefusal(tst, { code: "SCHEMA-DRIFT", tool: "memory_get", args: {}, goal: { key: "goal:ffffffffffffffff", source: "caller" } });
-  assert.equal(tover.status, "rate_limited", "memory_get variant 31 is capped");
-  rgc._resetMcpSealCap();
-  const tother = await rgc.sealRefusal(tst, { code: "SCHEMA-DRIFT", tool: "mesh_join", args: {} });
-  assert.equal(tother.sealed, true, "same code on another tool is not in memory_get's bucket");
+    const tover = await rgc.sealRefusal(tst, { code: "SCHEMA-DRIFT", tool: "memory_get", args: {}, goal: { key: "goal:ffffffffffffffff", source: "caller" } });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    rgc._resetMcpSealCap();
+    const tother = await rgc.sealRefusal(tst, { code: "SCHEMA-DRIFT", tool: "mesh_join", args: {} });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    return { tst, tover, tother };
+  });
+  assert.equal(collided.failed, undefined, "memory_get variant seals");
+  assert.equal(collided.tover.status, "rate_limited", "memory_get variant 31 is capped");
+  assert.equal(collided.tother.sealed, true, "same code on another tool is not in memory_get's bucket");
   rgc._resetMcpSealCap();
 
   // (e) failed writes don't spend a slot: the first peer write fails at the storage put, then 120 still fit.
@@ -435,57 +486,84 @@ assert.equal(innerOpRefusal({ result: { ok: true, code: "OK" } }), null);
   assert.equal((await verify(fst, { c: "refusals" })).ok, true);
 
   // (f) door level: REST and peer doors over the writer cap answer rate_limited; the refusal still stands.
-  const cenv = { SESSION: memorySessionNamespace({}), CHAINLOCK: memoryChainWriterNamespace({}) };
-  const cst = storeFor(cenv);
-  await fill(cst, "CR", "runtime", REFUSAL_CAP.classes.rest);
-  await fill(cst, "CP", "azos", REFUSAL_CAP.classes.peer);
-  const rowsBefore = (await loadChain(cst, "refusals")).length;
-  doors._resetRefusalMemo();
-  const restRes = await get("/v1/mesh/install", {}, cenv);
-  assert.equal(restRes.status, 400, "REST refusal still stands");
-  const restBody = await restRes.json();
-  assert.equal(restBody.code, "ONBOARD-BAD-SLUG");
-  assert.equal(restBody.refusal_receipt.sealed, false); assert.equal(restBody.refusal_receipt.status, "rate_limited");
-  assert.equal(restRes.headers.get("x-azrt-refusal-receipt"), "rate_limited; sealed=false");
-  const peerRes = await handler(new Request("https://peer.aziel.internal/v1/refusals/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ surface: "azos", code: "TRACKER-BAD-QUERY", method: "GET", route: "/v1/downloads/abc", status: 400 }) }), cenv, ctx);
-  const peerBody = await peerRes.json();
-  assert.equal(peerBody.ok, false); assert.equal(peerBody.refusal_receipt.sealed, false); assert.equal(peerBody.refusal_receipt.status, "rate_limited");
-  assert.equal((await loadChain(cst, "refusals")).length, rowsBefore, "over cap: nothing written");
+  // The fill and the overflow calls have to stay in one wall-clock minute, or the cap resets and a refusal seals.
+  const capped = await sameMinute(async (start) => {
+    const cenv = { SESSION: memorySessionNamespace({}), CHAINLOCK: memoryChainWriterNamespace({}) };
+    const cst = storeFor(cenv);
+    const restFill = await fill(cst, "CR", "runtime", REFUSAL_CAP.classes.rest);
+    if (Math.floor(Date.now() / 60000) !== start || !restFill.ok) return null;
+    const peerFill = await fill(cst, "CP", "azos", REFUSAL_CAP.classes.peer);
+    if (Math.floor(Date.now() / 60000) !== start || !peerFill.ok) return null;
+    const rowsBefore = (await loadChain(cst, "refusals")).length;
+    doors._resetRefusalMemo();
+    const restRes = await get("/v1/mesh/install", {}, cenv);
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const restBody = await restRes.json();
+    const peerRes = await handler(new Request("https://peer.aziel.internal/v1/refusals/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ surface: "azos", code: "TRACKER-BAD-QUERY", method: "GET", route: "/v1/downloads/abc", status: 400 }) }), cenv, ctx);
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const peerBody = await peerRes.json();
+    const rowsAfter = (await loadChain(cst, "refusals")).length;
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    return { restRes, restBody, peerRes, peerBody, rowsBefore, rowsAfter };
+  });
+  assert.equal(capped.restRes.status, 400, "REST refusal still stands");
+  assert.equal(capped.restBody.code, "ONBOARD-BAD-SLUG");
+  assert.equal(capped.restBody.refusal_receipt.sealed, false); assert.equal(capped.restBody.refusal_receipt.status, "rate_limited");
+  assert.equal(capped.restRes.headers.get("x-azrt-refusal-receipt"), "rate_limited; sealed=false");
+  assert.equal(capped.peerBody.ok, false); assert.equal(capped.peerBody.refusal_receipt.sealed, false); assert.equal(capped.peerBody.refusal_receipt.status, "rate_limited");
+  assert.equal(capped.rowsAfter, capped.rowsBefore, "over cap: nothing written");
   doors._resetRefusalMemo(); rgc._resetMcpSealCap();
 
   // (g) class-full memo: once the writer says a class is full, further refusals of that class answer
   //     rate_limited in the isolate without calling the writer DO; other classes still reach it.
   //     Cap answers are not refunded, so the isolate door cap fills too.
-  let calls = 0;
-  const realNs = memoryChainWriterNamespace({});
-  const counted = { idFromName: realNs.idFromName, get: (id) => { const st = realNs.get(id); return { fetch: (req) => { calls++; return st.fetch(req); } }; }, getByName: (nm) => { const st = realNs.getByName(nm); return { fetch: (req) => { calls++; return st.fetch(req); } }; } };
-  const kst = storeFor({ CHAINLOCK: counted });
-  await fill(kst, "KM", null, REFUSAL_CAP.classes.mcp);
-  await fill(kst, "KR", "runtime", REFUSAL_CAP.classes.rest);
-  calls = 0;
-  const first = await rgc.sealRefusal(kst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "zz", args: {} });
-  assert.equal(first.status, "rate_limited"); assert.equal(first.cap_class, "mcp"); assert.ok(calls > 0, "first over-cap refusal asks the writer");
-  calls = 0;
-  for (let i = 0; i < 20; i++) {
-    const again = await rgc.sealRefusal(kst, { code: "FG-UNKNOWN-OP-" + i, tool: "fraggate_call", slug: "foldlock", op: "zz" + i, args: {} });
-    assert.equal(again.status, "rate_limited"); assert.equal(again.memo, true);
-  }
-  assert.equal(calls, 0, "class full: no writer DO calls for further mcp refusals");
-  // REST share is full too: the first door refusal asks the writer, then the memo answers;
-  // cap answers keep their isolate slot, so the per-door isolate cap (30) fills.
-  doors._resetRefusalMemo();
-  calls = 0;
-  const d1 = await doors.sealDoorRefusal(kst, { door: "mesh", code: "ONBOARD-X0", reason: "x", method: "GET", route: "/v1/mesh/install", status: 400 });
-  assert.equal(d1.status, "rate_limited"); assert.ok(calls > 0);
-  calls = 0;
-  let dl;
-  for (let i = 1; i <= doors.REFUSAL_HTTP_CAP_PER_MIN; i++) dl = await doors.sealDoorRefusal(kst, { door: "mesh", code: "ONBOARD-X" + i, reason: "x", method: "GET", route: "/v1/mesh/install", status: 400 });
-  assert.equal(calls, 0, "rest class full: no writer DO calls");
-  assert.equal(dl.status, "rate_limited"); assert.equal(dl.cap_bucket, "door:mesh", "cap answers were not refunded: isolate door cap filled");
-  // The peer class still has room and still reaches the writer.
-  calls = 0;
-  const pv = await doors.sealDoorRefusal(kst, { surface: "azos", door: "azos", code: "TRACKER-OK-ROOM", method: "GET", route: "/v1/x", status: 400 });
-  assert.equal(pv.sealed, true); assert.ok(calls > 0, "peer class not full: writes");
+  //     The fill and the overflow have to stay in one wall-clock minute, or the cap resets.
+  const memo = await sameMinute(async (start) => {
+    rgc._resetMcpSealCap();
+    doors._resetRefusalMemo();
+    let calls = 0;
+    const realNs = memoryChainWriterNamespace({});
+    const counted = { idFromName: realNs.idFromName, get: (id) => { const st = realNs.get(id); return { fetch: (req) => { calls++; return st.fetch(req); } }; }, getByName: (nm) => { const st = realNs.getByName(nm); return { fetch: (req) => { calls++; return st.fetch(req); } }; } };
+    const kst = storeFor({ CHAINLOCK: counted });
+    const mcpFill = await fill(kst, "KM", null, REFUSAL_CAP.classes.mcp);
+    if (Math.floor(Date.now() / 60000) !== start || !mcpFill.ok) return null;
+    const restFill = await fill(kst, "KR", "runtime", REFUSAL_CAP.classes.rest);
+    if (Math.floor(Date.now() / 60000) !== start || !restFill.ok) return null;
+    calls = 0;
+    const first = await rgc.sealRefusal(kst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "zz", args: {} });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const firstCalls = calls;
+    calls = 0;
+    const agains = [];
+    for (let i = 0; i < 20; i++) {
+      if (Math.floor(Date.now() / 60000) !== start) return null;
+      agains.push(await rgc.sealRefusal(kst, { code: "FG-UNKNOWN-OP-" + i, tool: "fraggate_call", slug: "foldlock", op: "zz" + i, args: {} }));
+    }
+    const mcpMemoCalls = calls;
+    doors._resetRefusalMemo();
+    calls = 0;
+    const d1 = await doors.sealDoorRefusal(kst, { door: "mesh", code: "ONBOARD-X0", reason: "x", method: "GET", route: "/v1/mesh/install", status: 400 });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    const d1Calls = calls;
+    calls = 0;
+    let dl;
+    for (let i = 1; i <= doors.REFUSAL_HTTP_CAP_PER_MIN; i++) {
+      if (Math.floor(Date.now() / 60000) !== start) return null;
+      dl = await doors.sealDoorRefusal(kst, { door: "mesh", code: "ONBOARD-X" + i, reason: "x", method: "GET", route: "/v1/mesh/install", status: 400 });
+    }
+    const restMemoCalls = calls;
+    calls = 0;
+    const pv = await doors.sealDoorRefusal(kst, { surface: "azos", door: "azos", code: "TRACKER-OK-ROOM", method: "GET", route: "/v1/x", status: 400 });
+    if (Math.floor(Date.now() / 60000) !== start) return null;
+    return { first, firstCalls, agains, mcpMemoCalls, d1, d1Calls, dl, restMemoCalls, pv, peerCalls: calls };
+  });
+  assert.equal(memo.first.status, "rate_limited"); assert.equal(memo.first.cap_class, "mcp"); assert.ok(memo.firstCalls > 0, "first over-cap refusal asks the writer");
+  for (const again of memo.agains) assert.equal(again.status, "rate_limited"); assert.ok(memo.agains.every((row) => row.memo === true));
+  assert.equal(memo.mcpMemoCalls, 0, "class full: no writer DO calls for further mcp refusals");
+  assert.equal(memo.d1.status, "rate_limited"); assert.ok(memo.d1Calls > 0);
+  assert.equal(memo.restMemoCalls, 0, "rest class full: no writer DO calls");
+  assert.equal(memo.dl.status, "rate_limited"); assert.equal(memo.dl.cap_bucket, "door:mesh", "cap answers were not refunded: isolate door cap filled");
+  assert.equal(memo.pv.sealed, true); assert.ok(memo.peerCalls > 0, "peer class not full: writes");
   // (h) a real write failure IS refunded (MCP isolate slot given back).
   rgc._resetMcpSealCap();
   const before = rgc._mcpSealCapUsed();

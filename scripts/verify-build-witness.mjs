@@ -129,12 +129,61 @@ const chk = (anchors, live) => checkBuildWitness(anchors, live, { now: NOW });
   const CL = memoryChainWriterNamespace({});
   await append(storeFor({ CHAINLOCK: CL }), { c: "acts", s: "a", f: "first" });
   const realHeads = await A.collectHeads({ CHAINLOCK: CL }, { storeFor });
-  const call = async (env, statement) => {
+  const call = async (env, statement, audits) => {
     A.seedAnchorMemo("anchors", log(row(1, { heads: { chains: realHeads.chains, stores: {} }, ...statement })));
-    A.seedAnchorMemo("audits", { ok: false, code: "ANCHOR-MISSING" });
+    A.seedAnchorMemo("audits", audits || { ok: false, code: "ANCHOR-MISSING" });
     const res = await handler(new Request("https://rt.example/v1/anchor/verify"), env);
     return { status: res.status, retry: res.headers.get("retry-after"), body: await res.json() };
   };
+  const auditFail = { ok: true, n: 9, latest: { statement: { n: 9, verdict: "AUDIT-FAIL", audited_at: "2026-12-09T21:36:34.967Z" } } };
+  function assertBlocking(body, blocking) {
+    assert.equal(body.ok, blocking.length === 0);
+    assert.deepEqual(body.blocking, blocking);
+    assert.equal(body.code, blocking.length ? blocking[0] : "ANCHOR-OK");
+    if (blocking.includes("ANCHOR-AUDIT-FAIL")) assert.equal(body.audit_gate.blocks, true);
+    if (blocking.length) assert.equal(JSON.stringify(body).includes("ANCHOR-OK"), false);
+  }
+  function verdictSource(body) {
+    const logOk = Boolean(body.witness && body.witness.log_verified);
+    const checkOk = Boolean(body.latest && body.latest.runtime_check && body.latest.runtime_check.ok);
+    return {
+      primaryOk: logOk && checkOk,
+      anchors: logOk ? { ok: true } : { ok: false, code: (body.witness && body.witness.log_code) || "ANCHOR-MISSING" },
+      buildBlocks: Boolean(body.build_witness && (body.build_witness.status === "failed" || body.build_witness.status === "pending")),
+      buildWitness: body.build_witness,
+      witnessQuorum: body.witness_quorum,
+      auditGate: body.audit_gate,
+    };
+  }
+  function withoutGate(source, code) {
+    const slot1 = source.primaryOk ? null : (source.anchors && source.anchors.ok ? "ANCHOR-MISMATCH" : (source.anchors && source.anchors.code) || "ANCHOR-MISSING");
+    const build = source.buildBlocks ? ((source.buildWitness && source.buildWitness.code) || "BUILD-WITNESS-MISMATCH") : null;
+    const quorum = !source.witnessQuorum || source.witnessQuorum.ok !== true ? ((source.witnessQuorum && source.witnessQuorum.code) || "WITNESS-QUORUM-NOT-MET") : null;
+    const audit = source.auditGate && source.auditGate.blocks ? "ANCHOR-AUDIT-FAIL" : null;
+    const next = {
+      ...source,
+      witnessQuorum: source.witnessQuorum ? { ...source.witnessQuorum } : source.witnessQuorum,
+      auditGate: source.auditGate ? { ...source.auditGate } : source.auditGate,
+    };
+    if (slot1 === code) next.primaryOk = true;
+    if (build === code) next.buildBlocks = false;
+    if (quorum === code) next.witnessQuorum = { ...(source.witnessQuorum || {}), ok: true, code: "WITNESS-QUORUM-OK" };
+    if (audit === code) next.auditGate = { ...(source.auditGate || {}), blocks: false };
+    return next;
+  }
+  function assertDropFails(body, blocking) {
+    const source = verdictSource(body);
+    const full = A.anchorGateVerdict(source);
+    assert.deepEqual(full.blocking, body.blocking, "live blocking must come from anchorGateVerdict");
+    assert.deepEqual(full.blocking, blocking);
+    for (const code of blocking) {
+      const got = A.anchorGateVerdict(withoutGate(source, code));
+      assert.equal(got.blocking.includes(code), false, code);
+      assert.deepEqual(got.blocking, blocking.filter((c) => c !== code), code);
+      const mutant = { ...body, ok: got.ok, code: got.code, blocking: got.blocking, audit_gate: code === "ANCHOR-AUDIT-FAIL" ? { ...(body.audit_gate || {}), blocks: false } : body.audit_gate };
+      assert.throws(() => assertBlocking(mutant, blocking), (err) => err instanceof assert.AssertionError);
+    }
+  }
   const env = { CHAINLOCK: CL, GIT_SHA: SHA, CF_VERSION_METADATA: { id: VID, tag: "", timestamp: "2026-10-01T00:00:00Z" } };
   const meta = softwareMeta(env);
   const heads = await (await handler(new Request("https://rt.example/v1/anchor/heads"), env)).json();
@@ -142,7 +191,10 @@ const chk = (anchors, live) => checkBuildWitness(anchors, live, { now: NOW });
   const good = await call(env, both(meta.git_sha, meta.version_id));
   assert.equal(good.body.build_witness.status, "self_consistent", JSON.stringify(good.body.build_witness));
   assert.equal(good.body.latest.runtime_check.ok, true, JSON.stringify(good.body.latest.runtime_check));
-  assert.equal(good.status, 200); assert.equal(good.body.code, "ANCHOR-OK");
+  assert.equal(good.status, 200); assert.equal(good.body.code, "ANCHOR-OK"); assert.deepEqual(good.body.blocking, []);
+  assert.equal(JSON.stringify({ ...good.body, code: "HEAD-MATCH" }).includes("ANCHOR-OK"), false);
+  assert.equal(good.body.witness_quorum.witnesses[0].code, "HEAD-MATCH");
+  assert.ok(good.body.latest.runtime_check.results.every((row) => row.code === "HEAD-MATCH"));
   const bad = await call(env, both(SHA2, VID2));
   assert.equal(bad.status, 409); assert.equal(bad.body.code, "BUILD-WITNESS-MISMATCH");
   const unknown = await call({}, both());
@@ -150,7 +202,16 @@ const chk = (anchors, live) => checkBuildWitness(anchors, live, { now: NOW });
   const freshEnv = { CHAINLOCK: CL, GIT_SHA: SHA2, CF_VERSION_METADATA: { id: VID2, tag: "", timestamp: new Date(Date.now() - 60_000).toISOString() } };
   const pend = await call(freshEnv, { ...both(), observed_at: new Date(Date.now() - 10 * 60_000).toISOString() });
   assert.equal(pend.status, 503); assert.ok(Number(pend.retry) >= 30); assert.equal(pend.body.ok, false); assert.notEqual(pend.body.code, "ANCHOR-OK");
+  assertBlocking(pend.body, ["BUILD-WITNESS-PENDING"]);
+  assert.equal(pend.body.audit_gate.blocks, false);
   assert.equal(pend.body.build_witness.status, "pending"); assert.ok(pend.body.build_witness.pending_since);
+  // Pending stays 503 when the auditor is also failing. blocking lists both. Dropping either fails.
+  const pendingAudit = await call(freshEnv, { ...both(), observed_at: new Date(Date.now() - 10 * 60_000).toISOString() }, auditFail);
+  assert.equal(pendingAudit.status, 503);
+  assertBlocking(pendingAudit.body, ["BUILD-WITNESS-PENDING", "ANCHOR-AUDIT-FAIL"]);
+  assert.equal(pendingAudit.body.audit_gate.blocks, true);
+  assertDropFails(pendingAudit.body, ["BUILD-WITNESS-PENDING", "ANCHOR-AUDIT-FAIL"]);
+  assert.equal(JSON.stringify(pendingAudit.body).includes("ANCHOR-OK"), false);
   // 3 h after deploy (the real witness gap): still 503 + Retry-After (capped 30..600 s), never 200.
   const threeH = { CHAINLOCK: CL, GIT_SHA: SHA2, CF_VERSION_METADATA: { id: VID2, tag: "", timestamp: new Date(Date.now() - 3 * 3600_000).toISOString() } };
   const p3 = await call(threeH, { ...both(), observed_at: new Date(Date.now() - 4 * 3600_000).toISOString() });

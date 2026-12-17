@@ -48,6 +48,7 @@ import {
   prefersHtml,
 } from "../src/seo-html.js";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
+import { searchAssociationTipHold } from "../src/search-association.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
@@ -391,11 +392,15 @@ assert.equal(identity["@type"], "Person");
 assert.equal(identity["@id"], "https://www.azieleliab.com/#aziel");
 assert.equal(identity.name, "Aziel Eliab");
 assert.equal(identity.url, "https://www.azieleliab.com/");
-assert.equal(identity.tip_hold.git_sha, "16b543b5961f03813076e38ff19d883d46845c48");
-assert.equal(identity.tip_hold.version_id, "21b64dc5-6f0f-4f60-9009-5d4da59a1683");
+assert.equal(identity.tip_hold.shape_checked, false);
+assert.equal(identity.tip_hold.live, undefined);
+assert.equal(identity.tip_hold.match, "absent");
+assert.equal(identity.tip_hold.git_sha, null);
+assert.equal(identity.tip_hold.version_id, null);
 assert.equal(identity.tip_hold.invented, false);
-assert.equal(identity.tip_hold.git_sha.startsWith("16b543b5"), true);
-assert.equal(identity.tip_hold.version_id.startsWith("21b64dc5"), true);
+assert.doesNotMatch(JSON.stringify(identity.tip_hold), /16b543b5|21b64dc5/);
+assert.notEqual(identity.tip_hold.match, "live Softwares");
+assert.doesNotMatch(JSON.stringify(identity.tip_hold), /Tip hold matches live Softwares/);
 assert.equal(identity.indexnow, false);
 assert.equal(identity.dns, false);
 assert.equal(identity.search_console, false);
@@ -678,6 +683,99 @@ assert.equal(cite.author_id, AUTHOR_ID);
 assert.equal(cite.aka, AUTHOR_ALTERNATE_NAME);
 assert.equal(cite.alternateName, AUTHOR_ALTERNATE_NAME);
 assert.equal(cite.search_association.person_id, AUTHOR_ID);
+assert.equal(cite.search_association.tip_hold.shape_checked, false);
+assert.equal(cite.search_association.tip_hold.live, undefined);
+assert.equal(cite.search_association.tip_hold.match, "absent");
+assert.equal(cite.search_association.tip_hold.git_sha, null);
+assert.equal(cite.search_association.tip_hold.invented, false);
+assert.doesNotMatch(JSON.stringify(cite), /canonical hubs are immutable while up|on the dual lattice|16b543b5961f03813076e38ff19d883d46845c48|21b64dc5-6f0f-4f60-9009-5d4da59a1683/);
+assert.doesNotMatch(llms, /canonical hubs are immutable while up|on the dual lattice/);
+assert.match(llms, /tamper-evident \(hash-linked\) while up/);
+{
+  const absent = searchAssociationTipHold({});
+  assert.equal(absent.shape_checked, false);
+  assert.equal(absent.live, undefined);
+  assert.notEqual(absent.match, "live Softwares");
+  const partial = searchAssociationTipHold({ GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed" });
+  assert.equal(partial.shape_checked, false);
+  assert.equal(partial.git_sha, null);
+  const shortSha = searchAssociationTipHold({
+    GIT_SHA: "abc123",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(shortSha.shape_checked, false);
+  assert.equal(shortSha.git_sha_source, null);
+  const longSha = searchAssociationTipHold({
+    GIT_SHA: "a".repeat(41),
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(longSha.shape_checked, false);
+  const badHex = searchAssociationTipHold({
+    GIT_SHA: "zzzzzzz",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(badHex.shape_checked, false);
+  const seven = searchAssociationTipHold({
+    GIT_SHA: "AbC1234",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(seven.shape_checked, true);
+  assert.equal(seven.git_sha, "abc1234");
+  const badVid = searchAssociationTipHold({
+    GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-55555555555" },
+  });
+  assert.equal(badVid.shape_checked, false);
+  assert.equal(badVid.version_id, null);
+  assert.equal(badVid.version_id_source, null);
+  const upperVid = searchAssociationTipHold({
+    GIT_SHA: "  DC2EA9AF4CF7B0DD9BB17A064F63228C5464AAED  ",
+    CF_VERSION_METADATA: { id: "  11111111-2222-4333-8444-555555555555  " },
+  });
+  assert.equal(upperVid.shape_checked, true);
+  assert.equal(upperVid.git_sha, "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed");
+  assert.equal(upperVid.version_id, "11111111-2222-4333-8444-555555555555");
+  const stamped = searchAssociationTipHold({
+    GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  });
+  assert.equal(stamped.shape_checked, true);
+  assert.equal(stamped.live, undefined);
+  assert.equal(stamped.match, "shape_checked");
+  assert.equal(stamped.git_sha, "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed");
+  assert.equal(stamped.version_id, "11111111-2222-4333-8444-555555555555");
+  assert.equal(stamped.invented, false);
+  assert.doesNotMatch(stamped.note, /live Softwares/);
+  const served = await (await handler(new Request(origin + "/cite.json"), {
+    GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  })).json();
+  assert.equal(served.search_association.tip_hold.git_sha, stamped.git_sha);
+  assert.equal(served.search_association.tip_hold.version_id, stamped.version_id);
+  assert.equal(served.search_association.tip_hold.shape_checked, true);
+  assert.equal(served.search_association.tip_hold.match, "shape_checked");
+  assert.equal(served.search_association.tip_hold.live, undefined);
+  const stampEnv = {
+    GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
+    CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
+  };
+  const holdLine = /Tip hold shape_checked dc2ea9af \/ vid 11111111\. Shapes only\. No new tip\./;
+  const llmsStamped = await (await handler(new Request(origin + "/llms.txt"), stampEnv)).text();
+  const robotsStamped = await (await handler(new Request(origin + "/robots.txt"), stampEnv)).text();
+  assert.match(llmsStamped, holdLine);
+  assert.match(robotsStamped, holdLine);
+  assert.doesNotMatch(llmsStamped, /Tip hold matches live Softwares|Tip hold matches this deploy stamp/);
+  assert.doesNotMatch(robotsStamped, /Tip hold matches live Softwares|Tip hold matches this deploy stamp/);
+  const identStamped = await (await handler(new Request(origin + "/runtime/identity.jsonld"), stampEnv)).json();
+  assert.equal(identStamped.tip_hold.shape_checked, true);
+  assert.equal(identStamped.tip_hold.match, "shape_checked");
+  assert.equal(identStamped.tip_hold.git_sha, stampEnv.GIT_SHA);
+  assert.equal(identStamped.tip_hold.version_id, "11111111-2222-4333-8444-555555555555");
+  assert.equal(identStamped.tip_hold.live, undefined);
+  const identBare = await (await handler(new Request(origin + "/runtime/identity.jsonld"), {})).json();
+  assert.equal(identBare.tip_hold.shape_checked, false);
+  assert.equal(identBare.tip_hold.match, "absent");
+}
 assert.equal(cite.search_association.spec, "AZINDEX-SEARCH-ASSOCIATION-1.0");
 assert.deepEqual(cite.search_association.name_forms, [
   "Aziel Eliab",
@@ -1345,6 +1443,10 @@ assert.ok(openapi.info["x-sameAs"].includes("https://glama.ai/mcp/servers/AzielE
 assert.match(openapi.paths["/cite.json"].get.summary, /@AzielEliab/);
 assert.match(openapi.paths["/person.jsonld"].get.summary, /What Aziel Eliab does \/ why/);
 assert.match(openapi.paths["/who-is"].get.summary, /hubs \+ GitHub \+ Glama/);
+assert.match(openapi.paths["/runtime/identity.jsonld"].get.summary, /shape_checked/);
+assert.doesNotMatch(openapi.paths["/runtime/identity.jsonld"].get.summary, /Tip hold matches live Softwares/);
+assert.match(openapi.paths["/runtime/graph.jsonld"].get.summary, /shape_checked/);
+assert.doesNotMatch(openapi.paths["/runtime/graph.jsonld"].get.summary, /Tip hold matches live Softwares/);
 assert.doesNotMatch(openapi.info.description, /Import this file in ChatGPT GPT Actions, Grok custom tools, or Venice HTTP tools/);
 assert.match(openapi.components.securitySchemes.RuntimeToken.description, /Claude, Cursor, Glama/);
 
@@ -1378,7 +1480,7 @@ assert.match(llmsHead, /library_lookup searches library papers and cites/);
 assert.match(llmsHead, /Pick a slug, then fraggate_call/);
 assert.match(llmsHead, /Click Install \/ Add to Glama on https:\/\/glama\.ai\/mcp\/servers\/AzielEliab\/aziel-runtime/);
 assert.match(llmsHead, /fraggate_describe \{name\}/);
-assert.match(llmsHead, /MCP tools\/list count: 36/);
+assert.match(llmsHead, /MCP tools\/list count: 37/);
 assert.match(llmsHead, /node-meshed orchestration suite of MCP-connected software/);
 assert.doesNotMatch(llmsHead, /not merely an API orchestrator|What this is not/i);
 assert.doesNotMatch(llmsHead, CRAWLER_LEAD_VERSION_RE);
@@ -1449,7 +1551,7 @@ assert.match(
 );
 assert.match(readme, /fraggate_call \{name, op, payload, confirm:true\}/);
 assert.match(readme, /Worker remote: `https:\/\/aziel-runtime\.vibelock\.workers\.dev\/mcp`/);
-assert.match(readme, /MCP `tools\/list` is \*\*36\*\* tools/);
+assert.match(readme, /MCP `tools\/list` is \*\*37\*\* tools/);
 assert.match(readme, /node-meshed orchestration suite of MCP-connected software/);
 assert.doesNotMatch(readme.slice(0, 1200), /not merely an API orchestrator|not an API aggregator/);
 assert.match(readme, /\[Try on Glama\]\(https:\/\/glama\.ai\/mcp\/servers\/AzielEliab\/aziel-runtime\)/);
@@ -1496,7 +1598,7 @@ assert.match(citeDoc, /Aziel Runtime starts at Softwares, FragGate, and the libr
 assert.match(citeDoc, /## How to use/);
 assert.match(citeDoc, /Click Install \/ Add to Glama on https:\/\/glama\.ai\/mcp\/servers\/AzielEliab\/aziel-runtime/);
 assert.match(citeDoc, /fraggate_describe \{name\}/);
-assert.match(citeDoc, /MCP `tools\/list` is 36 tools/);
+assert.match(citeDoc, /MCP `tools\/list` is 37 tools/);
 assert.match(citeDoc, /node-meshed orchestration suite of MCP-connected software/);
 assert.doesNotMatch(citeDoc, /not merely an API orchestrator/);
 assert.match(citeDoc, /2\.0\.0-rc1/);
@@ -1560,14 +1662,14 @@ const glamaReleaseRe = GLAMA_INSTALL_RELEASE.replace(/[.]/g, "\\.");
 assert.equal(GLAMA_INSTALL_RELEASE, glamaInstallCite().glama_release);
 assert.match(helpGlama, new RegExp(`Glama release ${glamaReleaseRe}\\b`));
 assert.match(helpGlama, /Worker \/ server package stays 2\.0\.0-rc1/);
-assert.match(helpGlama, /MCP tools\/list is 36 live tools/);
+assert.match(helpGlama, /MCP tools\/list is 37 live tools/);
 assert.doesNotMatch(helpGlama, /chainlock_delete|memory_delete|memory_update|decisiongate_health|decisiongate_skill|\bmesh_users\b/);
 assert.equal(cite.glama.glama_release, GLAMA_INSTALL_RELEASE);
 assert.equal(cite.glama.glama_release, glamaInstallCite(cite.glama.worker_version).glama_release);
 assert.equal(cite.glama.worker_version, "2.0.0-rc1");
 assert.equal(cite.glama.install_server, true);
 assert.deepEqual(cite.glama.order, ["glama-install-server", "remote-post-mcp", "local-stdio"]);
-assert.equal(cite.glama.tools_list_count, 36);
+assert.equal(cite.glama.tools_list_count, 37);
 assert.match(llms, /## Glama install/);
 assert.match(llms, new RegExp(`Glama Install Server release ${glamaReleaseRe}\\b`));
 assert.match(llms, /Install \/ Try on Glama: https:\/\/glama\.ai\/mcp\/servers\/AzielEliab\/aziel-runtime/);
