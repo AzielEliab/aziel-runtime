@@ -48,7 +48,7 @@ import {
 } from "./library-receipts.js";
 import { displayEnvelope } from "./display.js";
 import { MESH_ROUTER_SPEC, meshQuestionOf, routeMesh } from "./mesh-router.js";
-import { isTruthyFlag } from "./mcp-safeguard.js";
+import { isExplicitConfirm, isTruthyFlag } from "./mcp-safeguard.js";
 import { listReviewedCopies, rememberReviewed } from "./reviewed-copies.js";
 import { normalizeAttemptLink } from "./receipt-attempt.js";
 import { sealAdaptive } from "./jeeves-adapt.js";
@@ -512,6 +512,7 @@ async function publishSealedReceipt(env, localReceipt, fetchImpl) {
   });
   const appended = await appendActReceipt(env, publicReceipt, fetchImpl);
   const published = appended.published === true;
+  if (published && appended.hash) publicReceipt.hash = appended.hash;
   if (published && event.request_id) publishedByRequest.set(event.request_id, publicReceipt.hash);
   return {
     published,
@@ -618,7 +619,7 @@ async function runAiDesk(call, input, link, opts) {
     const query = input.q || input.query || input.task || "";
     const found = recallLearningNotes(query);
     let akm = { attempted: false, reason: "confirm required" };
-    if (isTruthyFlag(input.confirm)) {
+    if (isExplicitConfirm(input.confirm)) {
       akm = await recallAkm(opts, query);
     }
     return finish(
@@ -638,7 +639,7 @@ async function runAiDesk(call, input, link, opts) {
   const stored = await storeLearningNotes(built);
   if (!stored.ok) return fail(stored.status, stored.code, stored.error, { call });
   let memory = { attempted: false, reason: "confirm required", writes_public_chain: false };
-  if (isTruthyFlag(input.confirm)) {
+  if (isExplicitConfirm(input.confirm)) {
     const subject = operatorLearningNote(stored.notes, input);
     memory = subject
       ? await observeLearning(opts, subject)
@@ -844,7 +845,7 @@ async function handleMeshRoute(call, input, link, opts) {
   const decision = routeMesh({
     question: meshQuestionOf(input),
     catalog,
-    confirm: input.confirm === true,
+    confirm: isExplicitConfirm(input.confirm),
     dry_run: isTruthyFlag(input.dry_run),
     payload: input.payload && typeof input.payload === "object" && !Array.isArray(input.payload) ? input.payload : null,
   });
@@ -1045,7 +1046,7 @@ export async function orchestrate(input, opts = {}) {
       ...guided.body,
       call: LEARNER_GUIDE_CALL,
       dry_run: dry,
-      confirm_ignored: isTruthyFlag(input.confirm),
+      confirm_ignored: isExplicitConfirm(input.confirm),
       dispatched_fraggate: false,
       writes_public_chain: false,
       stored_notes: false,
@@ -1239,7 +1240,7 @@ export async function orchestrate(input, opts = {}) {
     return finish(call, 200, link, "Interface planned a Software action.", "Dispatch plan recorded. FragGate was not called.", body, opts, false);
   }
 
-  const confirm = isTruthyFlag(input.confirm);
+  const confirm = isExplicitConfirm(input.confirm);
   const dryRun = isTruthyFlag(input.dry_run);
   if (!confirm || dryRun) {
     return fail(400, "IF-CONFIRM-REQUIRED", dryRun ? "Dry run stored nothing and dispatched nothing." : "Seal requires confirm true. Nothing ran.", {

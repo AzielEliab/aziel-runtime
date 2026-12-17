@@ -14,10 +14,10 @@ let n = 0;
 const ok = (c, m) => { assert.ok(c, m); n++; };
 const handler = (await import("../src/index.js")).default.fetch;
 const sha = (t) => createHash("sha256").update(t).digest("hex");
-const doEnv = {};
-const env = { SESSION: memorySessionNamespace(doEnv) };
+const doEnv = { RUNTIME_TOKEN: "local-operator-token" };
+const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace(doEnv) };
 const req = async (m, p, body) => {
-  const r = await handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
+  const r = await handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
   return { status: r.status, body: await r.json() };
 };
 const receipts = async (id) => (await req("GET", `/v1/session/${id}/receipts`)).body;
