@@ -358,32 +358,6 @@ assert.equal(innerOpRefusal({ result: { ok: true, code: "OK" } }), null);
   const row = (code, surface, extra = {}) => ({ c: "refusals", k: "refusal", s: code, f: "refusal " + code, refusal: { code, ...(surface ? { surface } : {}) }, idempotency_key: "k:" + code + ":" + (extra.goal_key || "") + (surface || ""), ...extra });
   const fill = async (st, prefix, surface, count) => { let last; for (let i = 0; i < count; i++) last = await append(st, row(prefix + i, surface), { internal: true }); return last; };
 
-  // (a) shares: each class stops at its own share and can't starve the others.
-  const gst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
-  assert.equal((await fill(gst, "M", null, REFUSAL_CAP.classes.mcp)).ok, true);
-  let o = await append(gst, row("M-over", null), { internal: true });
-  assert.equal(o.ok, false); assert.equal(o.refuse, "refusal-cap"); assert.equal(o.cap_class, "mcp");
-  assert.equal((await fill(gst, "R", "runtime", REFUSAL_CAP.classes.rest)).ok, true, "MCP junk does not starve REST");
-  o = await append(gst, row("R-over", "runtime"), { internal: true });
-  assert.equal(o.ok, false); assert.equal(o.cap_class, "rest");
-  assert.equal((await fill(gst, "P", "azos", REFUSAL_CAP.classes.peer)).ok, true, "MCP+REST do not starve peers");
-  o = await append(gst, row("P-over", "azinterface"), { internal: true });
-  assert.equal(o.ok, false); assert.equal(o.cap_class, "peer");
-  const rollRow = (code) => ({ c: "refusals", k: "refusal", s: code, f: "refusal " + code, refusal: { code, surface: "runtime", kind: "auth_rollup", tool: "auth-rollup" }, idempotency_key: "k:roll:" + code });
-  for (let i = 0; i < REFUSAL_CAP.classes.rollup; i++) assert.equal((await append(gst, rollRow("U" + i), { internal: true })).ok, true, "MCP+REST+peer do not starve the auth rollup");
-  o = await append(gst, rollRow("U-over"), { internal: true });
-  assert.equal(o.ok, false); assert.equal(o.cap_class, "rollup");
-  assert.equal((await loadChain(gst, "refusals")).length, REFUSAL_CAP.total, "exactly 609 new rows, no more");
-  // (b) replays are never capped and write no row.
-  const rep = await append(gst, row("R0", "runtime"), { internal: true });
-  assert.equal(rep.ok, true); assert.equal(rep.replayed, true);
-  assert.equal((await loadChain(gst, "refusals")).length, REFUSAL_CAP.total);
-  // (c) sealRefusal maps the writer cap to an honest rate_limited.
-  rgc._resetMcpSealCap();
-  const sealed = await rgc.sealRefusal(gst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "zz", args: {}, minuteBucket: 7 });
-  assert.equal(sealed.sealed, false); assert.equal(sealed.status, "rate_limited");
-  assert.equal((await verify(gst, { c: "refusals" })).ok, true);
-
   // The writer cap is the wall-clock minute. A loop that crosses that minute would
   // open a fresh bucket and look like the cap failed. Retry the whole loop in the new minute.
   const sameMinute = async (run) => {
@@ -394,6 +368,50 @@ assert.equal(innerOpRefusal({ result: { ok: true, code: "OK" } }), null);
     }
     throw new Error("refusal cap loop crossed a minute boundary three times");
   };
+
+  // (a) shares: each class stops at its own share and can't starve the others.
+  // (b) replays are never capped and write no row.
+  // (c) sealRefusal maps the writer cap to an honest rate_limited.
+  const shares = await sameMinute(async (start) => {
+    const crossed = () => Math.floor(Date.now() / 60000) !== start;
+    const gst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
+    if ((await fill(gst, "M", null, REFUSAL_CAP.classes.mcp)).ok !== true) return { fail: "mcp fill" };
+    if (crossed()) return null;
+    let o = await append(gst, row("M-over", null), { internal: true });
+    if (crossed()) return null;
+    assert.equal(o.ok, false); assert.equal(o.refuse, "refusal-cap"); assert.equal(o.cap_class, "mcp");
+    if ((await fill(gst, "R", "runtime", REFUSAL_CAP.classes.rest)).ok !== true) return { fail: "rest fill" };
+    if (crossed()) return null;
+    o = await append(gst, row("R-over", "runtime"), { internal: true });
+    if (crossed()) return null;
+    assert.equal(o.ok, false); assert.equal(o.cap_class, "rest");
+    if ((await fill(gst, "P", "azos", REFUSAL_CAP.classes.peer)).ok !== true) return { fail: "peer fill" };
+    if (crossed()) return null;
+    o = await append(gst, row("P-over", "azinterface"), { internal: true });
+    if (crossed()) return null;
+    assert.equal(o.ok, false); assert.equal(o.cap_class, "peer");
+    const rollRow = (code) => ({ c: "refusals", k: "refusal", s: code, f: "refusal " + code, refusal: { code, surface: "runtime", kind: "auth_rollup", tool: "auth-rollup" }, idempotency_key: "k:roll:" + code });
+    for (let i = 0; i < REFUSAL_CAP.classes.rollup; i++) {
+      if ((await append(gst, rollRow("U" + i), { internal: true })).ok !== true) return { fail: "rollup fill" };
+      if (crossed()) return null;
+    }
+    o = await append(gst, rollRow("U-over"), { internal: true });
+    if (crossed()) return null;
+    assert.equal(o.ok, false); assert.equal(o.cap_class, "rollup");
+    if (crossed()) return null;
+    if ((await loadChain(gst, "refusals")).length !== REFUSAL_CAP.total) return { fail: "row count" };
+    const rep = await append(gst, row("R0", "runtime"), { internal: true });
+    if (crossed()) return null;
+    assert.equal(rep.ok, true); assert.equal(rep.replayed, true);
+    if ((await loadChain(gst, "refusals")).length !== REFUSAL_CAP.total) return null;
+    rgc._resetMcpSealCap();
+    const sealed = await rgc.sealRefusal(gst, { code: "FG-HALLUC-TOOL", tool: "fraggate_call", slug: "foldlock", op: "zz", args: {}, minuteBucket: 7 });
+    if (crossed()) return null;
+    assert.equal(sealed.sealed, false); assert.equal(sealed.status, "rate_limited");
+    assert.equal((await verify(gst, { c: "refusals" })).ok, true);
+    return true;
+  });
+  assert.equal(shares, true, shares && shares.fail ? shares.fail : "each class stops at its own share inside one minute");
   // (d) goal-variant sub-cap: rows that differ only by goal_key stop at 30; another code still writes.
   const variant = await sameMinute(async (start) => {
     const vst = storeFor({ CHAINLOCK: memoryChainWriterNamespace({}) });
