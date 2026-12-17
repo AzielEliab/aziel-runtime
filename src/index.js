@@ -114,6 +114,7 @@
  * POST /v1/session/{id}/policy
  * POST /v1/session/{id}/exec  runtime-owned exec + hash-chained receipt
  * GET  /v1/session/{id}/receipt  /  .../receipts
+ * GET  /v1/session/{id}/proof    one-receipt offline proof bundle (AZRT-RECEIPT-PROOF-1.0)
  * POST /v1/session/{id}/close
  * GET  /p/{product}           indexable product card
  * GET  /p/{product}/{op}      proxy GET (not exec)
