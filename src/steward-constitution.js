@@ -989,11 +989,14 @@ function assertKeys(obj, allowed) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
     throw new StewardError("STEWARD-SHAPE", "The receipt body is one object.");
   }
-  for (const key of Object.keys(obj)) {
+  const keys = Object.keys(obj);
+  for (const key of keys) {
     if (forbiddenKey(key)) {
       throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The receipt stores no legal name, home address, key, or signature.");
     }
-    if (!allowed.has(key)) throw new StewardError("STEWARD-SHAPE", "The receipt allows a fixed set of keys.");
+  }
+  if (keys.length !== allowed.size || keys.some((key) => !allowed.has(key))) {
+    throw new StewardError("STEWARD-SHAPE", "The receipt has the sealed fields and nothing more.");
   }
 }
 
@@ -1017,6 +1020,12 @@ function recheckBody(body) {
     if (!HANDLE_RE.test(String(body.peer || ""))) throw new StewardError("STEWARD-ACTOR", "A peer id is a short handle.");
     if (body.direction !== "in" && body.direction !== "out") throw new StewardError("STEWARD-INTEROP-DIRECTION", "Direction is in or out.");
     if (!isHex64(body.payload_hash)) throw new StewardError("STEWARD-PREV", "The payload hash is 64 hex characters.");
+    if (body.refused !== true && body.refused !== false) {
+      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An interop refusal is a boolean.");
+    }
+    if (typeof body.code !== "string" || body.code.length === 0) {
+      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An interop code is a non-empty string.");
+    }
   }
   if (body.spec === MODEL_RUN_SPEC) {
     const model = body.model;
@@ -1027,10 +1036,11 @@ function recheckBody(body) {
     if (!isHex64(body.input_hash) || !isHex64(body.output_hash)) throw new StewardError("STEWARD-PREV", "Model hashes are 64 hex characters.");
   }
   if (body.spec === ENSEMBLE_OUTCOME_SPEC) {
-    if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.some((hash) => !isHex64(hash))) {
-      throw new StewardError("STEWARD-PREV", "The outcome names 64-hex receipt hashes.");
+    if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.length < 2 || body.run_hashes.length > 8 || body.run_hashes.some((hash) => !isHex64(hash))) {
+      throw new StewardError("STEWARD-SHAPE", "The outcome names two to eight 64-hex receipt hashes.");
     }
-  }}
+  }
+}
 
 export async function verifyStewardReceipt(row) {
   if (!row || !RECEIPT_SPECS.has(row.spec) || row.spec !== row.body?.spec || row.live !== false || row.public_append !== false) {
@@ -1058,12 +1068,20 @@ export async function verifyStewardReceipt(row) {
     return { ok: false, reason: "model" };
   }
   if (row.spec === ENSEMBLE_OUTCOME_SPEC) {
-    if (row.body.majority_vote !== false) return { ok: false, reason: "vote" };
-    if (row.body.disagreement === true && (row.body.human_review !== true || row.body.outcome_hash != null || row.body.decision !== "human-review")) {
-      return { ok: false, reason: "review" };
+    const b = row.body;
+    if (b.majority_vote !== false) return { ok: false, reason: "vote" };
+    if (b.agreement !== "agree" && b.agreement !== "disagree") {
+      return { ok: false, reason: "validation", code: "STEWARD-ENSEMBLE-AGREEMENT" };
     }
-    if (row.body.agreement === "agree" && (row.body.disagreement !== false || row.body.human_review !== false || !isHex64(row.body.outcome_hash))) {
-      return { ok: false, reason: "agreement" };
+    if (typeof b.disagreement !== "boolean" || (b.agreement === "disagree") !== (b.disagreement === true)) {
+      return { ok: false, reason: "validation", code: "STEWARD-ENSEMBLE-AGREEMENT" };
+    }
+    if (b.agreement === "agree") {
+      if (b.decision !== "unanimous" || b.disagreement !== false || b.human_review !== false || !isHex64(b.outcome_hash)) {
+        return { ok: false, reason: "agreement" };
+      }
+    } else if (b.decision !== "human-review" || b.human_review !== true || !Object.hasOwn(b, "outcome_hash") || b.outcome_hash !== null) {
+      return { ok: false, reason: "review" };
     }
   }
   return { ok: true };
