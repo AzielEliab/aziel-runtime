@@ -14,6 +14,12 @@
  * and default-ignorable stripping. That is not a confusable skeleton. A
  * Cyrillic letter stays a different name from the Latin letter it looks like.
  *
+ * Correction 2026-12-17: the lines above that say a different name can
+ * recompute the target, and that the fold is the default Unicode case fold,
+ * stay as written. The runtime recomputes the target. The verifier name does
+ * not. The fold is partial. See CASE_FOLD_LIMIT. The sealed caller set also
+ * includes intent.caller_identity and intent.attribution.caller_identity.
+ *
  * A match is SELF-CERTIFY-REFUSED. The verification is not sealed. A refusal
  * receipt is. Status stays unverified until distinct name strings pass.
  * N counts names, not authenticated parties. One token can present several
@@ -176,6 +182,7 @@ function pushCaller(raw, out, seen) {
  * Every sealed writer identity. A caller writer_id does not hide attribution.
  * Order is stable. Duplicates after case fold are dropped.
  * Seven id fields, then caller_identity on the receipt, the payload, and attribution.
+ * Correction 2026-12-17: also intent.caller_identity and intent.attribution.caller_identity.
  */
 export function sealedWriterIds(receipt) {
   if (!receipt || typeof receipt !== "object") return [];

@@ -6,6 +6,8 @@ Correction 2026-12-10: N counts name strings, not authenticated parties. `verifi
 
 The worker that seals a receipt cannot certify it under any sealed name it already carries. Another name can recompute the target and append a verification receipt hash-linked to that target.
 
+Correction 2026-12-17: the sentence above stays as written. A verifier name does not recompute the target. The runtime recomputes the sealed bytes and sets pass or fail. A comment that calls the fold the default Unicode case fold overstates it. The fold is partial. It is not every row of Unicode CaseFolding.txt.
+
 | field | meaning |
 |---|---|
 | `target_receipt_hash` | the sealed hash of the receipt being checked |

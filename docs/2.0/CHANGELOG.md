@@ -9,6 +9,7 @@ Crawler abstract (`RUNTIME_ABSTRACT`) stays the lead on the homepage, `/cite.jso
 
 ## 2.0.0-rc1 (current)
 
+- 2026-12-17 correction (RIB-072). Earlier lines that say a different name can recompute the target stay as written. The runtime recomputes the target. The verifier name does not. The case fold is partial, not the full default Unicode case fold. The sealed caller set also includes `intent.caller_identity` and `intent.attribution.caller_identity`. Not live. Identity Aziel Eliab only.
 - 2026-12-10 correction (RIB-072). Verification status counts name strings, not authenticated parties. `verifier_identity` is `unauthenticated-name`. `verifier_ids_authenticated` is false. The runtime recomputes pass or fail. Not live. Identity Aziel Eliab only.
 - 2026-12-10 correction (RIB-072, caller identity). `caller_identity` on the receipt, the payload, and attribution counts as a sealed name, including the part after the first colon. The seven id fields include `intent.attribution.agent_id`. Not live. Identity Aziel Eliab only.
 - Connect page and read-only FragGate preview (additive public MCP name `fraggate_preview`, documented, count 37 ≤ cap 40, not a deploy, version stays 2.0.0-rc1). `GET /connect` pastes the Streamable HTTP MCP URL. No OAuth server. `fraggate_call` is unchanged. Softwares stay 42. Cap-7 is not ICANN. Remain-OFF untouched. Identity Aziel Eliab only.

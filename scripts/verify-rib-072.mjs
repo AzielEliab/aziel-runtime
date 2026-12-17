@@ -966,6 +966,8 @@ await kill("count-info-gate", "src/independent-verify.js", [
     ["confusable_skeleton", true],
     ["names_differ", false],
     ["verifier_ids_authenticated", true],
+    ["signature", "ab"],
+    ["cryptographically_bound", true],
   ];
   for (const [key, value] of flags) {
     const forged = await forgedVerify((row) => { row.payload.verification[key] = value; });
@@ -974,6 +976,24 @@ await kill("count-info-gate", "src/independent-verify.js", [
     if (status === "verified-by-1-names") return false;
   }
   return true;
+});
+
+await kill("infoOk-signature", "src/independent-verify.js", [
+  ["body.signature == null && ", ""],
+], async (mod) => {
+  const forged = await forgedVerify((row) => { row.payload.verification.signature = "ab"; });
+  const view = await forged.viewOf(mod);
+  const status = view.receipts.find((r) => r.event === "exec").status;
+  return !(view.ok === true && status === "verified-by-1-names");
+});
+
+await kill("infoOk-bound", "src/independent-verify.js", [
+  ["body.cryptographically_bound === false && ", ""],
+], async (mod) => {
+  const forged = await forgedVerify((row) => { row.payload.verification.cryptographically_bound = true; });
+  const view = await forged.viewOf(mod);
+  const status = view.receipts.find((r) => r.event === "exec").status;
+  return !(view.ok === true && status === "verified-by-1-names");
 });
 
 const digest = createHash("sha256").update(readFileSync(join(root, "src/independent-verify.js"))).digest("hex");
