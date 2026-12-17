@@ -4,7 +4,8 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lambCheck } from "../src/engines/azai/engine.js";
@@ -115,8 +116,44 @@ fails((bad) => {
   bad.threshold.slots[0].note = "extra";
 }, "STEWARD-SCHEMA");
 fails((bad) => {
+  bad.guardian.code = "src/no-such-steward-file.js";
+}, "STEWARD-LIVE-CODE-MISSING");
+fails((bad) => {
+  bad.guardian.test = "scripts/no-such-steward-test.mjs";
+}, "STEWARD-LIVE-TEST-MISSING");
+fails((bad) => {
+  bad.guardian.code = "src/../src/operator-surfaces.js";
+}, "STEWARD-PATH");
+fails((bad) => {
+  bad.fork.mirrors[0].public_append = true;
+}, "STEWARD-PUBLIC-APPEND");
+fails((bad) => {
   bad.lattice.corpus_append.public_append = true;
 }, "STEWARD-PUBLIC-APPEND");
+fails((bad) => {
+  bad.threshold.slots[0].holds_all = true;
+}, "STEWARD-THRESHOLD");
+fails((bad) => {
+  for (const slot of bad.threshold.slots) slot.kind = "human";
+}, "STEWARD-THRESHOLD");
+fails((bad) => {
+  bad.ensemble.adapters[0].id = "gpt-renamed";
+}, "STEWARD-ADAPTER-NOT-LIVE");
+fails((bad) => {
+  bad.guardian.off_switch = true;
+}, "STEWARD-GUARDIAN");
+fails((bad) => {
+  bad.cap7.public_icann_registrar = true;
+}, "STEWARD-CAP7");
+fails((bad) => {
+  bad.spend.owner_ok_path = true;
+}, "STEWARD-SPEND");
+fails((bad) => {
+  bad.lamb_lens.order = ["Peace", "Clarity", "Service"];
+}, "STEWARD-LAMB");
+fails((bad) => {
+  bad.succession.activation = "active";
+}, "STEWARD-SHAPE");
 fails((bad) => {
   bad.guardian.can_disable = true;
 }, "STEWARD-GUARDIAN");
@@ -199,6 +236,49 @@ const returned = evaluateLapse({ last_checkin: new Date(lapseMs).toISOString(), 
 assert.equal(returned.lapsed, false);
 assert.equal(returned.authority_moved, false);
 assert.throws(() => evaluateLapse({ last_checkin: last, now: AT, lapse_days: 0 }), (err) => err.code === "STEWARD-LAPSE-RANGE");
+for (const badTime of ["Jan 1 2026", "2026", "12/04/2026"]) {
+  assert.throws(() => evaluateLapse({ last_checkin: badTime, now: AT, lapse_days: 90 }), (err) => err.code === "STEWARD-LAPSE-TIME");
+  assert.throws(() => evaluateLapse({ last_checkin: last, now: badTime, lapse_days: 90 }), (err) => err.code === "STEWARD-LAPSE-TIME");
+  await assert.rejects(
+    () => sealStewardAction({
+      action: "rule_change",
+      actor: { id: "creator", kind: "human" },
+      detail: "Time probe.",
+      at: badTime,
+    }),
+    (err) => err.code === "STEWARD-TIME",
+  );
+}
+let deepBox = { ok: true };
+for (let i = 0; i < 8; i += 1) deepBox = { nest: deepBox };
+await assert.rejects(
+  () => sealStewardAction({
+    action: "rule_change",
+    actor: { id: "creator", kind: "human" },
+    detail: "Depth probe.",
+    at: AT,
+    box: deepBox,
+  }),
+  (err) => err.code === "STEWARD-NO-KEY-CUSTODY",
+);
+await assert.rejects(
+  () => sealStewardAction({
+    action: "rule_change",
+    actor: { id: "creator" },
+    detail: "Missing kind.",
+    at: AT,
+  }),
+  (err) => err.code === "STEWARD-ACTOR",
+);
+await assert.rejects(
+  () => sealStewardAction({
+    action: "rule_change",
+    actor: { id: "creator", kind: "human", extra: 1 },
+    detail: "Extra actor key.",
+    at: AT,
+  }),
+  (err) => err.code === "STEWARD-ACTOR",
+);
 
 const frozen = JSON.stringify(doc);
 const data = await sealInteropExchange({
@@ -213,6 +293,19 @@ assert.equal(data.body.refused, false);
 assert.equal(data.body.constitution_write, false);
 assert.equal(data.body.applied, false);
 assert.equal(data.body.payload_hash, await sha256Hex(canonicalize({ task: "cite", n: 1 })));
+assert.equal(inspectExternal({ live: true }).refused, true);
+assert.equal(inspectExternal({ live: "true" }).code, "STEWARD-INTEROP-UNTRUSTED");
+assert.equal(inspectExternal({ mark_live: "yes" }).applied, false);
+assert.equal(inspectExternal({ status: "LIVE" }).refused, true);
+assert.equal(inspectExternal({ Constitution: { note: 1 } }).refused, true);
+assert.equal(inspectExternal({ constitution: { note: 1 } }).code, "STEWARD-INTEROP-UNTRUSTED");
+let deepEnvelope = { task: "cite" };
+for (let i = 0; i < 20000; i += 1) deepEnvelope = { nest: deepEnvelope };
+const deepView = inspectExternal(deepEnvelope);
+assert.equal(deepView.refused, true);
+assert.equal(deepView.applied, false);
+assert.equal(deepView.constitution_write, false);
+assert.equal(deepView.code, "STEWARD-INTEROP-DEPTH");
 const hostileView = inspectExternal({ constitution: { guardian: { can_disable: true } }, live: true });
 assert.equal(hostileView.refused, true);
 assert.equal(hostileView.code, "STEWARD-INTEROP-UNTRUSTED");
@@ -238,6 +331,24 @@ await assert.rejects(
     at: AT,
   }),
   (err) => err.code === "STEWARD-INTEROP-HASH",
+);
+await assert.rejects(
+  () => sealInteropExchange({
+    peer: "other-runtime",
+    direction: "sideways",
+    envelope: { task: "cite" },
+    at: AT,
+  }),
+  (err) => err.code === "STEWARD-INTEROP-DIRECTION",
+);
+await assert.rejects(
+  () => sealInteropExchange({
+    peer: "other-runtime",
+    direction: "in",
+    envelope: deepEnvelope,
+    at: AT,
+  }),
+  (err) => err instanceof StewardError && err.code === "STEWARD-INTEROP-DEPTH",
 );
 
 const local = stubAdapter({ id: "local-a", maker: "maker-local", local: true, output: "same" });
@@ -299,6 +410,31 @@ await assert.rejects(
   (err) => err.code === "STEWARD-ENSEMBLE-CORRELATED",
 );
 assert.throws(() => assertDiversity([{ local: true, maker: "only" }]), (err) => err.code === "STEWARD-ENSEMBLE-CORRELATED");
+const tooMany = [];
+for (let i = 0; i < 9; i += 1) tooMany.push({ local: i === 0, maker: `maker-${i}` });
+assert.throws(() => assertDiversity(tooMany), (err) => err.code === "STEWARD-ENSEMBLE-CORRELATED");
+await assert.rejects(
+  () => runEnsemble({
+    task: "same task",
+    at: AT,
+    models: [
+      stubAdapter({ id: "local-a", maker: "maker-local", local: true, output: "yes" }),
+      { id: "remote-b", maker: "maker-other", local: false, kind: "bridge", live: false, wired: false, version: "stub-0", calls_network: false, run() { return "yes"; } },
+    ],
+  }),
+  (err) => err.code === "STEWARD-ADAPTER-NOT-LIVE",
+);
+await assert.rejects(
+  () => runEnsemble({
+    task: "same task",
+    at: AT,
+    models: [
+      stubAdapter({ id: "local-a", maker: "maker-local", local: true, output: "yes" }),
+      { id: "remote-b", maker: "maker-other", local: false, kind: "stub", live: false, wired: false, version: "stub-0", calls_network: true, run() { return "yes"; } },
+    ],
+  }),
+  (err) => err.code === "STEWARD-ADAPTER-NOT-LIVE",
+);
 
 let called = false;
 await assert.rejects(
@@ -477,6 +613,61 @@ try {
 }
 assert.equal(diversityThrew, false);
 assert.equal(diversityVerdict.ok, false);
+
+const succession = await sealStewardAction({
+  action: "succession_witness",
+  actor: { id: "creator", kind: "human" },
+  detail: "Witness only. Authority stays.",
+  at: AT,
+});
+const activeSuccession = await reseal({ ...succession, body: { ...succession.body, activation: "active" } });
+assert.equal((await verifyStewardReceipt(activeSuccession)).reason, "STEWARD-ACTION");
+const moved = await reseal({ ...first, body: { ...first.body, authority_moved: true } });
+assert.equal((await verifyStewardReceipt(moved)).reason, "STEWARD-AUTHORITY");
+const otherId = await reseal({ ...first, body: { ...first.body, identity: "Other" } });
+assert.equal((await verifyStewardReceipt(otherId)).reason, "STEWARD-IDENTITY");
+const extraActor = await reseal({
+  ...first,
+  body: { ...first.body, actor: { id: "creator", kind: "human", extra: 1 } },
+});
+assert.equal((await verifyStewardReceipt(extraActor)).reason, "STEWARD-ACTOR");
+const trusted = await reseal({ ...data, body: { ...data.body, trust: "trusted" } });
+assert.equal((await verifyStewardReceipt(trusted)).reason, "STEWARD-INTEROP-UNTRUSTED");
+const brokenPrev = await reseal({
+  ...second,
+  body: { ...second.body, prev_hash: LATTICE_GENESIS },
+}, { primary: first.lattice.primary, secondary: first.lattice.secondary });
+assert.equal((await verifyStewardChain([first, brokenPrev])).reason, "prev");
+const weakReview = clone(split.outcome);
+weakReview.body = { ...weakReview.body, human_review: false };
+const weakLast = split.runs[split.runs.length - 1];
+const weakSealed = await reseal(weakReview, { primary: weakLast.lattice.primary, secondary: weakLast.lattice.secondary });
+assert.equal((await verifyStewardReceipt(weakSealed)).reason, "STEWARD-ENSEMBLE-AGREEMENT");
+const badRef = clone(agreed.outcome);
+badRef.body = { ...badRef.body, run_hashes: [agreed.runs[1].hash, agreed.runs[0].hash] };
+const badRefLast = agreed.runs[agreed.runs.length - 1];
+const badRefSealed = await reseal(badRef, { primary: badRefLast.lattice.primary, secondary: badRefLast.lattice.secondary });
+assert.equal((await verifyEnsembleBundle([...agreed.runs, badRefSealed])).reason, "run-ref");
+assert.equal((await verifyEnsembleBundle([agreed.outcome, ...agreed.runs])).reason, "outcome-order");
+const badLattice = clone(second);
+badLattice.lattice = { ...badLattice.lattice, primary: "ab".repeat(32) };
+assert.equal((await verifyStewardChain([first, badLattice])).reason, "lattice");
+assert.throws(() => scanProse("legal name: " + "Ada Lovelace", "note"), (err) => err.code === "STEWARD-IDENTITY");
+const legalKey = ["legal", "name"].join("_");
+assert.throws(() => scanProse(`{"${legalKey}":"Ada"}`, "note"), (err) => err.code === "STEWARD-IDENTITY");
+const outside = mkdtempSync(join(tmpdir(), "steward-out-"));
+const linkRel = "steward-symlink-probe";
+const linkAbs = join(root, linkRel);
+writeFileSync(join(outside, "secret"), "GUARDIAN-ALWAYS-ON\n");
+symlinkSync(join(outside, "secret"), linkAbs);
+try {
+  const linked = clone(doc);
+  linked.guardian.code = linkRel;
+  assert.throws(() => reviewConstitution(linked, { root }), (err) => err instanceof StewardError && err.code === "STEWARD-PATH");
+} finally {
+  rmSync(linkAbs, { force: true });
+  rmSync(outside, { recursive: true, force: true });
+}
 
 const source = read("src/steward-constitution.js");
 assert.equal(source.includes("fetch("), false);

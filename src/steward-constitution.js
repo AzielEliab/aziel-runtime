@@ -11,7 +11,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  * SPDX-License-Identifier: Apache-2.0
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LATTICE_GENESIS, isHex64, latticeDocumentHash, planLattice, verifyLattice } from "./dual-lattice.js";
@@ -138,17 +138,44 @@ function absPath(root, rel) {
   return abs;
 }
 
-function defaultExists(root, rel) {
+function openInside(root, rel) {
+  const abs = absPath(root, rel);
+  let st;
   try {
-    return statSync(absPath(root, rel)).isFile();
+    st = lstatSync(abs);
   } catch (err) {
     if (err instanceof StewardError) throw err;
-    return false;
+    return null;
   }
+  if (st.isSymbolicLink()) {
+    throw new StewardError("STEWARD-PATH", "A constitution path is not a symlink.");
+  }
+  let realRoot;
+  let real;
+  try {
+    realRoot = realpathSync(root);
+    real = realpathSync(abs);
+  } catch (err) {
+    if (err instanceof StewardError) throw err;
+    return null;
+  }
+  if (real !== realRoot && !real.startsWith(realRoot + sep)) {
+    throw new StewardError("STEWARD-PATH", "A constitution path stays inside the repo.");
+  }
+  return { abs, isFile: st.isFile() };
+}
+
+function defaultExists(root, rel) {
+  const opened = openInside(root, rel);
+  return Boolean(opened && opened.isFile);
 }
 
 function defaultRead(root, rel) {
-  return readFileSync(absPath(root, rel), "utf8");
+  const opened = openInside(root, rel);
+  if (!opened || !opened.isFile) {
+    throw new StewardError("STEWARD-PATH", "A constitution path stays inside the repo.");
+  }
+  return readFileSync(opened.abs, "utf8");
 }
 
 function sameOrder(order) {
@@ -471,11 +498,10 @@ export function evaluateLapse({ last_checkin, now, lapse_days }) {
   if (!Number.isInteger(lapse_days) || lapse_days < 1 || lapse_days > 3660) {
     throw new StewardError("STEWARD-LAPSE-RANGE", "Lapse days are an integer from 1 to 3660. Nothing was activated.");
   }
-  const last = Date.parse(last_checkin);
-  const at = Date.parse(now);
-  if (!Number.isFinite(last) || !Number.isFinite(at)) {
-    throw new StewardError("STEWARD-LAPSE-TIME", "Liveness times are ISO-8601. Nothing was activated.");
-  }
+  const lastAt = assertIsoUtc(last_checkin, "STEWARD-LAPSE-TIME", "Liveness times are ISO-8601 UTC. Nothing was activated.");
+  const nowAt = assertIsoUtc(now, "STEWARD-LAPSE-TIME", "Liveness times are ISO-8601 UTC. Nothing was activated.");
+  const last = Date.parse(lastAt);
+  const at = Date.parse(nowAt);
   return {
     spec: "STEWARDSHIP-1.0",
     lapsed: at - last >= lapse_days * 86400000,
@@ -489,7 +515,10 @@ export function evaluateLapse({ last_checkin, now, lapse_days }) {
 }
 
 function refuseCustody(value, depth = 0) {
-  if (depth > 6 || !value || typeof value !== "object") return;
+  if (!value || typeof value !== "object") return;
+  if (depth > 6) {
+    throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The custody walk stops at a fixed depth. Nothing was sealed.");
+  }
   if (!Array.isArray(value)) {
     for (const key of Object.keys(value)) {
       if (FORBIDDEN_KEYS.has(key) && value[key] != null) {
@@ -511,11 +540,21 @@ function oneLine(text) {
   return detail;
 }
 
-function timeOk(at) {
-  if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) {
-    throw new StewardError("STEWARD-TIME", "The receipt time is ISO-8601. Nothing was sealed.");
-  }
+const ISO_UTC_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/;
+
+function assertIsoUtc(at, code, message) {
+  if (typeof at !== "string" || !ISO_UTC_RE.test(at)) throw new StewardError(code, message);
+  const ms = Date.parse(at);
+  if (!Number.isFinite(ms)) throw new StewardError(code, message);
+  const match = at.match(ISO_UTC_RE);
+  const frac = match[7] ? match[7].padEnd(3, "0").slice(0, 3) : "000";
+  const canonical = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}.${frac}Z`;
+  if (new Date(ms).toISOString() !== canonical) throw new StewardError(code, message);
   return at;
+}
+
+function timeOk(at) {
+  return assertIsoUtc(at, "STEWARD-TIME", "The receipt time is ISO-8601 UTC. Nothing was sealed.");
 }
 
 function assertExactKeys(obj, allowed, code, message) {
@@ -587,30 +626,48 @@ export async function sealStewardAction(input, tips) {
   return sealLattice(STEWARD_RECEIPT_SPEC, body, tips);
 }
 
-function wantsRuleChange(value, depth) {
-  if (depth > 8) return true;
-  if (value == null || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some((item) => wantsRuleChange(item, depth + 1));
-  if (value.live === true || value.mark_live === true) return true;
-  if (value.constitution != null || value.rules != null || value.invariants != null) return true;
-  if (value.status === "implemented" || value.status === "live") return true;
-  return Object.values(value).some((item) => wantsRuleChange(item, depth + 1));
+function scanEnvelope(root) {
+  const stack = [{ value: root, depth: 0 }];
+  const seen = new Set();
+  while (stack.length) {
+    const { value, depth } = stack.pop();
+    if (depth > 8) return "depth";
+    if (value == null || typeof value !== "object") continue;
+    if (seen.has(value)) return "depth";
+    seen.add(value);
+    const entries = Array.isArray(value) ? value.map((item) => ["", item]) : Object.entries(value);
+    for (const [key, child] of entries) {
+      if (!Array.isArray(value)) {
+        const name = String(key).toLowerCase();
+        if (name === "live" && (child === true || child === "true")) return "rule";
+        if (name === "mark_live" && (child === true || typeof child === "string")) return "rule";
+        if ((name === "constitution" || name === "rules" || name === "invariants") && child != null) return "rule";
+        if (name === "status" && typeof child === "string" && (child === "implemented" || child.toLowerCase() === "live")) return "rule";
+      }
+      if (child && typeof child === "object") stack.push({ value: child, depth: depth + 1 });
+    }
+  }
+  return null;
 }
 
 export function inspectExternal(envelope) {
-  const refused = wantsRuleChange(envelope);
+  const found = scanEnvelope(envelope);
+  const refused = found != null;
   return {
     trust: "untrusted",
     constitution_write: false,
     live_mark: false,
     refused,
     applied: false,
-    code: refused ? "STEWARD-INTEROP-UNTRUSTED" : "STEWARD-INTEROP-DATA",
+    code: found === "depth" ? "STEWARD-INTEROP-DEPTH" : refused ? "STEWARD-INTEROP-UNTRUSTED" : "STEWARD-INTEROP-DATA",
   };
 }
 
 export async function sealInteropExchange(input, tips) {
   const src = input && typeof input === "object" ? input : {};
+  if (src.envelope && typeof src.envelope === "object" && scanEnvelope(src.envelope) === "depth") {
+    throw new StewardError("STEWARD-INTEROP-DEPTH", "The envelope is deeper than this slice will read. Nothing was sealed.");
+  }
   refuseCustody(src);
   if (!HANDLE_RE.test(String(src.peer || ""))) {
     throw new StewardError("STEWARD-ACTOR", "A peer id is a short handle. A legal name is not stored.");
@@ -913,6 +970,14 @@ export async function verifyStewardChain(rows) {
 }
 
 export async function verifyEnsembleBundle(rows) {
+  if (!Array.isArray(rows) || rows.length < 1) return { ok: false, reason: "run-count" };
+  const outcomeIndexes = [];
+  rows.forEach((row, index) => {
+    if (row && row.spec === ENSEMBLE_OUTCOME_SPEC) outcomeIndexes.push(index);
+  });
+  if (outcomeIndexes.length !== 1 || outcomeIndexes[0] !== rows.length - 1) {
+    return { ok: false, reason: "outcome-order" };
+  }
   const chain = await verifyStewardChain(rows);
   if (!chain.ok) return chain;
   const outcome = rows[rows.length - 1];
