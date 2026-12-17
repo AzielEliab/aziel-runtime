@@ -321,7 +321,7 @@ export function sessionMutateAuth(request, env) {
 export const AUTH_PUBLIC_READ = "public-read";
 export const AUTH_PRIVILEGED = "privileged";
 
-const SESSION_PRIVATE_READS = new Set(["status", "receipt", "receipts", "tip", "spec", "aer"]);
+const SESSION_PRIVATE_READS = new Set(["status", "receipt", "receipts", "tip", "spec", "aer", "proof"]);
 
 /**
  * Per-operation class. Privileged routes fail closed in authorizeOperation
