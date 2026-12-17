@@ -61,6 +61,7 @@ let settled = new Map();
 let keyGates = new Map();
 let chainLock = Promise.resolve();
 let reserved = 0;
+let windowAnchor = { seq: 0, prev_hash: ZERO_HASH };
 const inFlight = new Set();
 
 export function resetIntentOutcomes() {
@@ -70,7 +71,12 @@ export function resetIntentOutcomes() {
   keyGates = new Map();
   chainLock = Promise.resolve();
   reserved = 0;
+  windowAnchor = { seq: 0, prev_hash: ZERO_HASH };
   inFlight.clear();
+}
+
+export function intentOutcomeAnchor() {
+  return { seq: windowAnchor.seq, prev_hash: windowAnchor.prev_hash };
 }
 
 export function intentOutcomeReserved() {
@@ -88,32 +94,47 @@ function flightId(scope, key) {
 function rememberSettled(scope, key, info) {
   if (!key) return;
   const id = scopeKey(scope, key);
-  if (settled.has(id)) settled.delete(id);
   settled.set(id, info);
-  while (settled.size > INTENT_OUTCOME_CAP) {
-    const oldest = settled.keys().next().value;
-    settled.delete(oldest);
-  }
 }
 
 function slotsLeft() {
   return INTENT_OUTCOME_CAP - receipts.length - reserved;
 }
 
-/** Drop a prefix of completed pairs and refusal rows until `need` slots are free. In-flight intents and sent_no_ack pairs stay. */
+function noteDropped(row) {
+  if (!row || !row.hash) return;
+  windowAnchor = { seq: row.seq, prev_hash: row.hash };
+}
+
+/**
+ * Drop a prefix until `need` slots are free. Finished pairs, including
+ * sent_no_ack, leave from the front. A refusal whose intent just left leaves
+ * with it, so the head is not an unlinked refusal. The anchor remembers the
+ * last dropped hash. In-flight intents stay.
+ */
 function evictCompleted(need) {
   while (slotsLeft() < need && receipts.length) {
     const head = receipts[0];
-    if (head.type === "refusal" || head.type === "outcome") {
+    if (head.type === "intent") {
+      if (inFlight.has(flightId(head.caller_scope, head.idempotency_key))) return false;
+      const next = receipts[1];
+      if (!next || next.type !== "outcome" || next.intent_hash !== head.hash) return false;
+      const intentHash = head.hash;
       receipts.shift();
+      receipts.shift();
+      noteDropped(next);
+      while (receipts[0] && receipts[0].type === "refusal" && receipts[0].intent_hash === intentHash) {
+        noteDropped(receipts.shift());
+      }
       continue;
     }
-    if (head.type !== "intent") return false;
-    if (inFlight.has(flightId(head.caller_scope, head.idempotency_key))) return false;
-    const next = receipts[1];
-    if (!next || next.type !== "outcome" || next.intent_hash !== head.hash || next.outcome === "sent_no_ack") return false;
-    receipts.shift();
-    receipts.shift();
+    if (head.type === "refusal" || head.type === "outcome") {
+      const stillThere = head.intent_hash && receipts.some((row, index) => index > 0 && row.type === "intent" && row.hash === head.intent_hash);
+      if (stillThere) return false;
+      noteDropped(receipts.shift());
+      continue;
+    }
+    return false;
   }
   return slotsLeft() >= need;
 }
@@ -226,16 +247,21 @@ export function isTimeoutError(err) {
 
 function layersOf(result) {
   const layers = [];
+  const seen = new Set();
   const push = (value) => {
-    if (value && typeof value === "object" && !Array.isArray(value)) layers.push(value);
+    if (!value || typeof value !== "object" || Array.isArray(value) || seen.has(value)) return;
+    seen.add(value);
+    layers.push(value);
+    for (const key of ["envelope", "result", "body", "output"]) push(value[key]);
+    if (typeof value.text === "string" && value.text.trim().startsWith("{")) {
+      try {
+        push(JSON.parse(value.text));
+      } catch {
+        /* display text is not a JSON object */
+      }
+    }
   };
   push(result);
-  if (result && typeof result === "object") {
-    push(result.envelope);
-    push(result.result);
-    push(result.body);
-    if (result.result && typeof result.result === "object") push(result.result.result);
-  }
   return layers;
 }
 
@@ -272,7 +298,7 @@ export function isAuthRefusal(result, err) {
   if (recorded.call_status === 401 || recorded.call_status === 403) return true;
   const code = String(recorded.call_code || "");
   if (!code) return false;
-  if (code === "AKM-OPERATOR") return true;
+  if (code === "AKM-OPERATOR" || code === "token_mismatch" || code === "token_required" || code === "token_not_configured" || code === "TOKEN-QUERY-REFUSED") return true;
   return /UNAUTHOR|FORBIDDEN|(?:^|[-_])AUTH(?:$|[-_])/.test(code);
 }
 
@@ -541,7 +567,7 @@ function unrecordedRefusal(key, code, intent_hash) {
 
 async function runLocked(opts) {
   const names = callNames(opts.tool, opts.args);
-  const scope = opts.caller || null;
+  const scope = null;
   const parsed = normalizeIdempotencyKey(opts.args && opts.args.idempotency_key);
   const at = nowIso(opts.now);
   if (parsed.rejected) return badKeyResult();
@@ -924,11 +950,11 @@ export function reconcileEnvelope(ran) {
  * Production does not start a second dispatch after sent_no_ack.
  * An empty list is not a pass and it does not fail the caller.
  * The hash is unkeyed: a rewritten row that is re-hashed, with later prev_hash
- * links rewritten to match, still recomputes. That is not a seal. A window
- * whose first seq is above 1 dropped older rows. Its first prev_hash is the
- * dropped tip and is not anchored.
+ * links rewritten to match, still recomputes. That is not a seal. The live
+ * window passes anchor from intentOutcomeAnchor(). A copy that drops a
+ * leading pair without that anchor does not recompute.
  */
-export async function verifyIntentOutcomes(rows, { now = null, timeout_ms = INTENT_OUTCOME_TIMEOUT_MS } = {}) {
+export async function verifyIntentOutcomes(rows, { now = null, timeout_ms = INTENT_OUTCOME_TIMEOUT_MS, anchor = null } = {}) {
   const list = Array.isArray(rows) ? rows.filter((row) => row && row.kind === INTENT_OUTCOME_KIND) : [];
   const base = {
     ...stamp(),
@@ -949,8 +975,9 @@ export async function verifyIntentOutcomes(rows, { now = null, timeout_ms = INTE
   const errors = [];
   const intentByHash = new Map();
   const linked = new Set();
-  const origin = Number(list[0].seq) || 1;
-  let prev = origin > 1 ? list[0].prev_hash : ZERO_HASH;
+  const tip = anchor && typeof anchor === "object" ? anchor : { seq: 0, prev_hash: ZERO_HASH };
+  const origin = (Number(tip.seq) || 0) + 1;
+  let prev = tip.prev_hash || ZERO_HASH;
   for (let i = 0; i < list.length; i++) {
     const row = list[i];
     const seq = row.seq ?? origin + i;

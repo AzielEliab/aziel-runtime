@@ -103,8 +103,8 @@ export async function runChainlockOp(name, args, env) {
     const rows = led && Array.isArray(led.entries) ? led.entries : [];
     const server_drift = checkServerDrift(rows);
     const model_provenance = await checkModelVersion(rows);
-    const { intentOutcomeReceipts, verifyIntentOutcomes } = await import("./intent-outcome.js");
-    const intent_outcome = await verifyIntentOutcomes(intentOutcomeReceipts());
+    const { intentOutcomeAnchor, intentOutcomeReceipts, verifyIntentOutcomes } = await import("./intent-outcome.js");
+    const intent_outcome = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
     // Summary leads with the provenance status so ok:true is never read as "provenance verified".
     const out = {
       server_drift_status: server_drift.status,

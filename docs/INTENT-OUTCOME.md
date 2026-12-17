@@ -6,6 +6,8 @@ Status: **not LIVE**. The check runs. It is not an AZBot CLEAR and it is not a L
 
 2026-12-17 correction. `verifyChainStrict` does not walk this log. A bad key writes no row. Finished pairs roll off the 64-row window. A passing recompute is `recomputed`, and the hash is not tamper-evident.
 
+2026-12-17, second correction. Unverified request headers are not a key scope. The finished-key index is not capped. A finished key does not dispatch again until the isolate restarts.
+
 Side-effecting tool calls record two hash-linked receipts. The intent receipt is recorded before dispatch. The outcome receipt is recorded after, with `outcome` of `ok`, `failed`, or `sent_no_ack`, and `intent_hash` set to the intent receipt hash. Both receipts carry the same `idempotency_key` and `binding_hash`. A missing key is generated and returned to the caller. It is not a secret.
 
 | field | meaning |
@@ -16,7 +18,7 @@ Side-effecting tool calls record two hash-linked receipts. The intent receipt is
 | `intent_hash` | the intent receipt this outcome or refusal is linked to |
 | `code` | `DUPLICATE-INTENT` on a repeat that must not dispatch |
 
-Production refuses a retry after `sent_no_ack` with `RECONCILE-UNCONFIRMED` and does not dispatch again. A supplied reconcile report of success records `ok` without dispatch. Any other repeat is refused `DUPLICATE-INTENT`. A different binding is refused `IDEMPOTENCY-BINDING`. The binding covers tool, slug, op, and the rest of the arguments. A recompute reports `BINDING-MISMATCH` when the outcome's tool, slug, or op does not match the intent. `INTENT-NO-OUTCOME` does not fire while this isolate is still dispatching that key. A `sent_no_ack` outcome is already linked. The window is 64 rows. Completed pairs roll off. Anonymous callers share one key scope.
+Production refuses a retry after `sent_no_ack` with `RECONCILE-UNCONFIRMED` and does not dispatch again. A supplied reconcile report of success records `ok` without dispatch. Any other repeat is refused `DUPLICATE-INTENT`. A different binding is refused `IDEMPOTENCY-BINDING`. The binding covers tool, slug, op, and the rest of the arguments. A recompute reports `BINDING-MISMATCH` when the outcome's tool, slug, or op does not match the intent. `INTENT-NO-OUTCOME` does not fire while this isolate is still dispatching that key. A `sent_no_ack` outcome is already linked. The receipt window is 64 rows. Finished pairs, including `sent_no_ack`, roll off. The finished-key index does not roll off. Every caller shares that one index.
 
 `POST /v1/memory/recall` is not on this chain. `observe`, `resolve`, `calibrate`, and `rebuild-index` are, including when `confirm` is absent.
 

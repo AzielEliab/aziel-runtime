@@ -13,7 +13,7 @@ import { anchorRefNow } from "../anchor.js";
 import { callMetaLedgerFields } from "../receipt-guard.js";
 import { checkServerDrift } from "../server-provenance.js";
 import { checkModelVersion } from "../model-provenance.js";
-import { intentOutcomeReceipts, verifyIntentOutcomes } from "../intent-outcome.js";
+import { intentOutcomeAnchor, intentOutcomeReceipts, verifyIntentOutcomes } from "../intent-outcome.js";
 import { latticeDocumentHash, latticeTips, planLattice } from "../dual-lattice.js";
 
 export const LEDGER_KIND = "aziel-runtime.fraggate.ledger";
@@ -322,7 +322,7 @@ export async function verifyLedger(ledger = isolateLedger) {
   // RIB-068: version change under one requested alias. Rows with no model fields are skipped.
   const model_provenance = await checkModelVersion(rows);
   // RIB-070: intent with no linked outcome after the timeout window. An empty chain does not fail this ledger.
-  const intent_outcome = await verifyIntentOutcomes(intentOutcomeReceipts());
+  const intent_outcome = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
   return {
     ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && intent_outcome.ok !== false,
     server_drift_status: server_drift.status,

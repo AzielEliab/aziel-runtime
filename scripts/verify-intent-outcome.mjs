@@ -30,6 +30,7 @@ import {
   RECONCILE_UNCONFIRMED,
   encloseSideEffect,
   hashReceiptBody,
+  intentOutcomeAnchor,
   intentOutcomeInFlight,
   intentOutcomeReceipts,
   intentOutcomeReserved,
@@ -609,7 +610,7 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   assert.equal(calls, 40);
   assert.ok(intentOutcomeReceipts().length <= INTENT_OUTCOME_CAP);
   assert.equal(intentOutcomeReserved(), 0);
-  const rolled = await verifyIntentOutcomes(intentOutcomeReceipts());
+  const rolled = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
   assert.equal(rolled.ok, true, JSON.stringify(rolled.errors));
   assert.equal(rolled.status, "recomputed");
   const again = await runSideEffectingCall({
@@ -649,13 +650,14 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
     },
   });
   assert.equal(alice.dispatched, true);
-  assert.equal(bob.dispatched, true);
-  assert.equal(calls, 2);
-  assert.equal(alice.intent.caller_scope, "alice");
-  assert.equal(bob.intent.caller_scope, "bob");
+  assert.equal(bob.dispatched, false);
+  assert.equal(bob.refusal.code, DUPLICATE_INTENT);
+  assert.equal(calls, 1);
+  assert.equal(alice.intent.caller_scope, null);
+  assert.equal(bob.intent && bob.intent.idempotency_key, "scope-key-01");
   const squat = await runSideEffectingCall({
     tool: "fraggate_call",
-    args,
+    args: { ...args, idempotency_key: "scope-key-02" },
     dispatch: async () => {
       calls += 1;
       return { ok: true };
@@ -672,7 +674,7 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   assert.equal(squat.dispatched, true);
   assert.equal(squatAgain.refused, true);
   assert.equal(squatAgain.refusal.code, IDEMPOTENCY_BINDING);
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
   const factKey = { confirm: true, idempotency_key: "fact-key-01", fact: "one" };
   await runSideEffectingCall({
     tool: "memory_observe",
@@ -691,7 +693,163 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
     },
   });
   assert.equal(otherFact.refusal.code, IDEMPOTENCY_BINDING);
-  assert.equal(calls, 4);
+  assert.equal(calls, 3);
+  n += 1;
+}
+
+{
+  resetIntentOutcomes();
+  let calls = 0;
+  for (let i = 0; i < 70; i++) {
+    const row = await runSideEffectingCall({
+      tool: "fraggate_call",
+      args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "kept-" + String(i).padStart(4, "0"), payload: { i } },
+      dispatch: async () => {
+        calls += 1;
+        return i === 3 ? { ok: false, code: "DOWNSTREAM-NO" } : { ok: true };
+      },
+    });
+    assert.equal(row.dispatched, true, "kept " + i);
+  }
+  assert.equal(calls, 70);
+  const replay = await runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "kept-0000", payload: { i: 0 } },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  const changed = await runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "kept-0001", payload: { i: 99 } },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  const failedAgain = await runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "kept-0003", payload: { i: 3 } },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(replay.dispatched, false);
+  assert.equal(replay.refusal.code, DUPLICATE_INTENT);
+  assert.equal(changed.dispatched, false);
+  assert.equal(changed.refusal.code, IDEMPOTENCY_BINDING);
+  assert.equal(failedAgain.dispatched, false);
+  assert.equal(failedAgain.refusal.code, DUPLICATE_INTENT);
+  assert.equal(calls, 70);
+  const live = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
+  assert.equal(live.ok, true, JSON.stringify(live.errors));
+  const anchor = intentOutcomeAnchor();
+  const dropped = intentOutcomeReceipts().slice(2);
+  const hidden = await verifyIntentOutcomes(dropped, { anchor });
+  assert.equal(hidden.ok, false);
+  assert.equal(hidden.errors.some((item) => item.error === "prev_hash_mismatch" || item.error === "seq_mismatch"), true);
+  n += 1;
+}
+
+{
+  resetIntentOutcomes();
+  const args = { confirm: true, slug: "azmail", op: "send", idempotency_key: "link-refuse-01", payload: { n: 1 } };
+  await runSideEffectingCall({ tool: "fraggate_call", args, dispatch: async () => ({ ok: true }) });
+  const dup = await runSideEffectingCall({ tool: "fraggate_call", args, dispatch: async () => ({ ok: true }) });
+  assert.equal(dup.refusal.code, DUPLICATE_INTENT);
+  for (let i = 0; i < 40; i++) {
+    await runSideEffectingCall({
+      tool: "fraggate_call",
+      args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "link-next-" + String(i).padStart(4, "0"), payload: { i } },
+      dispatch: async () => ({ ok: true }),
+    });
+  }
+  const checked = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
+  assert.equal(checked.errors.some((item) => item.error === "INTENT-LINK-BROKEN"), false);
+  n += 1;
+}
+
+{
+  resetIntentOutcomes();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let entered = false;
+  const auth = runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "auth-not-tail01", payload: { n: 1 } },
+    dispatch: async () => {
+      entered = true;
+      await gate;
+      return { ok: false, code: "token_mismatch", status: 401 };
+    },
+  });
+  while (!entered) await new Promise((resolve) => setTimeout(resolve, 5));
+  await runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "auth-neighbor01", payload: { n: 2 } },
+    dispatch: async () => ({ ok: true }),
+  });
+  release();
+  const done = await auth;
+  assert.equal(done.outcome && done.outcome.outcome, "failed");
+  assert.equal(done.outcome.call_code, "token_mismatch");
+  let calls = 0;
+  const replay = await runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "auth-not-tail01", payload: { n: 1 } },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(replay.dispatched, false);
+  assert.equal(calls, 0);
+  const checked = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
+  n += 1;
+}
+
+{
+  resetIntentOutcomes();
+  let calls = 0;
+  for (let i = 0; i < 40; i++) {
+    const row = await runSideEffectingCall({
+      tool: "fraggate_call",
+      args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "nackw-" + String(i).padStart(4, "0"), payload: { i } },
+      dispatch: async () => ({ sent_no_ack: true }),
+    });
+    assert.equal(row.outcome.outcome, "sent_no_ack");
+  }
+  const fresh = await runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "nackw-fresh-01", payload: { n: 1 } },
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(fresh.dispatched, true);
+  assert.equal(fresh.code, undefined);
+  assert.equal(calls, 1);
+  const again = await runSideEffectingCall({
+    tool: "fraggate_call",
+    args: { confirm: true, slug: "azmail", op: "send", idempotency_key: "nackw-0000", payload: { i: 0 } },
+    reconcile: productionReconcile,
+    dispatch: async () => {
+      calls += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(again.dispatched, false);
+  assert.equal(again.refusal.code, RECONCILE_UNCONFIRMED);
+  assert.equal(calls, 1);
+  const checked = await verifyIntentOutcomes(intentOutcomeReceipts(), { anchor: intentOutcomeAnchor() });
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
   n += 1;
 }
 
@@ -759,20 +917,81 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   const wrote = intentOutcomeReceipts().find((row) => row.type === "outcome");
   assert.equal(Boolean(wrote), true, JSON.stringify(afterBody).slice(0, 240));
   assert.equal(wrote.outcome === "ok" || wrote.outcome === "failed", true);
-  const scoped = await handler(new Request("https://rt.example/v1/memory/observe", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-aziel-runtime-token": "caller-a" },
-    body: JSON.stringify({ fact: "scoped", idempotency_key: "scope-http-01" }),
-  }), {});
-  await scoped.json();
-  const otherCaller = await handler(new Request("https://rt.example/v1/memory/observe", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-aziel-runtime-token": "caller-b" },
-    body: JSON.stringify({ fact: "scoped", idempotency_key: "scope-http-01" }),
-  }), {});
-  const otherBody = await otherCaller.json();
-  assert.notEqual(otherBody.code, DUPLICATE_INTENT);
-  assert.notEqual(otherBody.code, INTENT_CHAIN_CAP);
+  n += 1;
+}
+
+{
+  const handler = (await import("../src/index.js")).default.fetch;
+  const mcpHeaders = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  async function post(path, body, headers = {}, env = {}) {
+    const res = await handler(new Request("https://rt.example" + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    }), env);
+    return { status: res.status, body: await res.json() };
+  }
+  async function mcp(args, headers = {}, env = {}) {
+    const res = await handler(new Request("https://rt.example/mcp", {
+      method: "POST",
+      headers: { ...mcpHeaders, ...headers },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "fraggate_call", arguments: args } }),
+    }), env);
+    return { status: res.status, body: await res.json() };
+  }
+  function outcomesFor(key) {
+    return intentOutcomeReceipts().filter((row) => row.type === "outcome" && row.idempotency_key === key);
+  }
+  resetIntentOutcomes();
+  const mcpKey = "header-mcp-0001";
+  const mcpArgs = { slug: "memory", op: "observe", confirm: true, idempotency_key: mcpKey, payload: { fact: "header replay" } };
+  const firstMcp = await mcp(mcpArgs);
+  assert.equal(outcomesFor(mcpKey).length, 1, JSON.stringify(firstMcp.body).slice(0, 300));
+  const bearerMcp = await mcp(mcpArgs, { authorization: "Bearer not-a-runtime-token" });
+  const tokenMcp = await mcp(mcpArgs, { "x-aziel-runtime-token": "also-not-the-token" });
+  const sessionMcp = await mcp(mcpArgs, { "mcp-session-id": "session-header-01" });
+  assert.equal(JSON.stringify(bearerMcp.body).includes("DUPLICATE-INTENT"), true, JSON.stringify(bearerMcp.body).slice(0, 400));
+  assert.equal(JSON.stringify(tokenMcp.body).includes("DUPLICATE-INTENT"), true);
+  assert.equal(sessionMcp.status, 404);
+  assert.equal(JSON.stringify(sessionMcp.body).includes("FG-OK"), false);
+  assert.equal(outcomesFor(mcpKey).length, 1);
+  const httpKey = "header-http-0001";
+  const httpBody = { slug: "memory", op: "observe", confirm: true, idempotency_key: httpKey, payload: { fact: "header replay" } };
+  const firstHttp = await post("/v1/fraggate/call", httpBody);
+  assert.equal(outcomesFor(httpKey).length, 1, JSON.stringify(firstHttp.body).slice(0, 300));
+  const bearerHttp = await post("/v1/fraggate/call", httpBody, { authorization: "Bearer another-random-token" });
+  assert.equal(bearerHttp.body.code, DUPLICATE_INTENT, JSON.stringify(bearerHttp.body).slice(0, 300));
+  assert.equal(outcomesFor(httpKey).length, 1);
+  const memKey = "header-mem-0001";
+  const firstMem = await post("/v1/memory/observe", { fact: "header replay", idempotency_key: memKey });
+  assert.equal(outcomesFor(memKey).length, 1, JSON.stringify(firstMem.body).slice(0, 300));
+  const tokenMem = await post("/v1/memory/observe", { fact: "header replay", idempotency_key: memKey }, { "x-aziel-runtime-token": "third-random-token" });
+  assert.equal(tokenMem.body.code, DUPLICATE_INTENT, JSON.stringify(tokenMem.body).slice(0, 300));
+  assert.equal(outcomesFor(memKey).length, 1);
+  resetIntentOutcomes();
+  const mismatch = await post("/v1/fraggate/call", {
+    slug: "memory",
+    op: "observe",
+    confirm: true,
+    idempotency_key: "token-mismatch-01",
+    payload: { fact: "should not stick" },
+  }, { authorization: "Bearer not-the-operator-token" }, { REQUIRE_TOKEN: "1", RUNTIME_TOKEN: "the-real-operator-token" });
+  assert.equal(JSON.stringify(mismatch.body).includes("token_mismatch"), true, JSON.stringify(mismatch.body).slice(0, 300));
+  assert.equal(intentOutcomeReceipts().some((row) => row.idempotency_key === "token-mismatch-01"), false);
+  resetIntentOutcomes();
+  const nestedHttp = await post("/v1/fraggate/call", {
+    slug: "memory",
+    op: "resolve",
+    confirm: true,
+    idempotency_key: "nested-resolve-01",
+    payload: {},
+  });
+  const nestedMcp = await mcp({ slug: "memory", op: "resolve", confirm: true, idempotency_key: "nested-resolve-02", payload: {} });
+  for (const key of ["nested-resolve-01", "nested-resolve-02"]) {
+    const outcome = outcomesFor(key)[0];
+    assert.equal(outcome && outcome.outcome, "failed", key + " " + JSON.stringify(outcome) + " " + JSON.stringify(key.endsWith("01") ? nestedHttp.body : nestedMcp.body).slice(0, 240));
+    assert.equal(outcome.call_code, "AKM-NO-MEMORY");
+  }
   n += 1;
 }
 
@@ -1153,7 +1372,7 @@ async function chainLock(mod) {
     dispatch: async () => ({ ok: true }),
   })));
   const rows = mod.intentOutcomeReceipts();
-  const checked = await mod.verifyIntentOutcomes(rows);
+  const checked = await mod.verifyIntentOutcomes(rows, { anchor: mod.intentOutcomeAnchor() });
   assert.equal(checked.ok, true, JSON.stringify(checked.errors));
   assert.equal(new Set(rows.map((row) => row.seq)).size, rows.length);
 }

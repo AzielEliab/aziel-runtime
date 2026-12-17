@@ -3964,25 +3964,11 @@ async function meshAdaptMcp(env, name, args, origin, request) {
   return out;
 }
 
-async function callerScope(request) {
-  if (!request || !request.headers || typeof request.headers.get !== "function") return null;
-  const auth = String(request.headers.get("authorization") || "");
-  const bearer = /^Bearer\s+(\S+)/i.exec(auth);
-  const token = String(request.headers.get("x-aziel-runtime-token") || (bearer && bearer[1]) || "");
-  const session = String(request.headers.get("mcp-session-id") || "");
-  const material = token ? "token:" + token : session ? "session:" + session : "";
-  if (!material) return null;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
-}
-
 async function dispatchSideEffect(tool, args, dispatch, extra = {}) {
   const { encloseSideEffect, productionReconcile, reconcileEnvelope, refusalEnvelope } = await import("./intent-outcome.js");
-  const caller = extra.caller || await callerScope(extra.request);
   const shot = await encloseSideEffect({
     tool,
     args,
-    caller,
     resolveOp: (slug, op) => resolveOpAlias(slug, op).op,
     admitWithoutConfirm: extra.admitWithoutConfirm === true,
     reconcile: productionReconcile,

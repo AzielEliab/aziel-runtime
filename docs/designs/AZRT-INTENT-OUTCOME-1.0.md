@@ -6,7 +6,9 @@ Sources: RIB-070 (@vishwanath_tns, 2026-12-10). Code: `src/intent-outcome.js`. T
 
 2026-12-10 correction. An earlier draft of this paper said production asked a downstream system before a retry and that the receipts were a seal. Production does not. `src/index.js` `dispatchSideEffect` calls `productionReconcile` (`downstream: "none"`) and does not pass `dispatch_timeout_ms`.
 
-2026-12-17 correction. An earlier sentence in the receipt schema said `verifyChainStrict` walks this log. It does not. A bad key writes no row. Finished `ok` and `failed` pairs roll off the 64-row window. The binding hash covers the argument object, not only `payload`. A passing recompute is not called verified. The hash stays unkeyed.
+2026-12-17 correction. An earlier sentence in the receipt schema said `verifyChainStrict` walks this log. It does not. A bad key writes no row. Finished pairs, including `sent_no_ack`, roll off the 64-row window. The binding hash covers the argument object, not only `payload`. A passing recompute is not called verified. The hash stays unkeyed.
+
+2026-12-17, second correction. A presented token or session header is not a caller scope. The finished-key index is not capped at 64. Forgetting a key let the same key dispatch again. A finished key stays in this isolate until restart. Restart loses the index.
 
 A side-effecting tool call carries one idempotency key. The runtime records an intent receipt before dispatch and an outcome receipt after it. The outcome is `ok`, `failed`, or `sent_no_ack`. The outcome receipt's `intent_hash` is the intent receipt hash, and `prev_hash` links the chain. Both receipts carry the same key and the same `binding_hash` (sha256 of canonical tool, slug, op, and the remaining arguments). When the caller omits the key, the runtime generates an `idem_` key and returns it on the result.
 
