@@ -254,7 +254,7 @@ export async function handleSessionRequest(request, env, deps) {
     } catch {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
-    if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json);
+    if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json); // RIB072-BODY-TOKEN
     return copyJson(await stubFetch(env, id, "verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), json);
   }
   if (action === "counterparty" && request.method === "POST") {

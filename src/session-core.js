@@ -1266,10 +1266,10 @@ function attributionPayload(base, screen) {
  */
 export async function applyVerify(session, nowIso, raw) {
   if (!session) throw sessionError(404, "session_not_found", "session not found");
-  if (session.closed) throw sessionError(409, "session_closed", "session is sealed; no further stamps", { session_id: session.id });
+  if (session.closed) throw sessionError(409, "session_closed", "session is sealed; no further stamps", { session_id: session.id }); // RIB072-CLOSED
   refuseWhilePaused(session, "verify"); // RIB072-PAUSED
-  refuseStopped(session);
-  requireReceiptRoom(session);
+  refuseStopped(session); // RIB072-STOPPED
+  requireReceiptRoom(session); // RIB072-ROOM
   const { planVerification } = await import("./independent-verify.js");
   const req = await planVerification(session.receipts, raw, nowIso);
   if (!req.ok && req.seal) {

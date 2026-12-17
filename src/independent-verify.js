@@ -36,7 +36,7 @@ const TIERS = new Set(["open", "permissioned"]);
 const HEX64 = /^[a-f0-9]{64}$/;
 
 export const CASE_FOLD_LIMIT =
-  "After NFKC, simple mappings use toLowerCase. Full folds applied here are sharp s to ss, final sigma to sigma, and Greek iota subscript (ᾳ to αι, ῃ to ηι, ῳ to ωι, plus the accented ypogegrammeni forms in defaultCaseFold). This is not every row of Unicode CaseFolding.txt and not a TR39 confusable skeleton. Another script stays another name.";
+  "After NFKC, simple mappings use toLowerCase. Full folds applied here are sharp s to ss, final sigma to sigma, Greek iota subscript (ᾳ to αι, ῃ to ηι, ῳ to ωι, plus the accented ypogegrammeni forms), combining ypogegrammeni U+0345 to iota, and Cyrillic extended U+1C80–U+1C88 to their case-fold letters. This is not every row of Unicode CaseFolding.txt and not a TR39 confusable skeleton. Another script stays another name. Sealed ids are stored in this folded form.";
 
 export const VERIFY_NOTE =
   "A verification receipt is hash-linked to its target and is tamper-evident. " +
@@ -99,6 +99,17 @@ export function defaultCaseFold(value) {
     .replace(/\u00df/g, "ss")
     .replace(/\u03c2/g, "\u03c3");
   for (const [from, to] of IOTA_SUBSCRIPT) out = out.split(from).join(to);
+  out = out.replace(/\u0345/g, "\u03b9");
+  out = out
+    .replace(/\u1c80/g, "\u0432")
+    .replace(/\u1c81/g, "\u0434")
+    .replace(/\u1c82/g, "\u043e")
+    .replace(/\u1c83/g, "\u0441")
+    .replace(/\u1c84/g, "\u0442")
+    .replace(/\u1c85/g, "\u0442")
+    .replace(/\u1c86/g, "\u044a")
+    .replace(/\u1c87/g, "\u0463")
+    .replace(/\u1c88/g, "\ua64b");
   return out;
 }
 
@@ -156,7 +167,7 @@ function pushFolded(raw, out, seen) {
 function pushCaller(raw, out, seen) {
   pushFolded(raw, out, seen);
   if (typeof raw !== "string") return;
-  const cut = raw.indexOf(":");
+  const cut = raw.indexOf(":"); // RIB072-COLON-FIRST
   if (cut < 0) return;
   pushFolded(raw.slice(cut + 1).trim(), out, seen); // RIB072-COLON-TAIL
 }
@@ -204,8 +215,32 @@ export function primaryWriterId(receipt) {
   return all[0] || "";
 }
 
+function edgePunct(raw) {
+  return String(raw == null ? "" : raw).replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "");
+}
+
+/** Folded keys for a name, plus the verifier-side tail after the first colon. */
+export function nameKeys(value) {
+  const keys = [];
+  const push = (raw) => {
+    const key = partyId(edgePunct(raw));
+    if (key && !keys.includes(key)) keys.push(key);
+  };
+  push(value);
+  if (typeof value === "string") {
+    const cut = value.indexOf(":"); // RIB072-VERIFIER-COLON
+    if (cut >= 0) push(value.slice(cut + 1));
+  }
+  return keys;
+}
+
 export function matchesAnyWriter(verifier, writers) {
-  return (writers || []).some((w) => sameParty(verifier, w));
+  const left = nameKeys(verifier);
+  for (const writer of writers || []) {
+    const key = partyId(writer);
+    if (key && left.includes(key)) return true;
+  }
+  return false;
 }
 
 export function verifierBinding(held = activeReceiptSigner()) {
@@ -383,17 +418,17 @@ export async function verifyIndependent(receipts) {
       if (refusal.writer_key !== partyId(refusal.writer_id)) errors.push({ seq: r.seq, code: "REFUSAL-WRITER-KEY" }); // RIB072-WRITER-KEY
       if (refusal.verifier_key !== partyId(refusal.verifier_id)) errors.push({ seq: r.seq, code: "REFUSAL-VERIFIER-ID" }); // RIB072-REFUSAL-VERIFIER
       const target = list.find((x) => x && x.hash === refusal.target_receipt_hash);
-      if (target && Array.isArray(refusal.writer_keys)) { // RIB072-WRITER-KEYS
+      if (target) { // RIB072-WRITER-KEYS
         const expect = preferAttribution(target, sealedWriterIds(target)).map((w) => partyId(w)).join(",");
-        const got = refusal.writer_keys.join(",");
-        if (expect !== got) errors.push({ seq: r.seq, code: "REFUSAL-WRITER-KEY" });
+        const got = Array.isArray(refusal.writer_keys) ? refusal.writer_keys.join(",") : null;
+        if (!Array.isArray(refusal.writer_keys) || got !== expect) errors.push({ seq: r.seq, code: "REFUSAL-WRITER-KEY" });
       }
       continue;
     }
+    if (r.event !== "verify") continue; // RIB072-EVENT
     const body = r.payload && r.payload.verification;
-    if (r.event !== "verify" && !body) continue;
-    if (!body || body.spec !== VERIFY_SPEC) {
-      errors.push({ seq: r.seq, code: "VERIFY-LINK" });
+    if (!body || body.spec !== VERIFY_SPEC) { // RIB072-SPEC
+      errors.push({ seq: r.seq, code: "VERIFY-SPEC" });
       rows.push({ seq: r.seq, target_receipt_hash: null, status: "unverified", counts: false });
       continue;
     }
@@ -405,11 +440,10 @@ export async function verifyIndependent(receipts) {
       checked_at: body.checked_at,
     };
     const link = await sha256Hex(canonicalize(core));
-    if (link !== body.link) errors.push({ seq: r.seq, code: "VERIFY-LINK" });
-    if (!TIERS.has(body.verifier_tier)) errors.push({ seq: r.seq, code: "VERIFY-TIER" });
-    if (body.signed !== false || body.signature != null || body.cryptographically_bound !== false || body.verifier_ids_authenticated !== false) {
-      errors.push({ seq: r.seq, code: "VERIFY-HASH-ONLY" });
-    }
+    if (link !== body.link) errors.push({ seq: r.seq, code: "VERIFY-LINK" }); // RIB072-LINK
+    if (!TIERS.has(body.verifier_tier)) errors.push({ seq: r.seq, code: "VERIFY-TIER" }); // RIB072-TIER-ROW
+    const infoOk = body.signed === false && body.signature == null && body.cryptographically_bound === false && body.verifier_ids_authenticated === false && body.verifier_identity === VERIFIER_IDENTITY && body.counts === "names" && body.live === false && body.confusable_skeleton === false && body.names_differ === (body.result === "pass");
+    if (!infoOk) errors.push({ seq: r.seq, code: "VERIFY-HASH-ONLY" }); // RIB072-HASH-ONLY
     const targetIndex = list.findIndex((x) => x && x.hash === body.target_receipt_hash);
     const target = targetIndex >= 0 && targetIndex < i ? list[targetIndex] : null; // RIB072-BEFORE
     let consistent = false;
@@ -423,10 +457,10 @@ export async function verifyIndependent(receipts) {
       if (!consistent) errors.push({ seq: r.seq, code: "VERIFY-TARGET-MISMATCH" });
       const expected = consistent ? "pass" : "fail";
       if (body.result !== expected) errors.push({ seq: r.seq, code: "VERIFY-RESULT" }); // RIB072-RESULT
-      if (!writers.length || matchesAnyWriter(body.verifier_id, writers)) errors.push({ seq: r.seq, code: SELF_CERTIFY_REFUSED });
+      if (!writers.length || matchesAnyWriter(body.verifier_id, writers)) errors.push({ seq: r.seq, code: SELF_CERTIFY_REFUSED }); // RIB072-SELF-ERROR
     }
     const self = matchesAnyWriter(body.verifier_id, writers);
-    const independent = Boolean(target) && consistent && body.result === "pass" && writers.length > 0 && !self && link === body.link && TIERS.has(body.verifier_tier) && body.signed === false && body.signature == null && body.cryptographically_bound === false && body.verifier_ids_authenticated === false; // RIB072-NOT-SELF
+    const independent = Boolean(target) && consistent && body.result === "pass" && writers.length > 0 && !self && link === body.link && TIERS.has(body.verifier_tier) && infoOk; // RIB072-NOT-SELF
     if (independent) {
       const bucket = passes.get(body.target_receipt_hash) || [];
       bucket.push({ verifier_id: body.verifier_id, result: "pass" });

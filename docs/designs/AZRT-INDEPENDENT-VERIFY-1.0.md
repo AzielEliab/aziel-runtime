@@ -1,4 +1,4 @@
-# AZRT-INDEPENDENT-VERIFY-1.0 — independent verifier attestation
+# AZRT-INDEPENDENT-VERIFY-1.0 — named verifier attestation
 
 Author: Aziel Eliab only. Status: **not live** (awaits AZBot CLEAR). Source: RIB-072 (@SingulantChain).
 
@@ -14,7 +14,7 @@ The worker that seals a receipt cannot certify it under any sealed name it alrea
 | `result` | `pass` or `fail`, computed by the runtime from the target bytes |
 | `checked_at` | the runtime clock. A caller clock is ignored |
 
-The verifier name is compared with seven sealed id fields: `receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, `attribution.agent_id`, and `intent.attribution.agent_id`. `caller_identity` on the receipt, on the payload, and on attribution is included, plus the name after the first colon, trimmed and folded. A match on any of them is `SELF-CERTIFY-REFUSED`. The verification is not appended. A refusal receipt is sealed. Its `writer_keys` are the case-folded sealed names. A caller `writer_id` on the verification request is not a writer identity.
+The verifier name is compared with seven sealed id fields: `receipt.writer_id`, `receipt.agent_id`, `payload.writer_id`, `payload.agent_id`, `intent.writer_id`, `attribution.agent_id`, and `intent.attribution.agent_id`. `caller_identity` on the receipt, on the payload, and on attribution is included. The two intent caller fields are `intent.caller_identity` and `intent.attribution.caller_identity`. The name after the first colon, not the last, is included, trimmed and folded. Sealed ids are stored in folded form. A match on any of them is `SELF-CERTIFY-REFUSED`. The verification is not appended. A refusal receipt is sealed. Its `writer_keys` are the case-folded sealed names. A caller `writer_id` on the verification request is not a writer identity.
 
 Correction 2026-12-10, caller identity: `agent:agent-x`, `agent: agent-x`, and `AGENT:AGENT-X` are the same sealed name as `caller_identity`, not a separate verifier.
 
