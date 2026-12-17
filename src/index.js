@@ -239,6 +239,7 @@ import {
   tokenPresentedInQuery,
   stripLegClientIpOnPublicIngress,
 } from "./production.js";
+import { routePath } from "./route-path.js";
 import { applySecurityHeaders, securityHeaders } from "./security-headers.js";
 import { durabilityLabels, productionBindCite } from "./durability-labels.js";
 import { RateQuota, doorRateLimitDecision } from "./rate-quota.js";
@@ -1454,9 +1455,23 @@ async function servePackedSoftware(request, env, origin, extra = {}) {
   return json(body, 200, catalogLinkHeaders(origin, path));
 }
 
+function pathFitsHeader(value) {
+  // Header values are ByteStrings. A code point above U+00FF throws inside
+  // Response ("Cannot convert argument to a ByteString"). Printable ASCII is
+  // the only set used by a canonical route, so anything else is not a header
+  // path and not a session route.
+  const path = String(value || "");
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return false;
+  }
+  return true;
+}
+
 function linkHeaders(origin, canonicalPath = "/") {
   const base = origin.replace(/\/$/, "") || CATALOG_HOST;
-  const canonical = base + (canonicalPath.startsWith("/") ? canonicalPath : "/" + canonicalPath);
+  const safePath = pathFitsHeader(canonicalPath) ? canonicalPath : "/";
+  const canonical = base + (safePath.startsWith("/") ? safePath : "/" + safePath);
   return {
     "X-Robots-Tag": "index, follow, max-snippet:-1, max-image-preview:large",
     Link: `<${canonical}>; rel="canonical", <${base}/openapi.json>; rel="service-doc", <${base}/sitemap.xml>; rel="describedby"`,
@@ -3975,6 +3990,44 @@ async function meshAdaptMcp(env, name, args, origin, request) {
   return out;
 }
 
+async function workspaceBlock(request, env, args) {
+  const { claimedSessionId, resolveCallerWorkspace, workspaceRefuseEnvelope } = await import("./workspace.js");
+  const resolved = await resolveCallerWorkspace({
+    request,
+    env,
+    sessionId: claimedSessionId(args && typeof args === "object" ? args : {}),
+  });
+  if (resolved.ok) return null;
+  return workspaceRefuseEnvelope(resolved);
+}
+
+/** Same scope verdict as MCP tools/call and POST /v1/fraggate/call. */
+async function scopedFragGateDispatch(env, request, args) {
+  const { scopeMutantSkips } = await import("./production.js");
+  if (scopeMutantSkips("interface-dispatch")) {
+    return fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request);
+  }
+  const guard = await import("./receipt-guard.js");
+  const out = await guard.guardToolCall({
+    store: env && env.CHAINLOCK ? storeFor(env) : null,
+    request,
+    name: "fraggate_call",
+    args,
+    schemaHash: await toolsSchemaHash(env),
+    runtimeEnv: env,
+    call: async () => {
+      const envelope = await fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request);
+      return {
+        status: envelope && envelope.ok === false ? 400 : 200,
+        envelope,
+        text: JSON.stringify(envelope),
+      };
+    },
+  });
+  if (out && out.envelope && typeof out.envelope === "object") return out.envelope;
+  return { ok: false, code: "IF-DISPATCH-ERROR", executed: false };
+}
+
 async function callTool(env, name, args, origin, request, ctx) {
   name = resolvePublicToolName(name);
   if (name === "fraggate_preview") {
@@ -4038,6 +4091,8 @@ async function callTool(env, name, args, origin, request, ctx) {
     }
   }
   if (name === "fraggate_call" && (isTruthyFlag(args && args.background) || (args && args.job_id))) {
+    const ws = await workspaceBlock(request, env, args);
+    if (ws) return { status: ws.status || 401, text: JSON.stringify(ws), envelope: ws };
     const outcome = await beginBackground({
       env,
       ctx,
@@ -4184,13 +4239,24 @@ async function handleMcp(request, env, origin, ctx) {
     const out = await orchestrate(params, {
       env,
       products: PRODUCTS,
-      dispatch: (args) => fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request),
+      request,
+      dispatch: (args) => scopedFragGateDispatch(env, request, args),
     });
     return rpcResult(id, out.body, wire);
   }
   if (method === "tools/list") {
     // AZRT-SCHEMA-PIN-1.0: additive _meta. Pin it and pass schema_hash on tools/call to stop on drift.
-    return rpcResult(id, { tools: toolList(), _meta: { "aziel/schema_hash": await toolsSchemaHash(env), "aziel/schema_pin": "AZRT-SCHEMA-PIN-1.0" } }, wire);
+    // The pin is the full unauthenticated list. AZRT-TOOL-SCOPE-1.0 filters the cards the caller sees.
+    const { toolsForCaller } = await import("./tool-scope.js");
+    const listed = toolsForCaller(toolList(), request, env);
+    return rpcResult(id, {
+      tools: listed.tools,
+      _meta: {
+        "aziel/schema_hash": await toolsSchemaHash(env),
+        "aziel/schema_pin": "AZRT-SCHEMA-PIN-1.0",
+        "aziel/tool_scope": listed.meta,
+      },
+    }, wire);
   }
   if (method === "tools/call") {
     const name = params.name;
@@ -4325,6 +4391,28 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
     args = await arkFirewall(args);
     if (isAzGeneratorHallucSlug(args.slug || args.name || args.product)) {
       return json({ ...azGeneratorCallRefuse(), door: "fraggate" }, 400, extra);
+    }
+    // Scope and confirm run before background, job_id, and dry_run. A read token
+    // cannot start a job that MCP would refuse TOOL-OUT-OF-SCOPE.
+    const backgroundAsk = isTruthyFlag(args.background) || args.job_id;
+    const skipHttpScope = backgroundAsk && (await import("./production.js")).scopeMutantSkips("fraggate-background");
+    const scopeGuard = await import("./receipt-guard.js");
+    const blocked = skipHttpScope
+      ? null
+      : await scopeGuard.refuseIfOutOfScope({
+          store: env && env.CHAINLOCK ? storeFor(env) : null,
+          request,
+          name: "fraggate_call",
+          args,
+          schemaHash: await toolsSchemaHash(env),
+          env,
+        });
+    if (blocked) {
+      return json({ ...blocked.body, infra: refuseInfra(), ...confirmConsentHonesty() }, blocked.status, extra);
+    }
+    if ((isTruthyFlag(args.background) || args.job_id) && !(await import("./production.js")).scopeMutantSkips("fraggate-background")) {
+      const ws = await workspaceBlock(request, env, args);
+      if (ws) return json({ ...ws, infra: refuseInfra(), ...confirmConsentHonesty() }, ws.status || 401, extra);
     }
     if (isTruthyFlag(args.dry_run) && (isTruthyFlag(args.background) || args.job_id)) {
       const preview = previewCatalogAdmission(args, registry, BY_SLUG);
@@ -4991,7 +5079,13 @@ async function handleRequest(request, env, ctx) {
       return json(out.body, out.status);
     }
 
-    if (url.pathname === "/v1/session/open" || url.pathname.startsWith("/v1/session/")) {
+    if (routePath(url.pathname) === "/v1/session/open" || routePath(url.pathname).startsWith("/v1/session/")) {
+      // Decoded controls, line separators, and any non-ASCII character are not
+      // a canonical session path. 404 before the session handler, so nothing runs
+      // and the decoded path never reaches a header. Main returns 404 for these.
+      if (!pathFitsHeader(routePath(url.pathname)) || !pathFitsHeader(url.pathname)) {
+        return json({ error: "not found" }, 404);
+      }
       await toolsSchemaHash(env);
       return handleSessionRequest(request, env, { json, extra, PRODUCTS, BY_SLUG, upstreamFetch });
     }
@@ -5119,7 +5213,7 @@ async function handleRequest(request, env, ctx) {
       return attachWebSocket(request);
     }
 
-    if (url.pathname === "/v1/mesh" || url.pathname.startsWith("/v1/mesh/")) {
+    if (routePath(url.pathname) === "/v1/mesh" || routePath(url.pathname).startsWith("/v1/mesh/")) {
       let payload = {};
       if (request.method === "POST") {
         try {
@@ -5129,6 +5223,51 @@ async function handleRequest(request, env, ctx) {
         }
       }
       let meshRole = "";
+      const meshPath = routePath(url.pathname);
+      const meshScoped = {
+        "/v1/mesh/join": "mesh_join",
+        "/v1/mesh/leave": "mesh_leave",
+        "/v1/mesh/heartbeat": "mesh_heartbeat",
+        "/v1/mesh/broadcast": "mesh_broadcast",
+      }[meshPath];
+      const sotSync = meshPath === "/v1/mesh/sot-sync";
+      if (request.method === "POST" && (meshScoped || sotSync)) {
+        const meshTool = sotSync ? "fraggate_call" : meshScoped;
+        const scopeArgs = sotSync
+          ? { slug: "mesh", op: "sot-sync", confirm: payload.confirm === true, dry_run: payload.dry_run === true }
+          : payload;
+        const { extractRuntimeToken, scopeMutantSkips } = await import("./production.js");
+        const presented = extractRuntimeToken(request);
+        const authHeader = request.headers.get("authorization") || request.headers.get("x-aziel-runtime-token") || "";
+        if ((presented || String(authHeader).trim()) && !scopeMutantSkips("mesh:" + meshTool)) {
+          const scopeGuard = await import("./receipt-guard.js");
+          const blocked = await scopeGuard.refuseIfOutOfScope({
+            store: env && env.CHAINLOCK ? storeFor(env) : null,
+            request,
+            name: meshTool,
+            args: scopeArgs,
+            schemaHash: await toolsSchemaHash(env),
+            env,
+          });
+          if (blocked) {
+            return asHead(
+              request,
+              json({ ...blocked.body, ...confirmConsentHonesty() }, blocked.status, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+          const { effectiveScope, SCOPE_OPERATOR, scopeRefuseEnvelope, CONFIRM_REQUIRED, riskTierFor, RISK_HIGH } = await import("./tool-scope.js");
+          const who = effectiveScope(request, env);
+          if (who.scope !== SCOPE_OPERATOR && payload.confirm !== true) {
+            const body = scopeRefuseEnvelope({
+              code: CONFIRM_REQUIRED,
+              requested_tool: meshTool,
+              risk_tier: riskTierFor(meshTool) || RISK_HIGH,
+              cost_incurring: false,
+            });
+            return asHead(request, json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)));
+          }
+        }
+      }
       if (request.method === "POST") {
         const entered = await enterMeshPost({
           pathname: url.pathname,
@@ -5152,8 +5291,10 @@ async function handleRequest(request, env, ctx) {
       // Public requests carry cf-connecting-ip; a peer (AZ-OS / azinterface) over the service binding has
       // none and may forward its own visitor's hash in x-azrt-visitor-ip-h.
       let meshMeta = {};
-      if (url.pathname.startsWith("/v1/mesh/agents")) {
+      if (routePath(url.pathname).startsWith("/v1/mesh/agents")) {
         // IPv6 is cut to its /64 first (agentIpKey). No cf-connecting-ip means a Worker service binding.
+        // The same normalized path the dispatcher uses, so // and one percent-decode
+        // still carry this visitor's hashed IP instead of the shared "none" bucket.
         meshMeta = await (await import("./agent-subnet.js")).agentMetaOf(request);
       }
       const out = await dispatchMeshHttp(request.method, url.pathname, payload, env, origin, url.searchParams, meshMeta);
@@ -5184,7 +5325,7 @@ async function handleRequest(request, env, ctx) {
       );
     }
 
-    if (url.pathname === "/v1/memory" || url.pathname.startsWith("/v1/memory/")) {
+    if (routePath(url.pathname) === "/v1/memory" || routePath(url.pathname).startsWith("/v1/memory/")) {
       let payload = {};
       if (request.method === "POST") {
         try {
@@ -5193,7 +5334,7 @@ async function handleRequest(request, env, ctx) {
           payload = {};
         }
       }
-      const memPath = url.pathname.replace(/\/+$/, "") || "/";
+      const memPath = routePath(url.pathname);
       const memPost = {
         "/v1/memory/observe": "observe",
         "/v1/memory/resolve": "resolve",
@@ -5202,6 +5343,47 @@ async function handleRequest(request, env, ctx) {
         "/v1/memory/rebuild-index": "rebuild-index",
       };
       if (memPost[memPath] && request.method === "POST") {
+        const memTool = {
+          "/v1/memory/observe": "memory_observe",
+          "/v1/memory/resolve": "memory_resolve",
+          "/v1/memory/calibrate": "memory_calibrate",
+          "/v1/memory/recall": "memory_recall",
+        }[memPath];
+        const skipMem = memPath === "/v1/memory/observe" && (await import("./production.js")).scopeMutantSkips("memory-observe");
+        if (!skipMem && memTool) {
+          const scopeGuard = await import("./receipt-guard.js");
+          const blocked = await scopeGuard.refuseIfOutOfScope({
+            store: env && env.CHAINLOCK ? storeFor(env) : null,
+            request,
+            name: memTool,
+            args: payload,
+            schemaHash: await toolsSchemaHash(env),
+            env,
+          });
+          if (blocked) {
+            return asHead(
+              request,
+              json({ ...blocked.body, ...confirmConsentHonesty() }, blocked.status, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+        }
+        if (!skipMem && memPath === "/v1/memory/rebuild-index") {
+          const { effectiveScope, SCOPE_OPERATOR, scopeRefuseEnvelope, TOOL_OUT_OF_SCOPE } = await import("./tool-scope.js");
+          const presented = (await import("./production.js")).extractRuntimeToken(request);
+          const authHeader = request.headers.get("authorization") || request.headers.get("x-aziel-runtime-token") || "";
+          if ((presented || String(authHeader).trim()) && effectiveScope(request, env).scope !== SCOPE_OPERATOR) {
+            const body = scopeRefuseEnvelope({
+              code: TOOL_OUT_OF_SCOPE,
+              requested_tool: "memory_rebuild_index",
+              risk_tier: "high_risk",
+              cost_incurring: false,
+            });
+            return asHead(
+              request,
+              json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+        }
         if (isTruthyFlag(payload && payload.dry_run)) {
           const preview = memoryDryRunPreview(memPost[memPath], payload);
           return asHead(
@@ -5283,7 +5465,8 @@ async function handleRequest(request, env, ctx) {
       const out = await orchestrate(payload, {
         env,
         products: PRODUCTS,
-        dispatch: (args) => fraggateCall(args, registryFor(PRODUCTS), BY_SLUG, env, request),
+        request,
+        dispatch: (args) => scopedFragGateDispatch(env, request, args),
       });
       return json(out.body, out.status, extraHeaders);
     }
@@ -5543,9 +5726,18 @@ async function handleRequest(request, env, ctx) {
       return asHead(request, json({ ...out, door: "runtime", fraggate_ops: "slug 4dmap: news_status news_feed news_item news_weather news_sky news_pins news_pin news_open news_pin_open news_receipts news_verify news_sources news_globe", page: "/aznews" }, out && out.ok === false && out.code === "AZNEWS-STORE-UNBOUND" ? 503 : 200, cors));
     }
 
-    if (url.pathname === "/v1/lattice/wrap" || url.pathname === "/v1/lattice/pull") {
+    if (routePath(url.pathname) === "/v1/lattice/wrap" || routePath(url.pathname) === "/v1/lattice/pull") {
+      // Trailing slash, //, case, and %2F normalize to the real path and used to
+      // call the handler, which returns null for a non-exact pathname and then
+      // throws on out.body. Main answers 404. Do not run the wrap or the pull.
+      if (url.pathname !== "/v1/lattice/wrap" && url.pathname !== "/v1/lattice/pull") {
+        return json({ error: "not found" }, 404);
+      }
       const { handleLatticeRemote } = await import("./lattice-remote.js");
       const out = await handleLatticeRemote(request, env);
+      if (!out || out.body == null) {
+        return json({ error: "not found" }, 404);
+      }
       return asHead(request, json(out.body, out.status, authorityLinkHeaders(origin, url.pathname)));
     }
 
@@ -5554,7 +5746,7 @@ async function handleRequest(request, env, ctx) {
       return asHead(request, json(await tetherStatus(env), 200, authorityLinkHeaders(origin, url.pathname)));
     }
 
-    if (url.pathname === "/v1/tether/push" && request.method === "POST") {
+    if (routePath(url.pathname) === "/v1/tether/push" && request.method === "POST") {
       const auth = sessionMutateAuth(request, env);
       if (!auth.ok) return json(auth.body, auth.status || 401, authorityLinkHeaders(origin, url.pathname));
       const { pushAllLegs } = await import("./azos-tether.js");

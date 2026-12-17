@@ -14,7 +14,9 @@
 
 import { SESSION_ID_RE, sha256Hex } from "./session-core.js";
 import {
+  configuredScopeToken,
   extractRuntimeToken,
+  scopeMutantSkips,
   sessionMutateAuth,
   tokenConfigured,
   tokenSecret,
@@ -271,16 +273,21 @@ export async function resolveCallerWorkspace({ request = null, env = null, sessi
 
   const presented = extractRuntimeToken(request);
   if (presented && tokenConfigured(env)) {
-    if (!timingSafeEqualString(presented, tokenSecret(env))) {
-      return {
-        ok: false,
-        status: 401,
-        code: "token_mismatch",
-        error: "runtime token mismatch",
-        body: { ok: false, error: "runtime token mismatch", code: "token_mismatch" },
-      };
+    if (timingSafeEqualString(presented, tokenSecret(env))) {
+      return { ok: true, workspace: operatorWorkspaceView(await operatorWorkspaceId(env)) };
     }
-    return { ok: true, workspace: operatorWorkspaceView(await operatorWorkspaceId(env)) };
+    // A configured read or write token is not the operator token and is not a mismatch.
+    // The scope door already decided whether this tool is in that token's list.
+    if (!scopeMutantSkips("workspace-scope") && configuredScopeToken(presented, env)) {
+      return { ok: true, workspace: publicDemoWorkspace() };
+    }
+    return {
+      ok: false,
+      status: 401,
+      code: "token_mismatch",
+      error: "runtime token mismatch",
+      body: { ok: false, error: "runtime token mismatch", code: "token_mismatch" },
+    };
   }
 
   return { ok: true, workspace: publicDemoWorkspace() };

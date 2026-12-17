@@ -770,7 +770,7 @@ async function cmdExec(flags, slug, op, payloadArg) {
     ...(await remote(url, `/v1/session/${id}/exec`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ slug, op, payload }),
+      body: JSON.stringify({ slug, op, payload, confirm: true }),
     }, flags)),
   };
 }
@@ -806,7 +806,7 @@ async function cmdClose(flags) {
   }
   const id = await resolveId(flags);
   const url = flags.url || DEFAULT_URL;
-  return { ok: true, mode: "worker", ...(await remote(url, `/v1/session/${id}/close`, { method: "POST" }, flags)) };
+  return { ok: true, mode: "worker", ...(await remote(url, `/v1/session/${id}/close`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirm: true }) }, flags)) };
 }
 
 async function cmdStatus(flags) {

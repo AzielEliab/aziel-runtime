@@ -446,16 +446,16 @@ setLocalServerIdentity(null);
   const id = opened.data.session.id;
   const policy = await call(`/v1/session/${id}/policy`, "POST", { allow_slugs: ["peacelock"], allow_ops: ["health"] });
   check(() => assert.equal(policy.status, 200));
-  const exec = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", server_id: "nope" });
+  const exec = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", server_id: "nope", confirm: true });
   check(() => assert.equal(exec.status, 409));
   check(() => assert.equal(exec.data.code, "MCP-PIN-ABSENT"));
   check(() => assert.equal(exec.data.executed, false));
   check(() => assert.equal(exec.data.receipt.mcp_pin_receipt.hash, exec.data.mcp_pin_receipt.hash));
   check(() => assert.equal(exec.data.receipt.mcp_pin_receipt.code, "MCP-PIN-ABSENT"));
-  const camel = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcpServer: "nope" });
+  const camel = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcpServer: "nope", confirm: true });
   check(() => assert.equal(camel.status, 409));
   check(() => assert.equal(camel.data.code, "MCP-PIN-ABSENT"));
-  const mismatch = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcp_server: "desk", server_id: "nope" });
+  const mismatch = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcp_server: "desk", server_id: "nope", confirm: true });
   check(() => assert.equal(mismatch.status, 409));
   check(() => assert.equal(mismatch.data.code, "MCP-PIN-MISMATCH"));
   check(() => assert.equal(compactPinReceipt(mismatch.data).hash, mismatch.data.mcp_pin_receipt.hash));
@@ -825,7 +825,7 @@ async function sessionPin(mod) {
   const opened = await send("/v1/session/open", {});
   const id = opened.data.session.id;
   await send(`/v1/session/${id}/policy`, { allow_slugs: ["peacelock"], allow_ops: ["health"] });
-  return send(`/v1/session/${id}/exec`, { slug: "peacelock", op: "health", server_id: "nope" });
+  return send(`/v1/session/${id}/exec`, { slug: "peacelock", op: "health", server_id: "nope", confirm: true });
 }
 
 function sessionHeld(row) {
