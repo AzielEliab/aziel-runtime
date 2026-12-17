@@ -434,16 +434,29 @@ function codeOnlyNode(node) {
 /**
  * Walk result and structuredContent (and data / output) at every depth.
  * A refusal under ok:true, when that parent is not the FG-OK door slot, is
- * unconfirmed. Past depth 8 the slot is unconfirmed. Empty payloads under a
- * success are accepted.
+ * unconfirmed. An array under a success or under an FG-OK result is
+ * unconfirmed when an element is a refusal. null, an empty array, and [{}]
+ * stay accepted. Past depth 8 the slot is unconfirmed.
  */
 function classifyEngineSlot(value, depth, ctx) {
   const underSuccess = Boolean(ctx && ctx.underSuccess);
   const doorEngine = Boolean(ctx && ctx.doorEngine);
   if (depth > VERDICT_DEPTH) return unconfirmedSlot("limit");
-  if (value == null || Array.isArray(value)) {
+  if (value == null) {
     if (underSuccess || doorEngine) return ACCEPTED_SLOT;
     return unconfirmedSlot("shape");
+  }
+  if (Array.isArray(value)) {
+    if (!(underSuccess || doorEngine)) return unconfirmedSlot("shape");
+    if (value.length === 0) return ACCEPTED_SLOT;
+    for (const item of value) {
+      const child = classifyEngineSlot(item, depth + 1, { underSuccess: true, doorEngine: false });
+      if (child.outcome === "refused") return unconfirmedSlot("nested");
+      if (child.outcome === "unconfirmed" && (child.reason === "nested" || child.reason === "limit")) {
+        return unconfirmedSlot(child.reason);
+      }
+    }
+    return ACCEPTED_SLOT;
   }
   if (typeof value !== "object") {
     if (typeof value === "string" && refusalWord(value)) {

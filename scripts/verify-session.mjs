@@ -137,6 +137,7 @@ const denied = await jsonReq(`/v1/session/${id}/exec`, "POST", {
   slug: "foldlock",
   op: "health",
   payload: {},
+  confirm: true,
 });
 assert.equal(denied.status, 403);
 assert.equal(denied.data.code, "slug_not_allowed");
@@ -145,6 +146,7 @@ const exec = await jsonReq(`/v1/session/${id}/exec`, "POST", {
   slug: "azclce",
   op: "score",
   payload,
+  confirm: true,
 });
 assert.equal(exec.status, 200);
 assert.equal(exec.data.receipt.event, "exec");
@@ -175,7 +177,7 @@ assert.equal(receipts.status, 200);
 assert.equal(receipts.data.verified.ok, true);
 assert.ok(receipts.data.receipts.length >= 3);
 
-const closedHttp = await jsonReq(`/v1/session/${id}/close`, "POST", {});
+const closedHttp = await jsonReq(`/v1/session/${id}/close`, "POST", { confirm: true });
 assert.equal(closedHttp.status, 200);
 assert.equal(closedHttp.data.session.closed, true);
 assert.equal(closedHttp.data.receipt.event, "close");
@@ -185,6 +187,7 @@ const after = await jsonReq(`/v1/session/${id}/exec`, "POST", {
   slug: "azclce",
   op: "score",
   payload,
+  confirm: true,
 });
 assert.equal(after.status, 409);
 assert.equal(after.data.code, "session_closed");

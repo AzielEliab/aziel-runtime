@@ -718,6 +718,7 @@ const PASS = "hunter2-password-value";
   assert.equal(opened.status, 200, JSON.stringify(opened.data).slice(0, 240));
   const id = opened.data.session.id;
   const elevated = await post(`/v1/session/${id}/exec`, {
+    confirm: true,
     slug: "azclce",
     op: "score",
     payload: { r: "a", d: "b", p: "c" },
@@ -729,7 +730,9 @@ const PASS = "hunter2-password-value";
   assert.equal(elevated.data.ok, false);
   assert.equal(JSON.stringify(elevated.data).includes('"TRUSTED"'), false);
   assert.equal(JSON.stringify(elevated.data).includes("admin"), false);
-  const receiptRes = await worker.fetch(new Request(origin + `/v1/session/${id}/receipt`), env);
+  const receiptRes = await worker.fetch(new Request(origin + `/v1/session/${id}/receipt`, {
+    headers: { Authorization: "Bearer obs-hygiene-operator-token" },
+  }), env);
   const receiptBody = await receiptRes.json();
   assert.notEqual(receiptBody.receipt && receiptBody.receipt.event, "exec");
   check(true, "http exec guard");

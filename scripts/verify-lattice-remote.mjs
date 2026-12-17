@@ -377,4 +377,15 @@ check(/strips offline usernames/.test(openapi.body.paths["/v1/lattice/pull"].get
 const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
 check(!/^LATTICE_REMOTE\s*=/m.test(toml), "flag stays unset in wrangler");
 
+const oddLattice = { LATTICE_REMOTE: "1", REQUIRE_TOKEN: "1", RUNTIME_TOKEN: "operator-secret" };
+for (const path of ["/v1/lattice/wrap/", "//v1/lattice/wrap", "/v1/lattice/WRAP", "/v1/lattice/wrap%2F"]) {
+  const res = await call(path, oddLattice, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-aziel-runtime-token": "operator-secret" },
+    body: "{}",
+  });
+  check(res.status === 404, "non-canonical lattice is 404 " + path + " got " + res.status);
+  check(res.body && res.body.code !== "LATTICE-WRAP-OK" && res.body.written !== true, "non-canonical lattice did not wrap " + path);
+}
+
 console.log("ok lattice remote: " + n + " checks");

@@ -1025,6 +1025,17 @@ export function attemptOpenApiSchemas() {
           description:
             "Hash-linked MODEL-VERSION-SWAP finding. Not signed. Present when model_version changed under the same requested_alias.",
         },
+        harness_fingerprint: {
+          type: "object",
+          description:
+            "RIB-071. Hashes only. system_prompt_hash is the MCP initialize instructions, not an LLM prompt. tool_schema_hash is sha256 of the tools array. schema_hash is sha256 of { spec: AZRT-SCHEMA-PIN-1.0, tools }, so the two digests differ. model_id is self-reported and is null in production. Not LIVE. Production receipts do not carry harness_stored. not_recomputed is shape-only. recomputed_match means the stored copy matches the stamp (self-consistent only).",
+          properties: {
+            system_prompt_hash: { type: "string" },
+            tool_schema_hash: { type: "string" },
+            harness_version: { type: "string" },
+            model_id: { type: "string", nullable: true },
+          },
+        },
       },
     },
     ResultEnvelope: {
@@ -1098,6 +1109,33 @@ function withSessionErrors(paths) {
 
 export function runtimeStaticPaths() {
   return withSessionErrors({
+    "/v1/harness/diff": {
+      post: {
+        operationId: "runtime_harness_diff",
+        summary:
+          "RIB-071. Compare harness_fingerprint on two receipts and name which validated fields changed. Hashes only. Rejects a bad shape and does not echo it. Writes nothing. Not LIVE.",
+        tags: ["runtime"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  left: { type: "object" },
+                  right: { type: "object" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Field diff. changed lists fingerprint fields whose values differ. No prompt text." },
+          "400": { description: "HARNESS-DIFF-INPUT. Both receipts need a harness_fingerprint." },
+          "429": { description: "RATE_LIMIT harness_diff. The compare did not run." },
+        },
+      },
+    },
     "/v1/session/open": {
       post: {
         operationId: "runtime_session_open",
@@ -2575,6 +2613,25 @@ export function runtimeStaticPaths() {
         responses: {
           "200": { description: "Plan or seal. executed is true only when FragGate returned FG-OK." },
           "400": { description: "IF-BAD-INPUT, IF-SECRET-REFUSED, IF-CONFIRM-REQUIRED, IF-LOCAL-COMMAND, IF-UNKNOWN-CALL" },
+          "429": { description: "RATE_LIMIT. Same fraggate_call bucket as POST /v1/fraggate/call." },
+        },
+      },
+    },
+    "/v1/interface/orchestrate": {
+      post: {
+        operationId: "interface_orchestrate_alias",
+        summary:
+          "Alias of POST /v1/interface. Same planner as MCP method interface/orchestrate. Same fraggate_call rate bucket (429 from request 241). A named MCP server is checked before the planner runs. Not a tools/list name.",
+        tags: ["runtime"],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object" } } },
+        },
+        responses: {
+          "200": { description: "Plan or seal. executed is true only when FragGate returned FG-OK." },
+          "400": { description: "IF-BAD-INPUT, IF-SECRET-REFUSED, IF-CONFIRM-REQUIRED, IF-LOCAL-COMMAND, IF-UNKNOWN-CALL" },
+          "409": { description: "MCP-PIN-ABSENT, MCP-PIN-MISMATCH, or MCP-PIN-UNREADABLE. Nothing ran." },
+          "429": { description: "RATE_LIMIT on the fraggate_call bucket." },
         },
       },
     },

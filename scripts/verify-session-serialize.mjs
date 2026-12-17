@@ -14,7 +14,7 @@ for (let round = 0; round < 12; round++) {
   const calls = [
     req("POST", `/v1/session/${id}/policy`, { policy: { max_ops: 7 } }),
     req("POST", `/v1/session/${id}/change`, { artifact: "a", new_sha256: sha("B"), reason: "declared" }),
-    req("POST", `/v1/session/${id}/close`, { delivered_artifacts: [{ id: "a", content: "B" }] }),
+    req("POST", `/v1/session/${id}/close`, { confirm: true,  delivered_artifacts: [{ id: "a", content: "B" }] }),
     req("POST", `/v1/session/${id}/policy`, { policy: { max_ops: 9 } }),
   ];
   if (round % 2) calls.reverse();

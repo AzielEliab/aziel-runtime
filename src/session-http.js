@@ -22,15 +22,19 @@ import {
   withConfirmProperties,
 } from "./mcp-schema.js";
 import {
+  configuredScopeToken,
   copyTokenHeaders,
+  extractRuntimeToken,
   isSessionMutatePath,
   operationAuthClass,
   rateLimitFailBody,
   rateLimitFailHeaders,
+  scopeMutantSkips,
   sessionMutateAuth,
 } from "./production.js";
 import { privilegedRateLimitDecision } from "./rate-quota.js";
 import { attachWorkspace, sessionWorkspaceView } from "./workspace.js";
+import { routePath } from "./route-path.js";
 
 function sessionStub(env, id) {
   if (!env || !env.SESSION) return null;
@@ -97,12 +101,50 @@ function bodyHasOperatorToken(body) {
   return Boolean(body.runtime_token || body.RUNTIME_TOKEN || body.operator_token || body.aziel_runtime_token);
 }
 
+function scopedSessionTool(pathname) {
+  const path = routePath(pathname);
+  if (path === "/v1/session/open") return "runtime_session_open";
+  const hit = path.match(/^\/v1\/session\/sess_[a-f0-9]{32}\/(policy|exec|close)$/i);
+  if (!hit) return null;
+  return {
+    policy: "runtime_session_policy",
+    exec: "runtime_session_exec",
+    close: "runtime_session_close",
+  }[hit[1].toLowerCase()];
+}
+
+async function scopeBlock(request, env, name, args, json) {
+  if (scopeMutantSkips("session:" + name)) return null;
+  const { refuseIfOutOfScope } = await import("./receipt-guard.js");
+  const { storeFor } = await import("./chainlock/store.js");
+  const blocked = await refuseIfOutOfScope({
+    store: env && env.CHAINLOCK ? storeFor(env) : null,
+    request,
+    name,
+    args,
+    schemaHash: currentSchemaHash(),
+    env,
+  });
+  if (!blocked) return null;
+  return json(blocked.body, blocked.status);
+}
+
 async function gateSessionMutate(request, env, json) {
   const url = new URL(request.url);
-  if (operationAuthClass(url.pathname, request.method) !== "privileged") return null;
-  if (!url.pathname.startsWith("/v1/session/")) return null;
+  const path = routePath(url.pathname);
+  if (operationAuthClass(path, request.method) !== "privileged") return null;
+  if (!path.startsWith("/v1/session/")) return null;
   const auth = sessionMutateAuth(request, env);
-  if (!auth.ok) {
+  const presented = extractRuntimeToken(request);
+  const scopedDoor = scopedSessionTool(path);
+  const scopeInstead =
+    !auth.ok &&
+    auth.body &&
+    auth.body.code === "token_mismatch" &&
+    scopedDoor &&
+    configuredScopeToken(presented, env) &&
+    !scopeMutantSkips("session-auth");
+  if (!auth.ok && !scopeInstead) {
     if (auth.body && auth.body.code === "token_required") {
       const decision = await privilegedRateLimitDecision(env, request, "anon_mutate");
       if (!decision.ok) {
@@ -112,10 +154,10 @@ async function gateSessionMutate(request, env, json) {
     const authBody = auth.body && typeof auth.body === "object" ? { ...auth.body, ...confirmConsentHonesty() } : auth.body;
     return json(authBody, auth.status);
   }
-  const kind = isSessionMutatePath(url.pathname, request.method)
-    ? url.pathname === "/v1/session/open"
+  const kind = isSessionMutatePath(path, request.method)
+    ? path === "/v1/session/open"
       ? "open"
-      : url.pathname.endsWith("/exec")
+      : path.endsWith("/exec")
         ? "exec"
         : null
     : null;
@@ -142,7 +184,7 @@ function contextFields(ctx) {
 export async function handleSessionRequest(request, env, deps) {
   const { json, PRODUCTS, BY_SLUG, upstreamFetch, extra } = deps;
   const url = new URL(request.url);
-  const path = url.pathname;
+  const path = routePath(url.pathname);
 
   const gated = await gateSessionMutate(request, env, json);
   if (gated) return gated;
@@ -156,6 +198,8 @@ export async function handleSessionRequest(request, env, deps) {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
     if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json);
+    const openScope = await scopeBlock(request, env, "runtime_session_open", body, json);
+    if (openScope) return openScope;
     const { recorderOf } = await import("./audit-path.js");
     const namedRecorder = body.recorder != null || body.audit_health != null;
     const expect = await expectSpecOf(body.expect);
@@ -216,6 +260,8 @@ export async function handleSessionRequest(request, env, deps) {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
     if (bodyHasOperatorToken(body)) return bodyTokenRefuse(json);
+    const policyScope = await scopeBlock(request, env, "runtime_session_policy", body, json);
+    if (policyScope) return policyScope;
     return copyJson(
       await stubFetch(env, id, "policy", {
         method: "POST",
@@ -300,6 +346,8 @@ export async function handleSessionRequest(request, env, deps) {
     } catch {
       return json({ error: "invalid JSON", code: "bad_json" }, 400);
     }
+    const closeScope = await scopeBlock(request, env, "runtime_session_close", closeBody, json);
+    if (closeScope) return closeScope;
     const verdict = verdictOf(closeBody.verdict);
     if (verdict && verdict.ok === false) return json(verdict, 400);
     return copyJson(
@@ -605,6 +653,59 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
   let latencyMs = 0;
   let engine = null;
   let parsedBody = null;
+
+  // RIB-073: session exec uses the same named-server choke point as the other doors.
+  const { namedMcpServer, runNamedDoor, compactPinReceipt } = await import("./mcp-pin.js");
+  const pinNames = namedMcpServer(body);
+  if (pinNames.present) {
+    let pinMatched = false;
+    const gate = await runNamedDoor({
+      src: body,
+      env,
+      tool: slug + "." + op,
+      slug,
+      dispatch: async () => {
+        pinMatched = true;
+        return { pin_ok: true };
+      },
+    });
+    if (!pinMatched) {
+      const pinHttpStatus = 409;
+      const commitRes = await stubFetch(env, id, "commit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          intent,
+          status: pinHttpStatus,
+          latency_ms: 0,
+          request_digest: reqDig.sha256,
+          response_digest: reqDig.sha256,
+          response_bytes: 0,
+          error: gate.code,
+          mcp_pin_receipt: compactPinReceipt(gate),
+        }),
+      });
+      const commitBody = await commitRes.json();
+      return json(
+        {
+          ...commitBody,
+          ok: false,
+          code: gate.code,
+          executed: false,
+          expected_hash: gate.expected_hash,
+          observed_hash: gate.observed_hash,
+          expected_version: gate.expected_version,
+          observed_version: gate.observed_version,
+          expected_identity: gate.expected_identity,
+          observed_identity: gate.observed_identity,
+          refusal_receipt: gate.refusal_receipt,
+          mcp_pin_receipt: compactPinReceipt(gate),
+          ...confirmConsentHonesty(),
+        },
+        pinHttpStatus,
+      );
+    }
+  }
 
   const isolatedEnv = attachWorkspace(env && typeof env === "object" ? env : {}, sessionWorkspaceView(id));
   const local = await executeLocal({ slug, op, payload, ranIn: "aziel-runtime", env: isolatedEnv });

@@ -8,6 +8,7 @@
 
 import { CODE_RATE_LIMIT } from "./request-limits.js";
 import { edgeIpKey } from "./agent-ip.js";
+import { routePath } from "./route-path.js";
 
 export const RECEIPT_CAP = 64;
 export const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
@@ -24,6 +25,8 @@ export const RATE_MESH_MUTATE_PER_MIN = 30;
 export const RATE_MEMORY_MUTATE_PER_MIN = 60;
 /** AGENT-SUBNET-1.0: GET /v1/mesh/agents (status), /directory, /challenge per client IP. */
 export const RATE_AGENT_READ_PER_MIN = 60;
+/** POST /v1/harness/diff. Read-only compare. Not a session mutate. */
+export const RATE_HARNESS_DIFF_PER_MIN = 60;
 /** Test and operator overrides cannot raise a bucket above this. Above it, the published default is used. */
 export const RATE_OVERRIDE_MAX = 1_000_000;
 
@@ -230,6 +233,30 @@ export function timingSafeEqualString(a, b) {
   return diff === 0 && left.length > 0 && right.length > 0;
 }
 
+function trimmedSecret(raw) {
+  return raw == null ? "" : String(raw).trim();
+}
+
+/**
+ * A probe id skips that one scope door. The setter lives in a test module
+ * the worker entry does not import. Unset, every door stays closed.
+ */
+export function scopeMutantSkips(id) {
+  if (process.env.AZIEL_SCOPE_PROBES !== "1") return false;
+  const scopeMutant = globalThis[Symbol.for("aziel.scopeMutant")] || null;
+  return scopeMutant != null && (scopeMutant === id || scopeMutant === "*");
+}
+
+/** Configured read or write scope secret. Not the operator token. */
+export function configuredScopeToken(presented, env) {
+  if (!presented) return false;
+  const read = trimmedSecret(env && env.RUNTIME_READ_TOKEN);
+  const write = trimmedSecret(env && env.RUNTIME_WRITE_TOKEN);
+  if (read && timingSafeEqualString(presented, read)) return "read";
+  if (write && timingSafeEqualString(presented, write)) return "write";
+  return false;
+}
+
 export function sessionMutateAuth(request, env) {
   if (tokenPresentedInQuery(request)) {
     return {
@@ -274,6 +301,10 @@ export function sessionMutateAuth(request, env) {
     };
   }
   if (!timingSafeEqualString(presented, tokenSecret(env))) {
+    // Mutation probe only: widen this gate so the party/aer test fails.
+    if (scopeMutantSkips("session-auth") && configuredScopeToken(presented, env)) {
+      return { ok: true };
+    }
     return {
       ok: false,
       status: 401,
@@ -431,6 +462,7 @@ function rateStore(env) {
       mesh_mutate: new Map(),
       memory_mutate: new Map(),
       agent_read: new Map(),
+      harness_diff: new Map(),
     };
   }
   return env.__aziel_rate;
@@ -452,6 +484,7 @@ export function rateLimitForKind(env, kind) {
   if (kind === "mesh_mutate") return pick("mesh_mutate", RATE_MESH_MUTATE_PER_MIN);
   if (kind === "memory_mutate") return pick("memory_mutate", RATE_MEMORY_MUTATE_PER_MIN);
   if (kind === "agent_read") return pick("agent_read", RATE_AGENT_READ_PER_MIN);
+  if (kind === "harness_diff") return pick("harness_diff", RATE_HARNESS_DIFF_PER_MIN);
   return 0;
 }
 
@@ -497,6 +530,7 @@ const RATE_SCOPES = {
   mesh_mutate: "mesh_mutate",
   memory_mutate: "memory_mutate",
   agent_read: "agent_read",
+  harness_diff: "harness_diff",
 };
 
 /**
@@ -590,7 +624,7 @@ export function rateLimitFailHeaders(decision) {
 }
 
 export function isSessionMutatePath(pathname, method) {
-  const path = String(pathname || "");
+  const path = routePath(pathname);
   const m = String(method || "").toUpperCase();
   if (path === "/v1/session/open" && m === "POST") return true;
   const hit = path.match(/^\/v1\/session\/sess_[a-f0-9]{32}\/(policy|exec|close|pause|resume|stale|revoke|stop|change|audit|party|counterparty|probe|aer)$/i);

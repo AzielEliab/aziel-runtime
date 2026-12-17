@@ -396,6 +396,30 @@ assert.equal(applicationVerdict(200, { ok: true, structuredContent: { ok: false,
 assert.equal(applicationVerdict(200, { ok: true, result: null }).verdict, "accepted");
 assert.equal(applicationVerdict(200, { ok: true, result: {} }).verdict, "accepted");
 assert.equal(applicationVerdict(200, { ok: true, result: [] }).verdict, "accepted");
+assert.equal(applicationVerdict(200, { ok: true, result: [{}] }).verdict, "accepted");
+assert.equal(applicationVerdict(200, fgOk(null)).verdict, "accepted");
+assert.equal(applicationVerdict(200, fgOk([])).verdict, "accepted");
+assert.equal(applicationVerdict(200, fgOk([{}])).verdict, "accepted");
+assert.equal(applicationVerdict(200, fgOk({ ok: false, code: "X-REFUSED" })).verdict, "refused");
+for (const key of ["result", "data", "output", "structuredContent"]) {
+  const body = { ok: true, [key]: [{ ok: false, code: "X-REFUSED" }] };
+  const verdict = applicationVerdict(200, body);
+  assert.equal(verdict.verdict, "unconfirmed", key);
+  assert.notEqual(verdict.verdict, "accepted", key);
+}
+assert.equal(applicationVerdict(200, fgOk([{ ok: false, code: "X-REFUSED" }])).verdict, "unconfirmed");
+assert.equal(applicationVerdict(200, mcpOf([{ ok: false, code: "X-REFUSED" }])).verdict, "unconfirmed");
+assert.equal(
+  applicationVerdict(200, {
+    jsonrpc: "2.0",
+    id: 12,
+    result: {
+      isError: false,
+      structuredContent: { ok: true, result: [{ ok: false, code: "X-REFUSED" }] },
+    },
+  }).verdict,
+  "unconfirmed",
+);
 const mcpCodeOnly = applicationVerdict(200, mcpOf({ code: "AIH-REGION-REQUIRED" }));
 assert.equal(mcpCodeOnly.verdict, "refused");
 assert.equal(mcpCodeOnly.code, "AIH-REGION-REQUIRED");
@@ -573,7 +597,7 @@ const place = await call(
   iso,
   `/v1/session/${idA}/exec`,
   "POST",
-  { slug: "azhub", op: "place_module", payload: { region: "core", module_id: "only-a" } },
+  { confirm: true, slug: "azhub", op: "place_module", payload: { region: "core", module_id: "only-a" } },
   bearer(TOKEN),
 );
 assert.equal(place.status, 200, JSON.stringify(place.data));
@@ -584,20 +608,20 @@ const readB = await call(
   iso,
   `/v1/session/${idB}/exec`,
   "POST",
-  { slug: "azhub", op: "region_list", payload: {} },
+  { confirm: true, slug: "azhub", op: "region_list", payload: {} },
   bearer(TOKEN),
 );
 const idsB = (readB.data.result.regions || []).flatMap((r) => (r.modules || []).map((m) => m.id));
 assert.equal(idsB.includes("only-a"), false);
 const stranger = await call(iso, `/v1/session/${idA}/receipts`, "GET");
 assert.equal(stranger.status, 401);
-const closed = await call(iso, `/v1/session/${idA}/close`, "POST", {}, bearer(TOKEN));
+const closed = await call(iso, `/v1/session/${idA}/close`, "POST", { confirm: true }, bearer(TOKEN));
 assert.equal(closed.status, 200);
 const after = await call(
   iso,
   `/v1/session/${idA}/exec`,
   "POST",
-  { slug: "azhub", op: "region_list", payload: {} },
+  { confirm: true, slug: "azhub", op: "region_list", payload: {} },
   bearer(TOKEN),
 );
 assert.equal(after.status, 409);

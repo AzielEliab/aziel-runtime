@@ -77,7 +77,7 @@ for (const [name, policy, args, code] of [
   const open = await (await req("POST", "/v1/session/open", {})).json();
   const id = open.session.id;
   await req("POST", `/v1/session/${id}/policy`, { allow_slugs: ["azclce"] });
-  const denied = await req("POST", `/v1/session/${id}/exec`, { slug: "foldlock", op: "health", payload: {} });
+  const denied = await req("POST", `/v1/session/${id}/exec`, { confirm: true,  slug: "foldlock", op: "health", payload: {} });
   assert.equal(denied.status, 403);
   const dj = await denied.json();
   assert.equal(dj.code, "slug_not_allowed"); assert.equal(dj.refused_receipt.sealed, true);
