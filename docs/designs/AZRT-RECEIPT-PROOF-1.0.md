@@ -48,6 +48,10 @@ The session must be sealed. The freeze head must match the last receipt. Without
 
 Redaction of secret-shaped text is a pattern list, not a guarantee that every secret form is caught. The list also matches `ghs_`, `ghu_`, `ghr_`, `ASIA` plus 16 characters, `xoxe-`, `xapp-`, `sk-proj-`, `sk-ant-`, `sk_test_`, `rk_live_`, `npm_`, `hf_`, `AIza`, `shpat_`, and an `SG.` key with two parts. A real Basic credential is base64, not a short word after basic. A real Bearer credential is that word plus a token of 8 or more characters. Ordinary prose that only contains the word basic, bearer, or certificate does not match, including a policy note that says basic setup for the lab. A PEM header other than a public key header still matches, including a certificate header.
 
+## 2026-12-17 prose
+
+A whole word basic or bearer followed by an ordinary word still exports. That includes "bearer rotation planned", "bearer accepted", "basic auth used", "basic setup for the lab", and "basic password for the lab". An opaque token, a glued prefix such as xbearer or xbasic, and a certificate PEM header still refuse the export. An allowed receipt field stays only at its own path.
+
 ## Honest limit
 
 Internal consistency is not publication. A pass without an independent head value does not show that a third party published that anchor, and it does not show the original entry was honest.

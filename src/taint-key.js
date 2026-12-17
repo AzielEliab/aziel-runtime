@@ -241,7 +241,6 @@ const SUFFIX = [
 ];
 
 const TOKEN_TEXT = Object.freeze([
-  /\bbearer\s+[a-z0-9\-._~+/]{8,}/,
   /\bsk-[a-z0-9]{8,}\b/,
   /\bsk-proj-[a-z0-9_-]{8,}/,
   /\bsk-ant-[a-z0-9_-]{8,}/,
@@ -269,15 +268,51 @@ const TOKEN_TEXT = Object.freeze([
   /\bxox[baprs]-[a-z0-9-]{10,}/,
 ]);
 
-/** A Basic credential is base64, not the word after "basic" in a sentence. */
+/** Letters with a vowel and a consonant, and no run of three identical letters. */
+function looksLikeWord(token) {
+  if (!/^[a-z]+$/.test(token)) return false;
+  if (/(.)\1{2,}/.test(token)) return false;
+  let sequential = token.length >= 4;
+  for (let i = 1; i < token.length; i++) {
+    if (token.charCodeAt(i) !== token.charCodeAt(i - 1) + 1) sequential = false;
+  }
+  if (sequential) return false;
+  let vowels = 0;
+  for (const ch of token) if ("aeiou".includes(ch)) vowels += 1;
+  return vowels > 0 && vowels < token.length;
+}
+
+function gluedScheme(text, index) {
+  return index > 0 && /[a-z0-9_]/.test(text[index - 1]);
+}
+
+/** A Basic credential is base64 or an opaque token, not a word after "basic". */
 function basicCredential(text) {
-  const re = /\bbasic\s+([a-z0-9+/=]+)/g;
+  const re = /basic\s+([a-z0-9+/=]+)/g;
   let match;
   while ((match = re.exec(text))) {
     const token = match[1];
+    if (gluedScheme(text, match.index)) {
+      if (token.length >= 4) return true;
+      continue;
+    }
+    if (looksLikeWord(token)) continue;
+    if (token.length === 8 || token.length === 10 || token.length === 14) return true;
     if (token.length < 8 || token.length % 4 !== 0) continue;
     if (!/^(?:[a-z0-9+/]{4}|[a-z0-9+/]{3}=|[a-z0-9+/]{2}==)+$/.test(token)) continue;
     if (/[0-9+/=]/.test(token) || token.length >= 12) return true;
+  }
+  return false;
+}
+
+/** A Bearer credential is an opaque token, not a word after a whole-word "bearer". */
+function bearerCredential(text) {
+  const re = /bearer\s+([a-z0-9\-._~+/]+)/g;
+  let match;
+  while ((match = re.exec(text))) {
+    const token = match[1];
+    if (token.length < 8) continue;
+    if (gluedScheme(text, match.index) || !looksLikeWord(token)) return true;
   }
   return false;
 }
@@ -356,6 +391,6 @@ export function hasTokenText(text) {
     .replace(/\p{Cf}/gu, "")
     .replace(/[\u{E0000}-\u{E007F}]/gu, "")
     .toLowerCase();
-  if (basicCredential(s)) return true;
+  if (basicCredential(s) || bearerCredential(s)) return true;
   return TOKEN_TEXT.some((re) => re.test(s));
 }

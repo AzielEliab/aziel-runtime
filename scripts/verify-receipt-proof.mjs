@@ -298,6 +298,34 @@ ok(redactRecord({ payload: { intent: { credential_anomaly: { ...badAnomaly, out_
 ok(redactRecord({ payload: { intent: { credential_anomaly: { ...badAnomaly, identity_hash: "zz", out_of_baseline: ["password"] } } } }).payload.intent.credential_anomaly == null, "anomaly identity hash is 64 hex");
 ok(redactRecord({ build_attest: { authorization_effective: { writer_epoch: -1, policy_hash: authShape.policy_hash } } }).build_attest.authorization_effective == null, "auth epoch cannot be negative");
 ok(redactRecord({ build_attest: { authorization_effective: { writer_epoch: 1, policy_hash: "zz" } } }).build_attest.authorization_effective == null, "auth policy hash is 64 hex");
+const anomalyOk = {
+  spec: "AZRT-CREDENTIAL-BASELINE-1.0",
+  identity_hash: "cd".repeat(32),
+  baseline: ["password"],
+  touched: ["token"],
+  out_of_baseline: ["secret"],
+  finding_hash: "ab".repeat(32),
+};
+ok(redactRecord({ payload: { intent: { credential_anomaly: { ...anomalyOk, extra: 1 } } } }).payload.intent.credential_anomaly == null, "anomaly exact keys");
+ok(redactRecord({ build_attest: { authorization_effective: { ...authShape, extra: 1 } } }).build_attest.authorization_effective == null, "auth exact keys");
+ok(redactRecord({ payload: { intent: { credential_baseline: { ...baseline, classes: Array.from({ length: 33 }, () => "password") } } } }).payload.intent.credential_baseline == null, "class list cap is 32");
+ok(redactRecord({ build_attest: { authorization_epoch: -1 } }).build_attest.authorization_epoch == null, "epoch cannot be negative");
+ok(redactRecord({ build_attest: { authorization_epoch: 1.5 } }).build_attest.authorization_epoch == null, "epoch must be an integer");
+ok(redactRecord({ build_attest: { authorization_epoch: "1" } }).build_attest.authorization_epoch == null, "epoch must not be a string");
+ok(redactRecord({ build_attest: { authorization_epoch: null } }).build_attest.authorization_epoch === null, "null epoch stays");
+const loginTime = "2026-12-02T19:00:00.000Z";
+ok(redactRecord({ authorization_effective: authShape }).authorization_effective == null, "authorization_effective is not top-level");
+ok(redactRecord({ authorization_epoch: 1 }).authorization_epoch == null, "authorization_epoch is not top-level");
+ok(redactRecord({ credential_baseline: baseline }).credential_baseline == null, "credential_baseline is not top-level");
+ok(redactRecord({ credential_anomaly: anomalyOk }).credential_anomaly == null, "credential_anomaly is not top-level");
+ok(redactRecord({ last_login: loginTime }).last_login == null, "last_login is not top-level");
+ok(redactRecord({ login_at: loginTime }).login_at == null, "login_at is not top-level");
+ok(redactRecord({ payload: { authorization_effective: authShape } }).payload.authorization_effective == null, "authorization_effective rejects a wrong parent");
+ok(redactRecord({ payload: { authorization_epoch: 1 } }).payload.authorization_epoch == null, "authorization_epoch rejects a wrong parent");
+ok(redactRecord({ payload: { credential_baseline: baseline } }).payload.credential_baseline == null, "credential_baseline rejects a wrong parent");
+ok(redactRecord({ payload: { credential_anomaly: anomalyOk } }).payload.credential_anomaly == null, "credential_anomaly rejects a wrong parent");
+ok(redactRecord({ payload: { note: { last_login: loginTime } } }).payload.note.last_login == null, "last_login rejects a wrong parent");
+ok(redactRecord({ payload: { note: { login_at: loginTime } } }).payload.note.login_at == null, "login_at rejects a wrong parent");
 ok(hasTokenText(jwt) && hasTokenText("ghp_abcdefghijklmnopqrst") && hasTokenText("github_pat_11AAAAAAA") && hasTokenText("gho_aaaaaaaa") && hasTokenText("glpat-aaaaaaaa") && hasTokenText("sk_live_ab") && hasTokenText("SK_LIVE_ab") && hasTokenText("-----BEGIN PRIVATE KEY-----") && hasTokenText("----BEGIN RSA PRIVATE KEY----"), "token text covers the extra prefixes");
 ok(hasTokenText("bearer aaaaaaaa") && hasTokenText("BEARER aaaaaaaa") && hasTokenText("Basic dG9rZW4=") && hasTokenText("ghp_\u200babcdefghijklmnopqrst") && hasTokenText("\uFF47hp_abcdefghijklmnopqrst"), "token text folds case and format characters");
 ok(hasTokenText("-----BEGIN PUBLIC KEY-----") === false && hasTokenText("----BEGIN PUBLIC KEY----") === false, "public key headers stay");
@@ -319,10 +347,13 @@ const tokenShapes = [
   "SG.abcdefghij.klmnopqrst",
 ];
 for (const shape of tokenShapes) ok(hasTokenText(shape) === true, "refused shape " + shape);
-ok(hasTokenText("basic setup for the lab") === false && hasTokenText("basic password for the lab") === false && hasTokenText("basic ab1=") === false, "ordinary basic prose stays");
+ok(hasTokenText("basic setup for the lab") === false && hasTokenText("basic password for the lab") === false && hasTokenText("basic auth used") === false && hasTokenText("basic ab1=") === false, "ordinary basic prose stays");
 ok(hasTokenText("Basic dXNlcjpwYXNz") === true, "a basic credential without padding is refused");
-ok(hasTokenText("the bearer of this note") === false, "ordinary bearer prose stays");
+ok(hasTokenText("the bearer of this note") === false && hasTokenText("bearer rotation planned") === false && hasTokenText("bearer accepted") === false, "ordinary bearer prose stays");
 ok(hasTokenText("a certificate for the lab") === false, "ordinary certificate prose stays");
+ok(hasTokenText("basic aaaaaaaa") === true && hasTokenText("basic " + "a".repeat(10)) === true && hasTokenText("basic " + "a".repeat(14)) === true, "opaque letter basic tokens are refused");
+ok(hasTokenText("xbearer aaaaaaaa") === true && hasTokenText("XBearer aaaaaaaa") === true && hasTokenText("mybearer accepted") === true && hasTokenText("1bearer aaaaaaaa") === true && hasTokenText("_bearer accepted") === true, "glued bearer prefixes are refused");
+ok(hasTokenText("xbasic dG9rZW4=") === true && hasTokenText("xbasic auth") === true, "glued basic prefixes are refused");
 ok(hasTokenText("-----BEGIN CERTIFICATE-----") === true, "a certificate header is refused");
 ok(isTaintedKey("tokens_used") === false && isTaintedKey("max_tokens") === false, "token counters stay");
 ok(isTaintedKey("api_keys") && isTaintedKey("private_keys") && isTaintedKey("passphrases") && isTaintedKey("seeds") && isTaintedKey("jwts"), "plural secret stems are tainted");
@@ -577,6 +608,18 @@ ok(tokenExport.ok === false && tokenExport.code === "PROOF-REDACT", "token-shape
 const prose = await rechain(["alpha", "basic setup for the lab", "gamma"]);
 const proseExport = await buildReceiptProof({ receipts: prose, seq: "2", sealed: true, tip: tipOf(prose), anchor: ANCHOR });
 ok(proseExport.ok === true && JSON.stringify(proseExport.bundle).includes("basic setup for the lab"), "basic setup for the lab exports");
+const rotation = await rechain(["alpha", "bearer rotation planned", "gamma"]);
+const rotationExport = await buildReceiptProof({ receipts: rotation, seq: "2", sealed: true, tip: tipOf(rotation), anchor: ANCHOR });
+ok(rotationExport.ok === true && JSON.stringify(rotationExport.bundle).includes("bearer rotation planned"), "bearer rotation planned exports");
+const accepted = await rechain(["alpha", "bearer accepted", "gamma"]);
+const acceptedExport = await buildReceiptProof({ receipts: accepted, seq: "2", sealed: true, tip: tipOf(accepted), anchor: ANCHOR });
+ok(acceptedExport.ok === true && JSON.stringify(acceptedExport.bundle).includes("bearer accepted"), "bearer accepted exports");
+const authUsed = await rechain(["alpha", "basic auth used", "gamma"]);
+const authUsedExport = await buildReceiptProof({ receipts: authUsed, seq: "2", sealed: true, tip: tipOf(authUsed), anchor: ANCHOR });
+ok(authUsedExport.ok === true && JSON.stringify(authUsedExport.bundle).includes("basic auth used"), "basic auth used exports");
+const passwordProse = await rechain(["alpha", "basic password for the lab", "gamma"]);
+const passwordExport = await buildReceiptProof({ receipts: passwordProse, seq: "2", sealed: true, tip: tipOf(passwordProse), anchor: ANCHOR });
+ok(passwordExport.ok === true && JSON.stringify(passwordExport.bundle).includes("basic password for the lab"), "basic password for the lab exports");
 const bearerProse = await rechain(["alpha", "the bearer of this note", "gamma"]);
 const bearerProseExport = await buildReceiptProof({ receipts: bearerProse, seq: "2", sealed: true, tip: tipOf(bearerProse), anchor: ANCHOR });
 ok(bearerProseExport.ok === true && JSON.stringify(bearerProseExport.bundle).includes("the bearer of this note"), "ordinary bearer prose exports");
