@@ -420,6 +420,47 @@ assert.equal(
   }).verdict,
   "unconfirmed",
 );
+const bareArrayRefusals = [
+  ["result ok false", { result: [{ ok: false }] }, "refused"],
+  ["data ok false", { data: [{ ok: false }] }, "refused"],
+  ["result refused string", { result: ["refused"] }, "refused"],
+  ["result status refused", { result: [{ status: "refused" }] }, "refused"],
+  ["result structuredContent array", { result: { structuredContent: [{ ok: false }] } }, "refused"],
+  [
+    "result structuredContent result array",
+    { result: { structuredContent: { result: [{ ok: false }] } } },
+    "refused",
+  ],
+  ["jsonrpc result array", { jsonrpc: "2.0", result: [{ ok: false }] }, "refused"],
+  ["items array", { items: [{ ok: false }] }, "refused"],
+  ["results array", { results: [{ ok: false }] }, "refused"],
+  ["results status", { results: [{ status: "refused" }] }, "refused"],
+  ["items string", { items: ["refused"] }, "refused"],
+  ["result items", { result: { items: [{ ok: false }] } }, "refused"],
+  ["data results", { data: { results: [{ status: "refused" }] } }, "refused"],
+  ["output items", { output: { items: ["refused"] } }, "refused"],
+  ["success items", { ok: true, items: [{ ok: false }] }, "unconfirmed"],
+  ["success results", { ok: true, results: [{ status: "refused" }] }, "unconfirmed"],
+];
+for (const [name, body, want] of bareArrayRefusals) {
+  const verdict = applicationVerdict(200, body);
+  assert.equal(verdict.verdict, want, name);
+  assert.notEqual(verdict.verdict, "accepted", name);
+}
+const batchArrayRefusal = applicationVerdict(200, [{ result: [{ ok: false }] }]);
+assert.equal(batchArrayRefusal.verdict, "refused");
+assert.notEqual(batchArrayRefusal.verdict, "accepted");
+const mcpStructuredArray = applicationVerdict(200, {
+  jsonrpc: "2.0",
+  id: 13,
+  result: {
+    isError: false,
+    content: [{ type: "text", text: "no" }],
+    structuredContent: [{ ok: false }],
+  },
+});
+assert.equal(mcpStructuredArray.verdict, "refused");
+assert.notEqual(mcpStructuredArray.verdict, "accepted");
 const mcpCodeOnly = applicationVerdict(200, mcpOf({ code: "AIH-REGION-REQUIRED" }));
 assert.equal(mcpCodeOnly.verdict, "refused");
 assert.equal(mcpCodeOnly.code, "AIH-REGION-REQUIRED");

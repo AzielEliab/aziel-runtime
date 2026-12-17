@@ -431,12 +431,59 @@ function codeOnlyNode(node) {
   return keys.length === 1 && keys[0] === "code";
 }
 
+function blockingSlot(slot) {
+  if (!slot) return null;
+  if (slot.outcome === "refused") return slot;
+  if (slot.outcome === "unconfirmed" && (slot.reason === "nested" || slot.reason === "limit")) return slot;
+  return null;
+}
+
+/**
+ * An array under a success or an FG-OK result stays accepted when it is empty
+ * or its elements are not refusals. A refusal element there is unconfirmed.
+ * The same array with no success parent is refused when an element is a refusal,
+ * and stays a shape otherwise. [{}] under a success stays accepted.
+ */
+function classifyArray(value, depth, underSuccess, doorEngine) {
+  const claimed = Boolean(underSuccess || doorEngine);
+  if (value.length === 0) return claimed ? ACCEPTED_SLOT : unconfirmedSlot("shape");
+  for (const item of value) {
+    const child = classifyEngineSlot(item, depth + 1, { underSuccess: claimed, doorEngine: false });
+    const block = blockingSlot(child);
+    if (!block) continue;
+    if (claimed) return unconfirmedSlot(block.reason === "limit" ? "limit" : "nested");
+    return block;
+  }
+  return claimed ? ACCEPTED_SLOT : unconfirmedSlot("shape");
+}
+
+/**
+ * Refusal arrays under keys other than result, structuredContent, data, and
+ * output. A plain object is not itself a refusal here. Only an array that
+ * holds a refusal element blocks. Past depth 8 the slot is unconfirmed.
+ */
+function unwalkedArrayVeto(value, depth, underSuccess) {
+  if (depth > VERDICT_DEPTH) return unconfirmedSlot("limit");
+  if (Array.isArray(value)) return blockingSlot(classifyArray(value, depth, underSuccess, false));
+  if (!isPlainObject(value)) return null;
+  const childUnder = underSuccess || explicitSuccessNode(value);
+  for (const key of Object.keys(value)) {
+    const raw = value[key];
+    if (raw == null || typeof raw !== "object") continue;
+    const hit = unwalkedArrayVeto(raw, depth + 1, childUnder);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 /**
  * Walk result and structuredContent (and data / output) at every depth.
  * A refusal under ok:true, when that parent is not the FG-OK door slot, is
- * unconfirmed. An array under a success or under an FG-OK result is
- * unconfirmed when an element is a refusal. null, an empty array, and [{}]
- * stay accepted. Past depth 8 the slot is unconfirmed.
+ * unconfirmed. An array is inspected even when no success parent claims it.
+ * A refusal element is refused in that case, and unconfirmed when a success
+ * or an FG-OK result does claim the array. Arrays under other keys, including
+ * items and results, follow the same rule. null, an empty array, and [{}]
+ * under a success stay accepted. Past depth 8 the slot is unconfirmed.
  */
 function classifyEngineSlot(value, depth, ctx) {
   const underSuccess = Boolean(ctx && ctx.underSuccess);
@@ -446,18 +493,7 @@ function classifyEngineSlot(value, depth, ctx) {
     if (underSuccess || doorEngine) return ACCEPTED_SLOT;
     return unconfirmedSlot("shape");
   }
-  if (Array.isArray(value)) {
-    if (!(underSuccess || doorEngine)) return unconfirmedSlot("shape");
-    if (value.length === 0) return ACCEPTED_SLOT;
-    for (const item of value) {
-      const child = classifyEngineSlot(item, depth + 1, { underSuccess: true, doorEngine: false });
-      if (child.outcome === "refused") return unconfirmedSlot("nested");
-      if (child.outcome === "unconfirmed" && (child.reason === "nested" || child.reason === "limit")) {
-        return unconfirmedSlot(child.reason);
-      }
-    }
-    return ACCEPTED_SLOT;
-  }
+  if (Array.isArray(value)) return classifyArray(value, depth, underSuccess, doorEngine);
   if (typeof value !== "object") {
     if (typeof value === "string" && refusalWord(value)) {
       return underSuccess && !doorEngine ? unconfirmedSlot("nested") : refusedSlot("");
@@ -489,6 +525,19 @@ function classifyEngineSlot(value, depth, ctx) {
       return child;
     }
     if (child.outcome === "accepted" || child.outcome === "unconfirmed") acceptedChild = true;
+  }
+  for (const key of Object.keys(value)) {
+    if (NEST_KEYS.includes(key)) continue;
+    const raw = value[key];
+    if (raw == null || typeof raw !== "object") continue;
+    const hit = unwalkedArrayVeto(raw, depth + 1, underSuccess || success);
+    if (!hit) continue;
+    if (hit.outcome === "refused") {
+      if (success || underSuccess) return unconfirmedSlot("nested");
+      return hit;
+    }
+    if (success || underSuccess || doorEngine) return unconfirmedSlot(hit.reason);
+    return hit;
   }
   if (success || acceptedChild || doorEngine) return ACCEPTED_SLOT;
   return unconfirmedSlot();
