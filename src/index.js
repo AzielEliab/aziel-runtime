@@ -1455,10 +1455,14 @@ async function servePackedSoftware(request, env, origin, extra = {}) {
 }
 
 function pathFitsHeader(value) {
+  // Header values are ByteStrings. A code point above U+00FF throws inside
+  // Response ("Cannot convert argument to a ByteString"). Printable ASCII is
+  // the only set used by a canonical route, so anything else is not a header
+  // path and not a session route.
   const path = String(value || "");
   for (let i = 0; i < path.length; i++) {
     const c = path.charCodeAt(i);
-    if (c <= 0x1f || c === 0x7f) return false;
+    if (c < 0x20 || c > 0x7e) return false;
   }
   return true;
 }
@@ -4985,7 +4989,9 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (routePath(url.pathname) === "/v1/session/open" || routePath(url.pathname).startsWith("/v1/session/")) {
-      // A decoded NUL or other control (open%00) must not reach Headers.append.
+      // Decoded controls, line separators, and any non-ASCII character are not
+      // a canonical session path. 404 before the session handler, so nothing runs
+      // and the decoded path never reaches a header. Main returns 404 for these.
       if (!pathFitsHeader(routePath(url.pathname)) || !pathFitsHeader(url.pathname)) {
         return json({ error: "not found" }, 404);
       }

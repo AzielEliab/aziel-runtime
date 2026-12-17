@@ -39,3 +39,5 @@ No paid provider path is enabled. `cost_incurring` is false on every listed tool
 Not a Softwares card. This gate adds no MCP tool. `fraggate_preview` is the catalog name from main, so `tools/list` is 37 for an unauthenticated caller and for the operator token. Version stays 2.0.0-rc1. Receipts are hash-linked, sealed, and tamper-evident.
 
 Correction 2026-12-17: the sentence above that says `dry_run: true` on a `high_risk` tool still previews and writes nothing stays as written for tools whose dry-run path writes nothing, such as `chainlock_seal`. It is wrong for session exec and session close. Those two run on the HTTP door when dry-run is set. A call without boolean `confirm: true` refuses `CONFIRM-REQUIRED` and writes nothing, including when `dry_run` is true. Mesh and memory POST limits use the same path normalizer as dispatch. Not live.
+
+Correction 2026-12-17: a `/v1/session/` path whose decoded form is outside printable ASCII answers 404 and does not run. A line separator, a CJK character, and an emoji are in that set, on GET and POST. Close and exec with `confirm: true` do not close the session and do not add a session receipt. Not live.

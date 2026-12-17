@@ -38,7 +38,8 @@ import {
 import { setScopeMutant, setTestCostTool } from "../src/scope-test-hooks.js";
 import { sha256Hex } from "../src/session-core.js";
 import { boundRequestedTool, sealRefusal } from "../src/receipt-guard.js";
-import { isSessionMutatePath } from "../src/production.js";
+import { isSessionMutatePath, scopeMutantSkips } from "../src/production.js";
+import { routePath } from "../src/route-path.js";
 import { resolveCallerWorkspace } from "../src/workspace.js";
 import { uiDomainForSlug } from "../src/ui-domains.js";
 import { LIVE_OPS } from "../src/fraggate/registry.js";
@@ -72,6 +73,13 @@ function sc(r) {
   if (!r.result) throw new Error(JSON.stringify(r).slice(0, 400));
   return r.result.structuredContent || JSON.parse(r.result.content[0].text);
 }
+
+assert.equal(process.env.AZIEL_SCOPE_PROBES, undefined);
+assert.equal(scopeMutantSkips("route-path"), false);
+globalThis[Symbol.for("aziel.scopeMutant")] = "route-path";
+assert.equal(scopeMutantSkips("route-path"), false, "a probe symbol without the test setter stays off");
+assert.equal(routePath("/V1/Mesh/Leave/"), "/v1/mesh/leave");
+globalThis[Symbol.for("aziel.scopeMutant")] = null;
 
 const bounds = boundary();
 assert.equal(TOOL_SCOPE_LIVE, false);
@@ -314,6 +322,28 @@ assert.equal(confirmedClose.data.session.closed, true);
 const nulSession = await http(anonEnv, "POST", "/v1/session/open%00", {});
 assert.equal(nulSession.status, 404);
 assert.notEqual(nulSession.status, 500);
+
+const latinSid = (await http(anonEnv, "POST", "/v1/session/open", {})).data.session.id;
+const latinBefore = (await http(anonEnv, "GET", `/v1/session/${latinSid}/receipts`)).data.receipts.length;
+const latinPaths = [
+  "/v1/session/open%E2%80%A8",
+  "/v1/session/open%E4%B8%AD",
+  "/v1/session/open%F0%9F%98%80",
+  "/v1/session/%E4%B8%AD",
+  `/v1/session/${latinSid}%E4%B8%AD/close`,
+  `/v1/session/${latinSid}/close%E4%B8%AD`,
+  `/v1/session/${latinSid}/receipts%E4%B8%AD`,
+  `/v1/session/${latinSid}/exec%E4%B8%AD`,
+];
+for (const path of latinPaths) {
+  for (const method of ["GET", "POST"]) {
+    const body = method === "POST" ? { confirm: true, slug: "foldlock", op: "health", payload: {} } : undefined;
+    const res = await http(anonEnv, method, path, body);
+    assert.equal(res.status, 404, `${method} ${path} ${res.status}`);
+  }
+}
+assert.equal((await http(anonEnv, "GET", `/v1/session/${latinSid}/receipts`)).data.receipts.length, latinBefore);
+assert.equal((await http(anonEnv, "GET", `/v1/session/${latinSid}`)).data.session.closed, false);
 
 const gated = envFor({
   REQUIRE_TOKEN: "1",
