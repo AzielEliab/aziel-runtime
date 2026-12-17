@@ -12,6 +12,8 @@ Status: **not LIVE**. The check runs. It is not an AZBot CLEAR and it is not a L
 
 2026-12-17, fourth correction. When a refusal that cites an older intent is the newest row, the finished pairs between them stay. The refusal leaves from the tail. The next receipt does not restart at seq 1. Restart and another isolate still dispatch the same key.
 
+2026-12-17, fifth correction. A later key's refusal leaves with its pair when that pair sits inside the head prefix. The refusal is not left at the head of the window. Stored rows are not rewritten. An in-flight intent still stops the prefix. Restart and another isolate still dispatch the same key.
+
 Side-effecting tool calls record two hash-linked receipts. The intent receipt is recorded before dispatch. The outcome receipt is recorded after, with `outcome` of `ok`, `failed`, or `sent_no_ack`, and `intent_hash` set to the intent receipt hash. Both receipts carry the same `idempotency_key` and `binding_hash`. A missing key is generated and returned to the caller. It is not a secret.
 
 | field | meaning |

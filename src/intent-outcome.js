@@ -113,8 +113,10 @@ function intentIsInFlight(row) {
 /**
  * How many leading rows can leave together. A refusal that cites the head
  * intent leaves in the same prefix, including the finished pairs between
- * them. Nothing is rewritten, and a hole is not cut in the middle. An
- * in-flight intent stops the prefix. 0 means nothing can leave.
+ * them. A refusal that cites one of those pairs leaves in that same prefix
+ * too, even when it sits further on. Nothing is rewritten, and a hole is not
+ * cut in the middle. An in-flight intent stops the prefix. 0 means nothing
+ * can leave.
  */
 function evictionSpan() {
   const head = receipts[0];
@@ -132,7 +134,24 @@ function evictionSpan() {
     if (receipts[i].type === "refusal" && receipts[i].intent_hash === head.hash) lastCite = i;
   }
   if (lastCite === 1) return 2;
-  for (let i = 2; i <= lastCite; i++) {
+  let end = lastCite;
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const inside = new Set();
+    for (let i = 0; i <= end; i++) {
+      if (receipts[i].type === "intent" && receipts[i].hash) inside.add(receipts[i].hash);
+    }
+    for (let i = end + 1; i < receipts.length; i++) {
+      const row = receipts[i];
+      if (row.type === "refusal" && inside.has(row.intent_hash)) {
+        end = i;
+        grew = true;
+        break;
+      }
+    }
+  }
+  for (let i = 2; i <= end; i++) {
     const row = receipts[i];
     if (intentIsInFlight(row)) return 0;
     if (row.type === "intent") {
@@ -148,7 +167,7 @@ function evictionSpan() {
     if (row.type === "refusal") continue;
     return 0;
   }
-  return lastCite + 1;
+  return end + 1;
 }
 
 function dropPrefix(count) {
