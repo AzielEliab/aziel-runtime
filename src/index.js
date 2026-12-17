@@ -3990,6 +3990,21 @@ async function meshAdaptMcp(env, name, args, origin, request) {
   return out;
 }
 
+async function dispatchSideEffect(tool, args, dispatch, extra = {}) {
+  const { encloseSideEffect, productionReconcile, reconcileEnvelope, refusalEnvelope } = await import("./intent-outcome.js");
+  const shot = await encloseSideEffect({
+    tool,
+    args,
+    resolveOp: (slug, op) => resolveOpAlias(slug, op).op,
+    admitWithoutConfirm: extra.admitWithoutConfirm === true,
+    reconcile: productionReconcile,
+    dispatch,
+  });
+  if (shot.refused) return { special: true, body: refusalEnvelope(shot.ran) };
+  if (shot.reconciled) return { special: true, body: reconcileEnvelope(shot.ran) };
+  return { special: false, result: shot.result };
+}
+
 async function workspaceBlock(request, env, args) {
   const { claimedSessionId, resolveCallerWorkspace, workspaceRefuseEnvelope } = await import("./workspace.js");
   const resolved = await resolveCallerWorkspace({
@@ -4099,7 +4114,10 @@ async function callTool(env, name, args, origin, request, ctx) {
       args,
       registry,
       bySlug: BY_SLUG,
-      run: () => fraggateCall(args, registry, BY_SLUG, env, request),
+      run: async () => {
+        const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request), { request });
+        return shot.special ? shot.body : shot.result;
+      },
     });
     const body = outcome.kind === "door" ? outcome.body : outcome.view;
     const product = body && body.slug && BY_SLUG[body.slug] ? BY_SLUG[body.slug] : null;
@@ -4107,7 +4125,14 @@ async function callTool(env, name, args, origin, request, ctx) {
     const infra = body && body.infra ? body.infra : infraFromDoorBody(body);
     return attachInfra(wrapped, infra);
   }
-  const local = await callRuntimeTool(env, name, args, origin, request);
+  const shot = await dispatchSideEffect(name, args, () => callRuntimeTool(env, name, args, origin, request), { request });
+  const local = shot.special
+    ? {
+        status: shot.body.code === "RECONCILED" ? 200 : shot.body.code === "DUPLICATE-INTENT" ? 409 : 400,
+        text: JSON.stringify(shot.body),
+        envelope: shot.body,
+      }
+    : shot.result;
   if (local) {
     if (!isDoorDiagnostic(name)) markDoorEntered(local);
     attachInfra(local, await infraAfterBody(env, name, local));
@@ -4240,7 +4265,10 @@ async function handleMcp(request, env, origin, ctx) {
       env,
       products: PRODUCTS,
       request,
-      dispatch: (args) => scopedFragGateDispatch(env, request, args),
+      dispatch: async (callArgs) => {
+        const shot = await dispatchSideEffect("fraggate_call", callArgs, () => scopedFragGateDispatch(env, request, callArgs), { request });
+        return shot.special ? shot.body : shot.result;
+      },
     });
     return rpcResult(id, out.body, wire);
   }
@@ -4428,7 +4456,10 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
         args,
         registry,
         bySlug: BY_SLUG,
-        run: () => fraggateCall(args, registry, BY_SLUG, env, request),
+        run: async () => {
+          const shot = await dispatchSideEffect("fraggate_call", args, () => fraggateCall(args, registry, BY_SLUG, env, request), { request });
+          return shot.special ? shot.body : shot.result;
+        },
       });
       const body = outcome.kind === "door" ? outcome.body : outcome.view;
       const status =
@@ -4445,8 +4476,12 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
       schemaHash: await toolsSchemaHash(env),
       runtimeEnv: env,
       call: async () => {
-        const b = await fraggateCall(args, registry, BY_SLUG, env, request);
-        return { envelope: b };
+        const shot = await dispatchSideEffect("fraggate_call", args, async () => {
+          const b = await fraggateCall(args, registry, BY_SLUG, env, request);
+          return { envelope: b };
+        }, { request });
+        if (shot.special) return { envelope: shot.body };
+        return shot.result;
       },
     });
     const body = guarded.envelope;
@@ -5392,17 +5427,27 @@ async function handleRequest(request, env, ctx) {
           );
         }
         const registry = registryFor(PRODUCTS);
-        const envelope = await fraggateCall(
-          { slug: "memory", name: "memory", op: memPost[memPath], payload },
-          registry,
-          BY_SLUG,
-          env,
-          request,
-        );
+        const fgArgs = { slug: "memory", name: "memory", op: memPost[memPath], payload };
+        const sideTool = { observe: "memory_observe", resolve: "memory_resolve", calibrate: "memory_calibrate", "rebuild-index": "memory_rebuild_index" }[memPost[memPath]];
+        let envelope;
+        if (sideTool) {
+          const shot = await dispatchSideEffect(
+            sideTool,
+            { ...fgArgs, idempotency_key: payload && payload.idempotency_key },
+            () => fraggateCall(fgArgs, registry, BY_SLUG, env, request),
+            { admitWithoutConfirm: true, request },
+          );
+          envelope = shot.special ? shot.body : shot.result;
+        } else {
+          envelope = await fraggateCall(fgArgs, registry, BY_SLUG, env, request);
+        }
         if (envelope.ok === false) {
           return asHead(request, json(envelope, 400, authorityLinkHeaders(origin, url.pathname)));
         }
-        const body = envelope.result && typeof envelope.result === "object" ? envelope.result : envelope;
+        const inner = envelope && envelope.result && typeof envelope.result === "object" && !Array.isArray(envelope.result) ? envelope.result : null;
+        const body = inner
+          ? (envelope.idempotency_key ? { ...inner, idempotency_key: envelope.idempotency_key } : inner)
+          : envelope;
         return asHead(
           request,
           json(body, body && body.ok === false ? 400 : 200, authorityLinkHeaders(origin, url.pathname)),
@@ -5466,7 +5511,10 @@ async function handleRequest(request, env, ctx) {
         env,
         products: PRODUCTS,
         request,
-        dispatch: (args) => scopedFragGateDispatch(env, request, args),
+        dispatch: async (callArgs) => {
+          const shot = await dispatchSideEffect("fraggate_call", callArgs, () => scopedFragGateDispatch(env, request, callArgs), { request });
+          return shot.special ? shot.body : shot.result;
+        },
       });
       return json(out.body, out.status, extraHeaders);
     }
