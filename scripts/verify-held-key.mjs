@@ -144,7 +144,7 @@ async function chain(signer, k = 2) {
   const handler = (await import("../src/index.js")).default.fetch;
   const off = await (await handler(new Request("https://rt.example/v1/receipt-key"), {})).json();
   assert.equal(off.signing, false); assert.match(off.reason, /no receipt signing key/);
-  const env = { ...envA, SESSION: memorySessionNamespace(envA) };
+  const env = { ...envA, RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace(envA) };
   const on = await (await handler(new Request("https://rt.example/v1/receipt-key"), env)).json();
   assert.equal(on.signing, false); assert.equal(on.code, "KEY-ROTATION-NO-ROOT");
   assert.doesNotMatch(JSON.stringify(on), new RegExp(A.priv.slice(0, 24)));
@@ -153,7 +153,7 @@ async function chain(signer, k = 2) {
   const { resetAnchorMemo, seedAnchorMemo } = await import("../src/anchor.js");
   resetAnchorMemo();
   seedAnchorMemo("anchors", { ok: true, n: 1, latest: { statement: { n: 1, receipt_key: { key_id: await keyIdOf(A.pub) } } }, entries: [] });
-  const open = await (await handler(new Request("https://rt.example/v1/session/open", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), env)).json();
+  const open = await (await handler(new Request("https://rt.example/v1/session/open", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, body: "{}" }), env)).json();
   assert.equal(open.receipt.signature.sig, null, JSON.stringify(open.receipt.signature));
   assert.equal(open.receipt.signature.code, "KEY-ROTATION-NO-ROOT"); n++;
 }
