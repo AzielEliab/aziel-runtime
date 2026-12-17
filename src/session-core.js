@@ -144,6 +144,7 @@ export const ADDITIVE_RECEIPT_FIELDS = Object.freeze([
   "model_finding",
   "risk_tier", // AZRT-TOOL-SCOPE-1.0 (tool declaration on the call receipt)
   "cost_incurring",
+  "mcp_pin_receipt", // AZRT-MCP-PIN-1.0 (RIB-073, session-chain copy of an in-memory pin receipt)
 ]);
 
 export function additiveReceiptFields(src) {

@@ -98,6 +98,8 @@ function assertDurability(block, label, env) {
 // --- helpers ---
 assert.equal(requestLimitKind("/v1/fraggate/call", "POST"), "fraggate_call");
 assert.equal(requestLimitKind("/v1/interface", "POST"), "fraggate_call");
+assert.equal(requestLimitKind("/v1/interface/orchestrate", "POST"), "fraggate_call");
+assert.equal(requestLimitKind("/v1/interface/orchestrate", "GET"), null);
 assert.equal(requestLimitKind("/v1/fraggate/list", "GET"), "fraggate_read");
 assert.equal(requestLimitKind("/mcp", "POST"), "mcp");
 assert.equal(requestLimitKind("/v1/session/open", "POST"), null);
@@ -115,6 +117,23 @@ assert.equal(RATE_MCP_PER_MIN, 240);
 assert.equal(RATE_MESH_MUTATE_PER_MIN, 30);
 assert.equal(RATE_MEMORY_MUTATE_PER_MIN, 60);
 assert.equal(RATE_OPEN_PER_MIN, 20);
+
+{
+  const aliasEnv = baseEnv();
+  const ip = { "CF-Connecting-IP": "203.0.113.241" };
+  let last = null;
+  for (let i = 1; i <= RATE_FRAGGATE_CALL_PER_MIN + 1; i += 1) {
+    last = await jsonReq(aliasEnv, "/v1/interface/orchestrate", "POST", { call: "not-a-call" }, ip);
+    if (i <= RATE_FRAGGATE_CALL_PER_MIN) assert.equal(last.status, 400, `alias request ${i}`);
+  }
+  assert.equal(last.status, 429);
+  assert.equal(last.data.code, CODE_RATE_LIMIT);
+  assert.equal(last.data.scope, "fraggate_call");
+  assert.equal(last.data.limit, RATE_FRAGGATE_CALL_PER_MIN);
+  const shared = await jsonReq(aliasEnv, "/v1/interface", "POST", { call: "not-a-call" }, ip);
+  assert.equal(shared.status, 429);
+  assert.equal(shared.data.scope, "fraggate_call");
+}
 assert.equal(rateLimitFailBody({ scope: "fraggate_call", limit: 3, window_seconds: 60, retry_after: 1 }).code, CODE_RATE_LIMIT);
 assert.equal(jsonStructureStats({ a: { b: { c: 1 } } }).depth, 3);
 assert.equal(jsonStructureStats({ a: { b: 1 } }, 1).too_deep, true);
