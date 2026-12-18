@@ -43,6 +43,7 @@ import {
   list,
   example,
 } from "./engine.js";
+import { layersCatalogWithFixturesOp, layersEpochOp, layerValidateOp, viewerConfigOp } from "./data-layers.js";
 
 export const FOURDMAP_OPS = [
   "health",
@@ -98,6 +99,11 @@ export const FOURDMAP_OPS = [
   "news_receipts",
   "news_verify",
   "news_globe",
+  // 4DM-LAYER-CONTRACT-1.0 (ported from AzielEliab/4dmap #15). Same FragGate door; no new door.
+  "layers_catalog",
+  "layers_epoch",
+  "layer_validate",
+  "viewer_config",
 ];
 
 /**
@@ -268,6 +274,10 @@ export async function runFourdmap(op, payload, _scratch, env) {
   if (op === "card_import") return cardImport(payload);
   if (op === "verify_chain") return verifyChain(payload);
   if (op === "neighbor_cite") return neighborCite(payload);
+  if (op === "layers_catalog") return layersCatalogWithFixturesOp(payload);
+  if (op === "layers_epoch") return layersEpochOp(payload);
+  if (op === "layer_validate") return layerValidateOp(payload);
+  if (op === "viewer_config") return viewerConfigOp(payload);
   return { unsupported: true };
 }
 

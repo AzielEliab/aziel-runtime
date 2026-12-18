@@ -238,3 +238,12 @@ export function cardReceipt(card) {
     truth: false,
   };
 }
+
+/**
+ * 2026-12-18: 4DM-LAYER-CONTRACT-1.0 data-layer cards (ported from AzielEliab/4dmap #15)
+ * reuse SCHEMA "4DM-CARD" and the identity/intent scans above. Their validator lives in
+ * src/engines/4dmap/data-layers.js. Layer honesty flags stay installed: false,
+ * engine_installed: false, live: false, infilled: false. Not a door.
+ */
+export const LAYER_CONTRACT_CARD_NOTE =
+  "4DM-LAYER-CONTRACT-1.0 layer cards are 4DM-CARD records validated by data-layers.js; installed: false, engine_installed: false, live: false, infilled: false.";

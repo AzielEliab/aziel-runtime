@@ -24,7 +24,7 @@ export const EXPORT_SCHEMA = "4DM-EXPORT-0.1";
 export const PI_EMPTY = "Π-EMPTY";
 export const ZION_CAP = 0.75;
 export const PRODUCT_SYNC_NOTE =
-  "Product repo 4dmap 0.3.0 is merged on main (4DM-WP-1.0). Public door ops memory_cite, memory_observe, library_pin, plot, possibility, pattern_recall, lattice_tip, and poison_refuse run on an in-process 4DM-CARD lattice. Earlier inspection verbs stay on the multi-axis card store. engine_digest is the runtime isolate artifact. FragGate remains THE single door. Mesh stays default-off.";
+  "Product repo 4dmap 0.3.0 is merged on main (4DM-WP-1.0). Public door ops memory_cite, memory_observe, library_pin, plot, possibility, pattern_recall, lattice_tip, and poison_refuse run on an in-process 4DM-CARD lattice. Earlier inspection verbs stay on the multi-axis card store. engine_digest is the runtime isolate artifact. FragGate remains THE single door. Mesh stays default-off. 2026-12-18 sync: AzielEliab/4dmap #15 (f38b38b1) 4DM-LAYER-CONTRACT-1.0 Phase 0-1 data layers are ported as read-only FragGate ops layers_catalog, layers_epoch, layer_validate, and viewer_config (src/engines/4dmap/data-layers.js). Layer honesty flags stay installed: false, engine_installed: false, live: false, infilled: false; paths.flights stays held ABSENT / Π-EMPTY; the dual globe viewer is keyless (cesium_ion_token: null, zero_spend: true). No new door.";
 export const CARD_CAP = 64;
 export const WALK_CAP = 32;
 export const MARK_CAP = 240;
