@@ -68,10 +68,10 @@ const FORBIDDEN_KEYS = new Set([
   "signatures",
 ]);
 const PEM_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
-const STREET_STOP = "day|the|a|an|to|of|for|and|or|map|time|step|way|forward|checks|new|old|this|that";
+const STREET_STOP = "day|the|a|an|to|of|for|and|or|map|time|step|forward|checks|new|old|this|that";
 const STREET_WORD = "street|road|lane|avenue|drive|close|court|place|terrace|boulevard";
 const STREET_ABBR = "st|rd|ln|ave|dr|way|blvd";
-const STREET_NAME = `(?!${STREET_STOP}\\b)[a-z][a-z0-9.']{1,}`;
+const STREET_NAME = `(?:(?!${STREET_STOP}\\b)[a-z][a-z0-9.']{1,}|\\d+(?:st|nd|rd|th))`;
 const STREET_RE = new RegExp(
   `\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}(?:\\s+${STREET_NAME}){0,3}\\s+(?:${STREET_WORD})\\b` +
   `|\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}(?:\\s+${STREET_NAME}){0,2}\\s+(?:${STREET_ABBR})\\b` +
@@ -1079,6 +1079,23 @@ function recheckBody(body) {
   }
 }
 
+function outcomeFields(body) {
+  if (!body || body.majority_vote !== false) return "vote";
+  const agree = body.agreement === "agree"
+    && body.disagreement === false
+    && body.human_review === false
+    && body.decision === "unanimous"
+    && isHex64(body.outcome_hash);
+  const disagree = body.agreement === "disagree"
+    && body.disagreement === true
+    && body.human_review === true
+    && body.decision === "human-review"
+    && Object.hasOwn(body, "outcome_hash")
+    && body.outcome_hash === null;
+  if (agree || disagree) return null;
+  return body.agreement === "agree" ? "agreement" : "review";
+}
+
 export async function verifyStewardReceipt(row) {
   if (!row || !RECEIPT_SPECS.has(row.spec) || row.spec !== row.body?.spec || row.live !== false || row.public_append !== false) {
     return { ok: false, reason: "shape" };
@@ -1113,13 +1130,8 @@ export async function verifyStewardReceipt(row) {
     if (typeof b.disagreement !== "boolean" || (b.agreement === "disagree") !== (b.disagreement === true)) {
       return { ok: false, reason: "validation", code: "STEWARD-ENSEMBLE-AGREEMENT" };
     }
-    if (b.agreement === "agree") {
-      if (b.decision !== "unanimous" || b.disagreement !== false || b.human_review !== false || !isHex64(b.outcome_hash)) {
-        return { ok: false, reason: "agreement" };
-      }
-    } else if (b.decision !== "human-review" || b.human_review !== true || !Object.hasOwn(b, "outcome_hash") || b.outcome_hash !== null) {
-      return { ok: false, reason: "review" };
-    }
+    const fields = outcomeFields(b);
+    if (fields) return { ok: false, reason: fields };
   }
   return { ok: true };
 }
