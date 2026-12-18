@@ -5,5 +5,5 @@
  * Author: Aziel Eliab.
  */
 export const BUILD_MANIFEST_DIGEST = "a927856d43daeeb23e57aa718d9e73a08f1e6f4b32fac34a4d55db2d80bfdbd4";
-export const BUILD_SOURCE_DIGEST = "a0112e156dce0aca127fe6705cf7346c0ddfda850b9265a7719efb73814ee45b";
+export const BUILD_SOURCE_DIGEST = "8bdfe2947241603b081d4bec0e7353a9ddff44d3277488f7db1257dcfbe31bc0";
 export const BUILD_BUNDLE_DIGEST = BUILD_MANIFEST_DIGEST;
