@@ -56,6 +56,59 @@ export function ecosystemDoorLinks() {
   ];
 }
 
+/** The ten canonical live hosts. Not Glama, git, or /aziel path aliases. */
+const CANONICAL_ECOSYSTEM_IDS = Object.freeze([
+  "azieleliab",
+  "library",
+  "godlock",
+  "hedidntjump",
+  "furnace",
+  "unseal",
+  "whitestone",
+  "aziel-runtime",
+  "trades-runtime",
+  "miragegrid",
+]);
+
+/**
+ * Honesty that must stay false. Furnace and Unseal are published hosts and
+ * are not Live Nodes. Trades Runtime has no live backends. MirageGrid is
+ * mesh-only and is not an ICANN registrar.
+ */
+const CANONICAL_ECOSYSTEM_HONESTY = Object.freeze({
+  hedidntjump: Object.freeze({ live_node: false, role: "handle" }),
+  furnace: Object.freeze({ live_node: false, live: false }),
+  unseal: Object.freeze({ live_node: false, live: false }),
+  whitestone: Object.freeze({ door: "web-app" }),
+  "trades-runtime": Object.freeze({
+    live_backends: false,
+    pilot_started: false,
+    field_claim: false,
+  }),
+  miragegrid: Object.freeze({
+    mesh_only: true,
+    public_icann: false,
+    icann_registrar: false,
+  }),
+});
+
+/**
+ * Ten canonical public sister hosts for the non-HTML /doors JSON.
+ * Labels and URLs match the HTML /doors list. Not BAN-SURVIVAL live_doors.
+ */
+export function canonicalEcosystemDoors() {
+  const byId = new Map(ecosystemDoorLinks().map((link) => [link.id, link]));
+  return CANONICAL_ECOSYSTEM_IDS.map((id) => {
+    const link = byId.get(id);
+    return {
+      id,
+      label: link.label,
+      url: link.url,
+      ...(CANONICAL_ECOSYSTEM_HONESTY[id] || {}),
+    };
+  });
+}
+
 /** Visible honesty under the Doors list. Not a second FragGate door. */
 export function ecosystemDoorNotes() {
   return [

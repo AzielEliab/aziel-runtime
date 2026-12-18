@@ -7,7 +7,8 @@ import { readFileSync } from "node:fs";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
 import { LIVE_OPS } from "../src/fraggate/registry.js";
 import { MEMORY_STUB_OPS } from "../src/memory.js";
-import { SUITE_DESIGNS } from "../src/seo.js";
+import { AUTHOR_ID, SUITE_DESIGNS } from "../src/seo.js";
+import { canonicalEcosystemDoors } from "../src/public-ecosystem.js";
 import {
   CAP7_FACTORY_LABELS,
   CAP7_NAME_SOT,
@@ -535,6 +536,80 @@ assert.doesNotMatch(htmlSurvivalText.trim(), /^\{/);
 const v1Html = await handler(new Request(origin + "/v1/survival", { headers: { accept: "text/html" } }), {});
 assert.match(v1Html.headers.get("content-type") || "", /application\/json/);
 assert.equal((await v1Html.json()).spec, BAN_SURVIVAL);
+
+const CANONICAL_DOORS = [
+  ["azieleliab", "Aziel Eliab", "https://www.azieleliab.com/"],
+  ["library", "Aziel Corpus Library", "https://www.azielcorpuslibrary.net/"],
+  ["godlock", "GodLock", "https://godlock.uk/"],
+  ["hedidntjump", "He Didn't Jump", "https://hedidntjump.com/"],
+  ["furnace", "Furnace Isn't Free", "https://furnaceisntfree.com/"],
+  ["unseal", "Time to Unseal the Book", "https://timetounsealthebook.net/"],
+  ["whitestone", "Whitestone", "https://whitestone.vibelock.workers.dev/"],
+  ["aziel-runtime", "Aziel Runtime", "https://aziel-runtime.vibelock.workers.dev/"],
+  ["trades-runtime", "Trades Runtime", "https://trades-runtime.vibelock.workers.dev/"],
+  ["miragegrid", "MirageGrid (mesh-only)", "https://miragegrid.vibelock.workers.dev/"],
+];
+assert.deepEqual(
+  canonicalEcosystemDoors().map((door) => [door.id, door.label, door.url]),
+  CANONICAL_DOORS,
+);
+const doorsDirect = dispatchSurvivalHttp("GET", "/doors", PRIMARY_WORKER_ORIGIN, {});
+assert.equal(doorsDirect.status, 200);
+assert.equal(doorsDirect.body.spec, BAN_SURVIVAL);
+assert.equal(doorsDirect.body.person_id, AUTHOR_ID);
+assert.equal(doorsDirect.body.person_id, "https://www.azieleliab.com/#aziel");
+assert.equal(doorsDirect.body.second_door, false);
+assert.deepEqual(doorsDirect.body.live_doors, survivalDoc(PRIMARY_WORKER_ORIGIN, {}).live_doors);
+assert.equal(dispatchSurvivalHttp("GET", "/survival", PRIMARY_WORKER_ORIGIN, {}).body.ecosystem_doors, undefined);
+assert.equal(dispatchSurvivalHttp("GET", "/failover", PRIMARY_WORKER_ORIGIN, {}).body.ecosystem_doors, undefined);
+assert.equal(dispatchSurvivalHttp("GET", "/v1/survival", PRIMARY_WORKER_ORIGIN, {}).body.ecosystem_doors, undefined);
+
+const doorsRes = await handler(new Request(origin + "/doors", { headers: { accept: "application/json" } }), {});
+assert.match(doorsRes.headers.get("content-type") || "", /application\/json/);
+const doorsBody = await doorsRes.json();
+assert.equal(doorsBody.spec, BAN_SURVIVAL);
+assert.equal(doorsBody.mode, "LIVE");
+assert.equal(doorsBody.mutual_backup, true);
+assert.equal(doorsBody.lie_to_survive, false);
+assert.equal(doorsBody.second_door, false);
+assert.equal(doorsBody.person_id, "https://www.azieleliab.com/#aziel");
+assert.deepEqual(
+  doorsBody.ecosystem_doors.map((door) => [door.id, door.label, door.url]),
+  CANONICAL_DOORS,
+);
+const tradesDoor = doorsBody.ecosystem_doors.find((door) => door.id === "trades-runtime");
+assert.equal(tradesDoor.live_backends, false);
+assert.equal(tradesDoor.pilot_started, false);
+assert.equal(tradesDoor.field_claim, false);
+const mirageDoor = doorsBody.ecosystem_doors.find((door) => door.id === "miragegrid");
+assert.equal(mirageDoor.public_icann, false);
+assert.equal(mirageDoor.icann_registrar, false);
+assert.equal(mirageDoor.mesh_only, true);
+const doorsBlob = JSON.stringify(doorsBody.ecosystem_doors);
+assert.doesNotMatch(doorsBlob, /thefurnaceisntfree\.com/);
+assert.doesNotMatch(doorsBlob, /download-tracker\.vibelock\.workers\.dev/);
+assert.doesNotMatch(doorsBlob, /ark-private/);
+assert.doesNotMatch(doorsBlob, /\/lumen\b|github\.com\/AzielEliab\/lumen/);
+assert.equal(doorsBody.ecosystem_doors_note.includes("Not live_doors"), true);
+const { ecosystem_doors: _doors, ecosystem_doors_note: _note, ...doorsRest } = doorsBody;
+assert.deepEqual(doorsRest, body);
+const v1Doors = await (await handler(new Request(origin + "/v1/doors"), {})).json();
+assert.deepEqual(
+  v1Doors.ecosystem_doors.map((door) => door.url),
+  CANONICAL_DOORS.map((row) => row[2]),
+);
+const doorsHtml = await handler(new Request(origin + "/doors", { headers: { accept: "text/html" } }), {});
+assert.match(doorsHtml.headers.get("content-type") || "", /text\/html/);
+const doorsPage = await doorsHtml.text();
+assert.doesNotMatch(doorsPage.trim(), /^\{/);
+for (const [, , url] of CANONICAL_DOORS) {
+  assert.ok(doorsPage.includes(`href="${url}"`), url);
+}
+assert.doesNotMatch(doorsPage, /thefurnaceisntfree\.com/);
+assert.doesNotMatch(doorsPage, /download-tracker\.vibelock\.workers\.dev/);
+assert.doesNotMatch(doorsPage, /ark-private/);
+const doorsVisible = doorsPage.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "");
+assert.doesNotMatch(doorsVisible, /15:20/);
 
 const citeRes = await get("/cite.json");
 const citeBody = await citeRes.json();

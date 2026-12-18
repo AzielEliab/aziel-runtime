@@ -374,6 +374,7 @@ matrix: `/survival` `platforms`, `/v1/software` `platforms`,
 
 8. Surfaces
 - `GET /survival` · `GET /v1/survival` · aliases `/doors` `/failover`
+- 2026-12-17 addendum: `GET /doors` · `GET /v1/doors` (non-HTML JSON) now return the same BAN-SURVIVAL map plus `ecosystem_doors` (ten canonical public sister hosts; not `live_doors`; MirageGrid `public_icann` false; Trades Runtime `pilot_started` false, `live_backends` false, `field_claim` false). `GET /survival` · `GET /v1/survival` · `/failover` remain the unchanged BAN-SURVIVAL map.
 - `/cite.json` `ban_survival` (`live_doors` = LIVE only; `shelf_backup`;
   `live_node_api` SLOT; `cap7_aznet` factory duplication cite LIVE /
   shuffle land LIVE; standard internet does not reach Cap-7; 3 of 7
