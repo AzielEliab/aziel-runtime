@@ -258,8 +258,10 @@ function checkAgainstList(list, attempt) {
  * 1. A supplied parent on attempt_n > 1 must be a 64-hex receipt hash and not the request_id.
  * 2. If this isolate recorded the request_id, the parent is checked against that record.
  * 3. Otherwise the durable attempt mirror is checked when the env binds one and holds the request_id.
- * 4. If neither knows the request_id (cold or different isolate, no durable record), a well-formed
- *    parent cannot be disproved, so the retry continues (degraded) instead of being falsely refused.
+ * 4. If neither knows the request_id (unseen request_id, cold isolate with no durable mirror, a
+ *    durable read that throws, or a missing / corrupt durable record), the parent is unproven, so
+ *    the retry is refused (fail closed). A valid retry from another isolate still passes when the
+ *    durable mirror recorded its prior attempt.
  */
 export async function verifyParentAttempt(attempt, env = null) {
   if (!attempt) return { ok: true };
@@ -291,7 +293,12 @@ export async function verifyParentAttempt(attempt, env = null) {
     }
     if (rows.length) return { ...checkAgainstList(rows, attempt), durable: true };
   }
-  return { ok: true, degraded: true };
+  return {
+    ok: false,
+    error: "parent_receipt_id does not match a recorded prior attempt for this request_id",
+    status: 400,
+    unproven: true,
+  };
 }
 
 /** Fill omitted attempt_n / parent_receipt_id from the latest session receipt with the same request_id. */

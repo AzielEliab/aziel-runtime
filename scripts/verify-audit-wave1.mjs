@@ -343,9 +343,9 @@ const ok = (label) => { passed++; };
   resetLedger(); // cold isolate: no in-isolate memory of req_aud043_cold
   const forgedCold = await call({ request_id: "req_aud043_cold", attempt_n: 2, parent_receipt_id: "zz" + "f".repeat(62) });
   assert.equal(forgedCold.code, "FG-GATE-REFUSE", "AUD-043 non-hex parent refused even on a cold isolate");
+  // AUD-043 fail closed: with no in-isolate record and no durable mirror, even the real parent is unproven.
   const a2 = await call({ request_id: "req_aud043_cold", attempt_n: 2, parent_receipt_id: parent });
-  assert.equal(a2.code, "FG-OK", "AUD-043 valid linked retry must continue on a cold isolate");
-  assert.equal(a2.parent_receipt_id, parent);
+  assert.equal(a2.code, "FG-GATE-REFUSE", "AUD-043 cold isolate with no durable mirror refuses an unproven parent (fail closed)");
   const forgedKnown = await call({ request_id: "req_aud043_cold", attempt_n: 3, parent_receipt_id: "e".repeat(64) });
   assert.equal(forgedKnown.code, "FG-GATE-REFUSE", "AUD-043 forged parent refused once the isolate knows the request_id");
   const dup = await call({ request_id: "req_aud043_cold", attempt_n: 2, parent_receipt_id: parent });
@@ -372,4 +372,70 @@ const ok = (label) => { passed++; };
   ok("AUD-043-regression");
 }
 
-console.log(`ok audit-wave1: ${passed}/12 confirmed Wave 1 fixes verified`);
+// 13. AUD-043 fail closed: a supplied parent_receipt_id with no matching prior attempt anywhere is refused.
+{
+  const registry = buildRegistry(PRODUCTS);
+  const call = (args, env = {}) => fraggateCall({ slug: "forgereceipts", op: "receipt", note: "failclosed", ...args }, registry, registry.bySlug, env);
+  const worker = (await import("../src/index.js")).default;
+  const forged = "f".repeat(64);
+  const store = new Map();
+  const env = { USES: { get: async (k) => (store.has(k) ? store.get(k) : null), put: async (k, v) => { store.set(k, v); } } };
+  const http = async (args, e) => {
+    const res = await worker.fetch(
+      new Request("https://aziel-runtime.example/v1/fraggate/call", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ slug: "forgereceipts", op: "receipt", note: "failclosed", ...args }),
+      }),
+      e,
+      { waitUntil() {}, passThroughOnException() {} },
+    );
+    return { status: res.status, body: await res.json() };
+  };
+
+  // 1. Never-seen request_id + forged 64-hex parent, attempt_n 2 and 7, durable USES bound.
+  for (const n of [2, 7]) {
+    resetLedger();
+    const before = [...store.keys()].filter((k) => k.startsWith("fraggate:attempt:")).length;
+    const unseen = await call({ request_id: "req_aud043_unseen_" + n, attempt_n: n, parent_receipt_id: forged }, env);
+    assert.equal(unseen.code, "FG-GATE-REFUSE", "AUD-043 unseen request_id attempt_n " + n + " with forged parent refused");
+    const h = await http({ request_id: "req_aud043_unseen_http_" + n, attempt_n: n, parent_receipt_id: forged }, env);
+    assert.equal(h.status, 400, "AUD-043 unseen request_id attempt_n " + n + " HTTP 400");
+    assert.equal(h.body.code, "FG-GATE-REFUSE");
+    const after = [...store.keys()].filter((k) => k.startsWith("fraggate:attempt:")).length;
+    assert.equal(after, before, "AUD-043 forged attempt is not written to the durable mirror");
+  }
+  assert.equal([...store.keys()].some((k) => k.includes("req_aud043_unseen")), false);
+
+  // 2. Cold isolate with no USES binding + forged parent.
+  resetLedger();
+  const noKv = await call({ request_id: "req_aud043_nokv", attempt_n: 2, parent_receipt_id: forged }, {});
+  assert.equal(noKv.code, "FG-GATE-REFUSE", "AUD-043 no durable mirror + forged parent refused");
+  const noKv7 = await http({ request_id: "req_aud043_nokv7", attempt_n: 7, parent_receipt_id: forged }, {});
+  assert.equal(noKv7.status, 400);
+  assert.equal(noKv7.body.code, "FG-GATE-REFUSE");
+
+  // 3. USES.get throwing + forged parent.
+  const throwing = { USES: { get: async () => { throw new Error("kv down"); }, put: async () => {} } };
+  resetLedger();
+  const thrown = await call({ request_id: "req_aud043_throw", attempt_n: 2, parent_receipt_id: forged }, throwing);
+  assert.equal(thrown.code, "FG-GATE-REFUSE", "AUD-043 throwing durable read + forged parent refused");
+  // Corrupt durable record is also unproven.
+  const corrupt = { USES: { get: async () => "{not json", put: async () => {} } };
+  const corruptOut = await call({ request_id: "req_aud043_corrupt", attempt_n: 2, parent_receipt_id: forged }, corrupt);
+  assert.equal(corruptOut.code, "FG-GATE-REFUSE", "AUD-043 corrupt durable record + forged parent refused");
+
+  // 4. Valid cross-isolate retry via the durable mirror; forged parent on the same cold isolate refused.
+  resetLedger();
+  const c1 = await call({ request_id: "req_aud043_xiso", attempt_n: 1 }, env);
+  assert.equal(c1.code, "FG-OK");
+  resetLedger();
+  const cForged = await call({ request_id: "req_aud043_xiso", attempt_n: 2, parent_receipt_id: forged }, env);
+  assert.equal(cForged.code, "FG-GATE-REFUSE", "AUD-043 forged parent on cold isolate refused");
+  const c2 = await http({ request_id: "req_aud043_xiso", attempt_n: 2, parent_receipt_id: c1.result.receipt.hash }, env);
+  assert.equal(c2.status, 200, "AUD-043 valid cross-isolate retry HTTP 200");
+  assert.equal(c2.body.code, "FG-OK", "AUD-043 valid cross-isolate retry accepted via durable mirror");
+  ok("AUD-043-fail-closed");
+}
+
+console.log(`ok audit-wave1: ${passed}/13 confirmed Wave 1 fixes verified`);
