@@ -71,7 +71,7 @@ const PEM_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const STREET_STOP = "day|the|a|an|to|of|for|and|or|map|time|step|forward|checks|new|old|this|that";
 const STREET_WORD = "street|road|lane|avenue|drive|close|court|place|terrace|boulevard";
 const STREET_ABBR = "st|rd|ln|ave|dr|way|blvd";
-const STREET_NAME = `(?:(?!${STREET_STOP}\\b)[a-z][a-z0-9.']{1,}|\\d+(?:st|nd|rd|th))`;
+const STREET_NAME = `(?!(?:${STREET_STOP})\\b)[a-z0-9][a-z0-9.'-]*`;
 const STREET_RE = new RegExp(
   `\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}(?:\\s+${STREET_NAME}){0,3}\\s+(?:${STREET_WORD})\\b` +
   `|\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}(?:\\s+${STREET_NAME}){0,2}\\s+(?:${STREET_ABBR})\\b` +

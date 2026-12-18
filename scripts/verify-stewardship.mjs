@@ -821,7 +821,10 @@ for (const abbr of ["st", "rd", "ave", "dr", "ln", "way", "blvd"]) {
   await assert.rejects(() => sealDetail(`Meet at 12 high ${abbr} today`), (err) => err.code === "STEWARD-HEURISTIC");
 }
 await assert.rejects(() => sealDetail("Meet at 12 high-street today"), (err) => err.code === "STEWARD-HEURISTIC");
-for (const detail of ["350 5th Avenue", "123 42nd street", "2 way street"]) {
+for (const detail of ["350 5th Avenue", "123 42nd street", "2 way street", "Meet at 12 high-st today"]) {
+  await assert.rejects(() => sealDetail(detail), (err) => err.code === "STEWARD-HEURISTIC");
+}
+for (const detail of ["Meet at 44 abbey road", "Meet at 44 maple street", "Meet at 12 oak-hill road", "12 route 66 road"]) {
   await assert.rejects(() => sealDetail(detail), (err) => err.code === "STEWARD-HEURISTIC");
 }
 for (const phoneForm of ["(555)123-4567", "+44 20 7946 0958", "5551234567"]) {
