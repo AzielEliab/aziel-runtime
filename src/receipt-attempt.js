@@ -108,6 +108,9 @@ export function normalizeAttemptLink(input, opts = {}) {
       }
     }
   }
+  if (parent_receipt_id != null && attempt_n === 1) {
+    return { ok: false, error: "attempt_n 1 cannot carry a parent_receipt_id", status: 400 };
+  }
 
   let correlation_id = null;
   if (correlationSupplied) {
@@ -157,6 +160,55 @@ export function priorAttemptReceipt(receipts, requestId) {
   return null;
 }
 
+const ATTEMPT_INDEX_CAP = 512;
+const attemptIndex = new Map();
+
+export function resetAttemptIndex() {
+  attemptIndex.clear();
+}
+
+export function recordAttemptReceipt(requestId, attemptN, receiptIds) {
+  if (!requestId || !Number.isInteger(attemptN) || attemptN < 1) return;
+  const ids = new Set((Array.isArray(receiptIds) ? receiptIds : [receiptIds]).filter((x) => typeof x === "string" && x.length > 0));
+  if (!ids.size) return;
+  let list = attemptIndex.get(requestId);
+  if (!list) {
+    if (attemptIndex.size >= ATTEMPT_INDEX_CAP) {
+      const oldest = attemptIndex.keys().next().value;
+      if (oldest !== undefined) attemptIndex.delete(oldest);
+    }
+    list = [];
+    attemptIndex.set(requestId, list);
+  }
+  list.push({ attempt_n: attemptN, ids });
+  if (list.length > 64) list.shift();
+}
+
+export function verifyParentAttempt(attempt) {
+  if (!attempt || attempt.parent_receipt_id == null) return { ok: true };
+  if (attempt.attempt_n === 1) {
+    return { ok: false, error: "attempt_n 1 cannot carry a parent_receipt_id", status: 400 };
+  }
+  const list = attemptIndex.get(attempt.request_id);
+  if (!list || !list.length) {
+    return { ok: false, error: "parent_receipt_id does not match a recorded prior attempt for this request_id", status: 400 };
+  }
+  let matched = null;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].ids.has(attempt.parent_receipt_id)) {
+      matched = list[i];
+      break;
+    }
+  }
+  if (!matched) {
+    return { ok: false, error: "parent_receipt_id does not match a recorded prior attempt for this request_id", status: 400 };
+  }
+  if (attempt.attempt_n !== matched.attempt_n + 1) {
+    return { ok: false, error: `attempt_n must be ${matched.attempt_n + 1} for this parent_receipt_id`, status: 400 };
+  }
+  return { ok: true, prior: matched };
+}
+
 /** Fill omitted attempt_n / parent_receipt_id from the latest session receipt with the same request_id. */
 export function linkSessionAttempt(session, explicit = {}, opts = {}) {
   const norm = normalizeAttemptLink(explicit, {
@@ -164,7 +216,21 @@ export function linkSessionAttempt(session, explicit = {}, opts = {}) {
     defaultOutcome: opts.defaultOutcome || "completed",
   });
   if (!norm.ok) return norm;
-  const prior = priorAttemptReceipt(session && session.receipts, norm.request_id);
+  const receipts = Array.isArray(session && session.receipts) ? session.receipts : [];
+  if (norm.parent_supplied && norm.parent_receipt_id != null) {
+    const matched = receipts.find((r) => r && r.request_id === norm.request_id && r.hash === norm.parent_receipt_id);
+    if (!matched) {
+      return { ok: false, error: "parent_receipt_id does not match a prior session receipt for this request_id", status: 400 };
+    }
+    const prevN = Number(matched.attempt_n);
+    const expectedN = Number.isInteger(prevN) && prevN >= 1 ? prevN + 1 : 2;
+    if (norm.attempt_supplied && norm.attempt_n !== expectedN) {
+      return { ok: false, error: `attempt_n must be ${expectedN} for this parent_receipt_id`, status: 400 };
+    }
+    norm.attempt_n = expectedN;
+    return norm;
+  }
+  const prior = priorAttemptReceipt(receipts, norm.request_id);
   if (prior && !norm.attempt_supplied) {
     const prevN = Number(prior.attempt_n);
     norm.attempt_n = Number.isInteger(prevN) && prevN >= 1 ? prevN + 1 : 2;

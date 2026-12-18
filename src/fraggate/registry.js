@@ -708,7 +708,7 @@ export function registryEntry(product) {
     status,
     ops: public_ops,
     catalog_ops: ops,
-    stub_ops: (STUB_OPS[slug] || []).slice(),
+    stub_ops: (Object.hasOwn(STUB_OPS, slug) ? STUB_OPS[slug] : []).slice(),
     op_aliases: { ...(OP_ALIASES[slug] || {}) },
     description:
       slug === "forgereceipts"
@@ -736,8 +736,10 @@ export function buildRegistry(products) {
     .map((p) => registryEntry(p))
     .concat(NAMED_STUBS.map(namedStubEntry))
     .concat([meshKernelEntry(), memoryKernelEntry()]);
-  const bySlug = Object.fromEntries(entries.map((e) => [e.slug, e]));
-  const byName = Object.fromEntries(entries.map((e) => [String(e.name).toLowerCase(), e]));
+  const bySlug = Object.create(null);
+  for (const e of entries) bySlug[e.slug] = e;
+  const byName = Object.create(null);
+  for (const e of entries) byName[String(e.name).toLowerCase()] = e;
   const live = entries.filter((e) => e.status === "live");
   const local_only = entries.filter((e) => e.status === "local_only");
   const stub = entries.filter((e) => e.status === "stub");
@@ -802,13 +804,13 @@ export function resolveRegistryName(raw, registry, bySlug) {
     .trim()
     .toLowerCase();
   if (!key) return null;
-  if (registry.bySlug[key]) return registry.bySlug[key];
-  if (registry.byName[key]) return registry.byName[key];
-  const aliased = CATALOG_ALIASES[key];
-  if (aliased && registry.bySlug[aliased]) return registry.bySlug[aliased];
+  if (registry.bySlug && Object.hasOwn(registry.bySlug, key)) return registry.bySlug[key];
+  if (registry.byName && Object.hasOwn(registry.byName, key)) return registry.byName[key];
+  const aliased = Object.hasOwn(CATALOG_ALIASES, key) ? CATALOG_ALIASES[key] : null;
+  if (aliased && registry.bySlug && Object.hasOwn(registry.bySlug, aliased)) return registry.bySlug[aliased];
   const stubAliased = NAMED_STUBS.find((s) => s.slug === key || String(s.name).toLowerCase() === key);
-  if (stubAliased && registry.bySlug[stubAliased.slug]) return registry.bySlug[stubAliased.slug];
-  if (bySlug && bySlug[key] && registry.bySlug[key]) return registry.bySlug[key];
+  if (stubAliased && registry.bySlug && Object.hasOwn(registry.bySlug, stubAliased.slug)) return registry.bySlug[stubAliased.slug];
+  if (bySlug && Object.hasOwn(bySlug, key) && registry.bySlug && Object.hasOwn(registry.bySlug, key)) return registry.bySlug[key];
   if (
     key === MESH_SLUG ||
     key === "node-mesh" ||
@@ -909,7 +911,7 @@ export function classifyCall(entry, op) {
   if (entry.status === "stub") {
     return { kind: "stub", status: "stub" };
   }
-  const stubs = STUB_OPS[entry.slug] || [];
+  const stubs = Object.hasOwn(STUB_OPS, entry.slug) ? STUB_OPS[entry.slug] : [];
   if (action && stubs.includes(action)) {
     return { kind: "stub", status: "stub" };
   }

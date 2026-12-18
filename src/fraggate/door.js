@@ -26,7 +26,7 @@ import {
   workspaceRefuseEnvelope,
 } from "../workspace.js";
 import { arch, LOCKED_STRIP, pipeInbound, pipeOutbound, thinPipe } from "../azpipe.js";
-import { attachAttemptEnvelope, normalizeAttemptLink } from "../receipt-attempt.js";
+import { attachAttemptEnvelope, normalizeAttemptLink, recordAttemptReceipt, verifyParentAttempt } from "../receipt-attempt.js";
 import { MEMORY_SLUG, runMemoryOp } from "../memory.js";
 import { MESH_SLUG, runMeshOp } from "../mesh.js";
 import { arkFirewall, arkKeysFor } from "../account/firewall.js";
@@ -534,7 +534,27 @@ async function fraggateCallAfterScreen(args, registry, bySlug, env, request) {
       message: attempt.error,
     });
   }
+  const parentCheck = verifyParentAttempt(attempt);
+  if (!parentCheck.ok) {
+    return refuse({
+      code: FG_GATE_REFUSE,
+      name: args && (args.name || args.slug || args.product) ? String(args.name || args.slug || args.product) : null,
+      slug: args && (args.slug || args.name || args.product) ? String(args.slug || args.name || args.product) : null,
+      op: args && args.op ? String(args.op) : null,
+      message: parentCheck.error,
+    });
+  }
   const envelope = await fraggateCallBody(args, registry, bySlug, env, request, attempt);
+  if (envelope && typeof envelope === "object") {
+    const ids = [
+      envelope.ledger_tip && envelope.ledger_tip.tip,
+      envelope.result && envelope.result.receipt && envelope.result.receipt.hash,
+      envelope.result && envelope.result.receipt && envelope.result.receipt.receipt_id,
+      envelope.forgereceipts && envelope.forgereceipts.hash,
+      envelope.receipt && envelope.receipt.hash,
+    ].filter(Boolean);
+    if (ids.length) recordAttemptReceipt(attempt.request_id, attempt.attempt_n, ids);
+  }
   return attachAttemptEnvelope(envelope, attempt);
 }
 

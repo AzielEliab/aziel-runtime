@@ -18,6 +18,8 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 
+import { assertWithinDeadline } from "./request-limits.js";
+
 export const RUNTIME_KV_NAME = "runtime-kv-v1";
 export const RUNTIME_KV_LIST_CAP = 1000;
 
@@ -220,10 +222,12 @@ export function hybridKv(ns, legacy) {
     },
     /** AZRT-AUTH-ROLLUP-1.0: atomic capped counter in the Durable Object (no legacy KV involved). */
     async incr(key, by = 1, { cap = 0, ttl = 0, mark = null } = {}) {
+      assertWithinDeadline();
       return call({ op: "incr", key: String(key), by, cap, ttl, mark: mark ? String(mark) : null });
     },
     /** Write only when the stored string is still `prev`. Conflict writes nothing. */
     async cas(key, prev, value) {
+      assertWithinDeadline();
       return call({ op: "cas", key: String(key), prev: prev == null ? "" : String(prev), value: String(value) });
     },
     async get(key, opts) {
@@ -237,9 +241,11 @@ export function hybridKv(ns, legacy) {
       }
     },
     async put(key, value, opts) {
+      assertWithinDeadline();
       await stub.kvPut(String(key), String(value), ttlOf(opts));
     },
     async delete(key) {
+      assertWithinDeadline();
       await stub.kvDelete(String(key));
     },
     async list({ prefix = "", limit = RUNTIME_KV_LIST_CAP, cursor } = {}) {

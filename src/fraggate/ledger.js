@@ -9,6 +9,8 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canonicalize, sha256Hex, ZERO_HASH } from "../session-core.js";
+import { assertWithinDeadline } from "../request-limits.js";
+import { resetAttemptIndex } from "../receipt-attempt.js";
 import { anchorRefNow } from "../anchor.js";
 import { callMetaLedgerFields } from "../receipt-guard.js";
 import { checkServerDrift } from "../server-provenance.js";
@@ -69,6 +71,7 @@ export function resetLedger() {
   isolateSeq = 0;
   isolateTip = ZERO_HASH;
   isolateLedger = emptyLedger();
+  resetAttemptIndex();
   return isolateLedger;
 }
 
@@ -167,6 +170,7 @@ export async function composeLedgerEntry(record, { seq, prev, latticeTips = null
 }
 
 async function appendToSnapshot(record, ledger) {
+  assertWithinDeadline();
   const seq = ledger.seq + 1;
   // LEDGER-LATTICE-1.0: every writer path carries the dual lattice, not just the DO.
   const lt = latticeTips(ledger.entries || []);
@@ -213,6 +217,7 @@ function serialized(fn) {
 }
 
 async function appendOnStore(record, store, idempotencyKey, caller) {
+  assertWithinDeadline();
   const ack = await store.appendAtomic(
     {
       kind: "ledger",

@@ -9,6 +9,7 @@
  * Author: Aziel Eliab. SPDX-License-Identifier: Apache-2.0
  */
 import { deriveArkAccount } from "./ark-kdf.js";
+import { MAX_JSON_DEPTH } from "../request-limits.js";
 
 let parseTarget = null; // loaded lazily (static import would cycle through the engine registry)
 async function loadParse() {
@@ -47,15 +48,16 @@ function strip(obj) {
   return { obj: out, u, p };
 }
 
-/** Deep-remove credential-looking keys (case-insensitive). Used on any echo (MCP retry hints). */
-export function scrubCredentialKeys(v, depth = 0) {
-  if (depth > 6 || !v || typeof v !== "object") return v;
-  if (Array.isArray(v)) return v.map((x) => scrubCredentialKeys(x, depth + 1));
+/** Deep-remove credential-looking keys (case-insensitive). Used on any echo (MCP retry hints) and arkFirewall. */
+export function scrubCredentialKeys(v, depth = 0, maxDepth = MAX_JSON_DEPTH) {
+  if (!v || typeof v !== "object") return v;
+  if (depth > maxDepth) return "[REDACTED:depth]";
+  if (Array.isArray(v)) return v.map((x) => scrubCredentialKeys(x, depth + 1, maxDepth));
   const out = {};
   for (const [k, x] of Object.entries(v)) {
     const n = norm(k);
     if (USER_KEYS.has(n) || PASS_KEYS.has(n)) continue;
-    out[k] = scrubCredentialKeys(x, depth + 1);
+    out[k] = scrubCredentialKeys(x, depth + 1, maxDepth);
   }
   return out;
 }
@@ -69,12 +71,15 @@ export async function arkFirewall(args) {
   if (inner.obj !== undefined && out.payload !== undefined) out.payload = inner.obj;
   const u = top.u !== undefined ? top.u : inner.u;
   const p = top.p !== undefined ? top.p : inner.p;
-  SCRUBBED.add(out);
+  // AUD-034: recursively scrub any nested credential keys inside payload or sibling fields.
+  const cleaned = scrubCredentialKeys(out, 0, MAX_JSON_DEPTH);
+  const finalOut = cleaned && typeof cleaned === "object" && !Array.isArray(cleaned) ? cleaned : {};
+  SCRUBBED.add(finalOut);
   if (u !== undefined || p !== undefined) {
-    out.credential_mode = "hosted";
-    CREDS.set(out, { u, p }); // no PBKDF2 here: ops derives only after ARK_ACCOUNTS + rate checks
+    finalOut.credential_mode = "hosted";
+    CREDS.set(finalOut, { u, p }); // no PBKDF2 here: ops derives only after ARK_ACCOUNTS + rate checks
   }
-  return out;
+  return finalOut;
 }
 
 /** Hosted credentials held off-JSON (never serialized). */
