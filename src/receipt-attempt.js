@@ -108,6 +108,9 @@ export function normalizeAttemptLink(input, opts = {}) {
       }
     }
   }
+  if (parent_receipt_id != null && attempt_n === 1) {
+    return { ok: false, error: "attempt_n 1 cannot carry a parent_receipt_id", status: 400 };
+  }
 
   let correlation_id = null;
   if (correlationSupplied) {
@@ -157,6 +160,147 @@ export function priorAttemptReceipt(receipts, requestId) {
   return null;
 }
 
+const ATTEMPT_INDEX_CAP = 512;
+const attemptIndex = new Map();
+
+export function resetAttemptIndex() {
+  attemptIndex.clear();
+}
+
+const ATTEMPT_DURABLE_PREFIX = "fraggate:attempt:";
+const ATTEMPT_DURABLE_TTL = 6 * 60 * 60;
+const PARENT_HASH_RE = /^[0-9a-f]{64}$/i;
+
+function durableAttemptStore(env) {
+  const kv = env && typeof env === "object" ? env.USES : null;
+  return kv && typeof kv.get === "function" && typeof kv.put === "function" ? kv : null;
+}
+
+function pushAttempt(index, requestId, entry) {
+  let list = index.get(requestId);
+  if (!list) {
+    if (index.size >= ATTEMPT_INDEX_CAP) {
+      const oldest = index.keys().next().value;
+      if (oldest !== undefined) index.delete(oldest);
+    }
+    list = [];
+    index.set(requestId, list);
+  }
+  list.push(entry);
+  if (list.length > 64) list.shift();
+  return list;
+}
+
+/**
+ * Record one attempt's own receipt ids (never the FragGate ledger tip, which is call order only).
+ * An attempt that minted no receipt is still recorded, with no ids, so it cannot parent a retry.
+ * Mirrored to the durable RUNTIME_KV store when the request env binds one, so a retry that lands
+ * on another isolate can still be checked.
+ */
+export async function recordAttemptReceipt(requestId, attemptN, receiptIds, env = null, meta = {}) {
+  if (!requestId || !Number.isInteger(attemptN) || attemptN < 1) return;
+  const ids = new Set((Array.isArray(receiptIds) ? receiptIds : [receiptIds]).filter((x) => typeof x === "string" && x.length > 0));
+  const entry = { attempt_n: attemptN, ids, ok: meta && meta.ok === false ? false : true };
+  pushAttempt(attemptIndex, requestId, entry);
+  const kv = durableAttemptStore(env);
+  if (!kv) return;
+  try {
+    const key = ATTEMPT_DURABLE_PREFIX + requestId;
+    const prior = parseDurableAttempts(await kv.get(key));
+    prior.push({ attempt_n: attemptN, ids: [...ids], ok: entry.ok });
+    await kv.put(key, JSON.stringify(prior.slice(-64)), { expirationTtl: ATTEMPT_DURABLE_TTL });
+  } catch {
+    // Durable mirror is best effort; the in-isolate index still applies.
+  }
+}
+
+function parseDurableAttempts(raw) {
+  if (raw == null) return [];
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((e) => e && Number.isInteger(e.attempt_n))
+      .map((e) => ({ attempt_n: e.attempt_n, ids: Array.isArray(e.ids) ? e.ids.filter((x) => typeof x === "string") : [], ok: e.ok !== false }));
+  } catch {
+    return [];
+  }
+}
+
+function checkAgainstList(list, attempt) {
+  const parent = attempt.parent_receipt_id;
+  if (list.some((e) => e.attempt_n === attempt.attempt_n)) {
+    return { ok: false, error: "attempt_n " + attempt.attempt_n + " is already recorded for this request_id", status: 400 };
+  }
+  let matched = null;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const ids = list[i].ids;
+    const has = ids instanceof Set ? ids.has(parent) : ids.includes(parent);
+    if (has) {
+      matched = list[i];
+      break;
+    }
+  }
+  if (!matched) {
+    return { ok: false, error: "parent_receipt_id does not match a recorded prior attempt for this request_id", status: 400 };
+  }
+  if (matched.ok === false) {
+    return { ok: false, error: "parent_receipt_id names a refused attempt, which minted no receipt", status: 400 };
+  }
+  if (attempt.attempt_n !== matched.attempt_n + 1) {
+    return { ok: false, error: "attempt_n must be " + (matched.attempt_n + 1) + " for this parent_receipt_id", status: 400 };
+  }
+  return { ok: true, prior: matched };
+}
+
+/**
+ * AUD-043: parent_receipt_id must name the prior attempt's receipt for the same request_id.
+ * 1. A supplied parent on attempt_n > 1 must be a 64-hex receipt hash and not the request_id.
+ * 2. If this isolate recorded the request_id, the parent is checked against that record.
+ * 3. Otherwise the durable attempt mirror is checked when the env binds one and holds the request_id.
+ * 4. If neither knows the request_id (unseen request_id, cold isolate with no durable mirror, a
+ *    durable read that throws, or a missing / corrupt durable record), the parent is unproven, so
+ *    the retry is refused (fail closed). A valid retry from another isolate still passes when the
+ *    durable mirror recorded its prior attempt.
+ */
+export async function verifyParentAttempt(attempt, env = null) {
+  if (!attempt) return { ok: true };
+  if (attempt.parent_receipt_id == null) {
+    if (attempt.attempt_n > 1 && attempt.parent_supplied) {
+      return { ok: false, error: "attempt_n > 1 requires a parent_receipt_id", status: 400 };
+    }
+    return { ok: true };
+  }
+  if (attempt.attempt_n === 1) {
+    return { ok: false, error: "attempt_n 1 cannot carry a parent_receipt_id", status: 400 };
+  }
+  const parent = String(attempt.parent_receipt_id);
+  if (!PARENT_HASH_RE.test(parent)) {
+    return { ok: false, error: "parent_receipt_id must be a prior receipt hash (64 hex)", status: 400 };
+  }
+  if (parent === attempt.request_id) {
+    return { ok: false, error: "parent_receipt_id cannot equal request_id", status: 400 };
+  }
+  const local = attemptIndex.get(attempt.request_id);
+  if (local && local.length) return checkAgainstList(local, attempt);
+  const kv = durableAttemptStore(env);
+  if (kv) {
+    let rows = [];
+    try {
+      rows = parseDurableAttempts(await kv.get(ATTEMPT_DURABLE_PREFIX + attempt.request_id));
+    } catch {
+      rows = [];
+    }
+    if (rows.length) return { ...checkAgainstList(rows, attempt), durable: true };
+  }
+  return {
+    ok: false,
+    error: "parent_receipt_id does not match a recorded prior attempt for this request_id",
+    status: 400,
+    unproven: true,
+  };
+}
+
 /** Fill omitted attempt_n / parent_receipt_id from the latest session receipt with the same request_id. */
 export function linkSessionAttempt(session, explicit = {}, opts = {}) {
   const norm = normalizeAttemptLink(explicit, {
@@ -164,7 +308,21 @@ export function linkSessionAttempt(session, explicit = {}, opts = {}) {
     defaultOutcome: opts.defaultOutcome || "completed",
   });
   if (!norm.ok) return norm;
-  const prior = priorAttemptReceipt(session && session.receipts, norm.request_id);
+  const receipts = Array.isArray(session && session.receipts) ? session.receipts : [];
+  if (norm.parent_supplied && norm.parent_receipt_id != null) {
+    const matched = receipts.find((r) => r && r.request_id === norm.request_id && r.hash === norm.parent_receipt_id);
+    if (!matched) {
+      return { ok: false, error: "parent_receipt_id does not match a prior session receipt for this request_id", status: 400 };
+    }
+    const prevN = Number(matched.attempt_n);
+    const expectedN = Number.isInteger(prevN) && prevN >= 1 ? prevN + 1 : 2;
+    if (norm.attempt_supplied && norm.attempt_n !== expectedN) {
+      return { ok: false, error: `attempt_n must be ${expectedN} for this parent_receipt_id`, status: 400 };
+    }
+    norm.attempt_n = expectedN;
+    return norm;
+  }
+  const prior = priorAttemptReceipt(receipts, norm.request_id);
   if (prior && !norm.attempt_supplied) {
     const prevN = Number(prior.attempt_n);
     norm.attempt_n = Number.isInteger(prevN) && prevN >= 1 ? prevN + 1 : 2;

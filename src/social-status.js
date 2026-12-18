@@ -272,8 +272,38 @@ async function readJsonCapped(res, maxBytes = SOCIAL_STATUS_MAX_BODY) {
   if (Number.isFinite(len) && len > maxBytes) {
     return { error: "body_too_large" };
   }
-  const buf = await res.arrayBuffer();
-  if (buf.byteLength > maxBytes) return { error: "body_too_large" };
+  let buf;
+  // AUD-050: stream sibling response body and cancel immediately when bytes exceed maxBytes.
+  if (res && res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          return { error: "body_too_large" };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    buf = out.buffer;
+  } else {
+    buf = await res.arrayBuffer();
+    if (buf.byteLength > maxBytes) return { error: "body_too_large" };
+  }
   try {
     return { data: JSON.parse(new TextDecoder().decode(buf)) };
   } catch {

@@ -254,6 +254,7 @@ import {
   rebuildRequest,
   requestDeadlineMs,
   requestLimitKind,
+  assertWithinDeadline,
   withDeadline,
 } from "./request-limits.js";
 import {
@@ -6042,13 +6043,16 @@ export default {
       const peek = String(request.method || "GET").toUpperCase() === "POST" ? request.clone() : request;
       const inbound = await gateInbound(request, env, json);
       if (inbound.response) return inbound.response;
+      assertWithinDeadline();
       const counted = requestForUseCount(inbound.request);
       const response = await handleRequest(inbound.request, env, ctx);
+      assertWithinDeadline();
       const used = await finishWithUse(counted, env, ctx, response);
+      assertWithinDeadline();
       return finishWithActReceipt(peek, env, ctx, used);
     };
     const execute = () => (env && env.CHAINLOCK ? runWithLedgerStore(storeFor(env), run) : run());
-    let result = await withDeadline(execute(), budget, () => json(deadlineRefuse(budget), 408));
+    let result = await withDeadline(execute, budget, () => json(deadlineRefuse(budget), 408));
     // AZRT-REFUSAL-RECEIPT-1.0 addendum (RIB-018 gaps): non-auth refusals on the REST doors (fraggate,
     // mesh/onboarding, tether, memory/lattice, qns, interface, pull, proxy) get the same sealRefusal
     // receipt on the internal refusals chain. Additive field + header; the refusal itself is unchanged.

@@ -53,6 +53,8 @@ export function currentSchemaHash() {
 
 export const EXPECT_SPEC = "AZRT-EXPECT-SPEC-1.0";
 export const EXPECT_BYTES = 2048;
+const UTF8_ENC = new TextEncoder();
+const utf8Bytes = (s) => UTF8_ENC.encode(String(s)).byteLength;
 
 /**
  * RIB-013: expected-state spec + verdict criteria sealed into the open receipt (stamp #1) before
@@ -69,7 +71,7 @@ export async function expectSpecOf(raw) {
   } catch {
     return bad("expect must be plain JSON.");
   }
-  if (!text || text.length > EXPECT_BYTES) return bad(`expect must be at most ${EXPECT_BYTES} bytes as canonical JSON.`);
+  if (!text || utf8Bytes(text) > EXPECT_BYTES) return bad(`expect must be at most ${EXPECT_BYTES} bytes as canonical JSON.`);
   const expect = JSON.parse(text);
   return { ok: true, expect, expect_hash: await sha256Hex(canonicalize({ spec: EXPECT_SPEC, expect })) };
 }
@@ -122,7 +124,7 @@ export async function contextOf(args) {
   const src = args && typeof args === "object" ? args : {};
   let refs = null;
   if (Array.isArray(src.context_refs)) {
-    refs = [...new Set(src.context_refs.filter((r) => typeof r === "string" && r.length && r.length <= CONTEXT_REF_BYTES))].sort().slice(0, CONTEXT_REFS_MAX);
+    refs = [...new Set(src.context_refs.filter((r) => typeof r === "string" && r.length && utf8Bytes(r) <= CONTEXT_REF_BYTES))].sort().slice(0, CONTEXT_REFS_MAX);
   }
   const given = typeof src.context_hash === "string" && HEX64.test(src.context_hash) ? src.context_hash : null;
   if (!refs?.length && !given) return null;

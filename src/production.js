@@ -156,7 +156,7 @@ export function evaluateReady(env) {
       session_binding: true,
       require_token: true,
       token_configured: false,
-      mutate_requires_token: false,
+      mutate_requires_token: gate.mutate_requires_token,
       fraggate_call_public: true,
       token_note: TOKEN_NOTE,
       code: "token_not_configured",
