@@ -824,8 +824,18 @@ await assert.rejects(() => sealDetail("Meet at 12 high-street today"), (err) => 
 for (const detail of ["350 5th Avenue", "123 42nd street", "2 way street", "Meet at 12 high-st today"]) {
   await assert.rejects(() => sealDetail(detail), (err) => err.code === "STEWARD-HEURISTIC");
 }
-for (const detail of ["Meet at 44 abbey road", "Meet at 44 maple street", "Meet at 12 oak-hill road", "12 route 66 road"]) {
-  await assert.rejects(() => sealDetail(detail), (err) => err.code === "STEWARD-HEURISTIC");
+for (const detail of [
+  "Meet at 44 abbey road",
+  "Meet at 44 maple street",
+  "Meet at 44 newton street",
+  "Meet at 12 oak-hill road",
+  "12 route 66 road",
+  "44 anderson street",
+  "44 adams street",
+  "44 orange rd",
+  "44 tower ave",
+]) {
+  await assert.rejects(() => sealDetail(detail), (err) => err.code === "STEWARD-HEURISTIC", detail);
 }
 for (const phoneForm of ["(555)123-4567", "+44 20 7946 0958", "5551234567"]) {
   await assert.rejects(() => sealDetail(`Call ${phoneForm} now`), (err) => err.code === "STEWARD-IDENTITY");
@@ -1063,6 +1073,7 @@ assert.equal(inspectExternal({ Mark_Live: true }).refused, true);
 assert.equal(inspectExternal({ status: "LIVE" }).refused, true);
 assert.equal(inspectExternal({ live: "true" }).refused, true);
 assert.equal(inspectExternal({ live: 1 }).refused, true);
+assert.equal(inspectExternal({ live: "1" }).refused, true);
 assert.equal(inspectExternal({ task: "cite" }).refused, false);
 assert.throws(() => evaluateLapse(), (err) => err instanceof StewardError && err.code === "STEWARD-LAPSE-TIME");
 assert.throws(() => evaluateLapse({ lapse_days: 99999, last_checkin: AT, now: AT }), (err) => err.code === "STEWARD-LAPSE-RANGE");
@@ -1132,7 +1143,7 @@ for (const refused of ["yes", 1]) {
   assert.equal(row.reason, "validation");
   assert.equal(row.code, "STEWARD-INTEROP-UNTRUSTED");
 }
-for (const code of [12345, ""]) {
+for (const code of [12345, "", "   "]) {
   const row = await verifyStewardReceipt(await reseal(data.spec, { ...data.body, code }));
   assert.equal(row.ok, false);
   assert.equal(row.reason, "validation");

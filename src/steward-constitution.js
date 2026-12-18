@@ -816,7 +816,8 @@ function scanEnvelope(root) {
       if (!Array.isArray(value)) {
         const folded = String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
         const textTrue = typeof child === "string" && child.toLowerCase() === "true";
-        if ((folded === "live" || folded === "marklive") && (child === true || child === 1 || textTrue)) return "rule";
+        const textOne = typeof child === "string" && child === "1";
+        if ((folded === "live" || folded === "marklive") && (child === true || child === 1 || textTrue || textOne)) return "rule";
         if (folded === "marklive" && typeof child === "string" && child !== "") return "rule";
         if ((folded === "constitution" || folded === "rules" || folded === "invariants") && child != null) return "rule";
         if (folded === "status" && typeof child === "string" && /^(implemented|live)$/i.test(child)) return "rule";
@@ -1057,7 +1058,7 @@ function recheckBody(body) {
     if (body.refused !== true && body.refused !== false) {
       throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An interop refusal is a boolean.");
     }
-    if (typeof body.code !== "string" || body.code.length === 0) {
+    if (typeof body.code !== "string" || body.code.trim().length === 0) {
       throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An interop code is a non-empty string.");
     }
   }
