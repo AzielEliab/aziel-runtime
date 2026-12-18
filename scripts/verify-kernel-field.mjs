@@ -28,7 +28,8 @@ assert.equal(list.kernel_repo_url, "https://github.com/AzielEliab/fraggate");
 // and with the AZVPN artifact (isolate-inbox honesty: not the QNM packet path; counts unchanged).
 // and with the 4dmap artifact (hermetic tests do not dial news or weather feeds; counts unchanged).
 // and with the aznet skill line (tools/list is 37; fraggate_preview is the read-only dry run).
-assert.equal(list.registry_digest, "f900446d0a60bfee2d7de9ae037fd70fd246d2fda7d59eb29263dd2727f1a33a");
+// and with the 4dmap digest and op list (4DM-LAYER-CONTRACT-1.0 port from AzielEliab/4dmap #15 added layers_catalog, layers_epoch, layer_validate, viewer_config, additive; counts unchanged).
+assert.equal(list.registry_digest, "5ab2bf8ffddd4bd7e8c1d0925dc8ed645bc6fbc40fd78a79c961cbf56d99a63f");
 assert.equal(list.stub_op_count, 363);
 assert.equal(list.live_count, 42);
 n += 5;

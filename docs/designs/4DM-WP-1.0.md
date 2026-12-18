@@ -133,3 +133,9 @@ Product 0.3.0 public door ops run in-process. Library pin, plot, possibility, pa
 Eliab, Aziel. (2026). 4DM-WP-1.0 [Design]. https://github.com/AzielEliab/aziel-runtime/blob/main/docs/designs/4DM-WP-1.0.md
 
 Eliab, Aziel. (2026). 4DMap 0.3.0 [Software]. Apache-2.0. https://github.com/AzielEliab/4dmap
+
+## Addendum 2026-12-18 — 4DM-LAYER-CONTRACT-1.0 port (AzielEliab/4dmap #15)
+
+AzielEliab/4dmap #15 (merge commit `f38b38b16522c0d0989d7741797afcf62bae9f39`) added `4DM-LAYER-CONTRACT-1.0`: the Phase 0 data-layer contract, the Phase 1 MVP layer catalog, and the keyless dual globe viewer config. That work is ported into this runtime at `src/engines/4dmap/data-layers.js` and served through four read-only FragGate ops on slug `4dmap`: `layers_catalog`, `layers_epoch`, `layer_validate`, and `viewer_config`. Every earlier `FOURDMAP_OPS` entry is unchanged.
+
+FragGate stays THE single door (`new_door: false`, `domains_are_doors: false`, `sequential_gate: false`). Layer honesty flags stay `installed: false`, `engine_installed: false`, `live: false`, `infilled: false`. `paths.flights` stays held as `ABSENT` / `Π-EMPTY`. The viewer stays keyless (`cesium_ion_token: null`, `zero_spend: true`): MapLibre GL JS + deck.gl by default on mobile, keyless CesiumJS by default on desktop, with the internal Layers → Globe engine switcher persisted in `localStorage`. The runtime port also tightens strict signed ISO epoch parsing, normalized and recursive forbidden-key and honesty-flag scans, fail-closed unparseable epochs, and guarded `viewport_width` / `max_touch_points` parsing. Contract detail: [`docs/designs/4DM-LAYER-CONTRACT-1.0.md`](./4DM-LAYER-CONTRACT-1.0.md). Verification: `scripts/verify-4dmap-data-layers.mjs`.
