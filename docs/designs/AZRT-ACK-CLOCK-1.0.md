@@ -33,3 +33,7 @@ Twitter backlog RIB-058 (@smperng): a match seals `intake_proposed` and does not
 Cap-7 and `.aziel` text on a row is a name. `name_resolved` is false. The sealed boundary says Cap-7 is not ICANN and not a public egress IP. `paid_sat` is `HELD` (XM SDARS and the satellite relay stay held, not enabled, not live). Nothing in this module turns those on.
 
 Not live until a later cut wires a door and AZBot CLEAR says so. This cut does not.
+
+## Same label, other module
+
+AZRT-SHARED-MEMORY-1.0 uses the label RIB-067 for local shared-memory write receipts (@sojoerner, 2026-11-26). That log is a different module. This clock does not read it, and that log does not read this clock.

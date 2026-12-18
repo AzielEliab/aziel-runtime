@@ -182,6 +182,9 @@ export class RuntimeSession {
       if (action === "receipts" && request.method === "GET") {
         return await this.receipts();
       }
+      if (action === "proof" && request.method === "GET") {
+        return await this.proof();
+      }
       if (action === "close" && request.method === "POST") {
         return await this.close(await readJson(request));
       }
@@ -537,6 +540,13 @@ export class RuntimeSession {
     if (!session) return json({ error: "session not found", code: "session_not_found" }, 404);
     const verified = await verifyChainStrict(session.receipts);
     return json({ ok: true, session: publicSession(session), receipts: session.receipts, verified });
+  }
+
+  /** AZRT-RECEIPT-PROOF-1.0: raw chain for the worker. The HTTP layer redacts before it answers. */
+  async proof() {
+    const session = await this.load();
+    if (!session) return json({ error: "session not found", code: "session_not_found" }, 404);
+    return json({ ok: true, session: publicSession(session), receipts: session.receipts, freeze: session.freeze || null, head_hash: session.head_hash || null });
   }
 
   async stale(body = {}) {
