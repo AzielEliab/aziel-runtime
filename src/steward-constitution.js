@@ -1020,11 +1020,14 @@ function assertKeys(obj, allowed) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
     throw new StewardError("STEWARD-SHAPE", "The receipt body is one object.");
   }
-  for (const key of Object.keys(obj)) {
+  const keys = Object.keys(obj);
+  for (const key of keys) {
     if (forbiddenKey(key)) {
       throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The receipt stores no legal name, home address, key, or signature.");
     }
-    if (!allowed.has(key)) throw new StewardError("STEWARD-SHAPE", "The receipt allows a fixed set of keys.");
+  }
+  if (keys.length !== allowed.size || keys.some((key) => !allowed.has(key))) {
+    throw new StewardError("STEWARD-SHAPE", "The receipt has the sealed fields and nothing more.");
   }
 }
 
@@ -1039,6 +1042,9 @@ function recheckBody(body) {
   if (body.spec === STEWARD_RECEIPT_SPEC) {
     if (!STEWARD_ACTIONS.includes(body.action)) throw new StewardError("STEWARD-ACTION", "The action is one of the steward actions.");
     actorOk(body.actor);
+    if (!Array.isArray(body.witnesses)) {
+      throw new StewardError("STEWARD-SHAPE", "Witnesses stay the list the sealer writes.");
+    }
     witnessIds(body.witnesses);
     oneLine(body.detail);
     const activation = body.action === "succession_witness" ? "spec-only" : "not-succession";
@@ -1048,8 +1054,11 @@ function recheckBody(body) {
     if (!HANDLE_RE.test(String(body.peer || ""))) throw new StewardError("STEWARD-ACTOR", "A peer id is a short handle.");
     if (body.direction !== "in" && body.direction !== "out") throw new StewardError("STEWARD-INTEROP-DIRECTION", "Direction is in or out.");
     if (!isHex64(body.payload_hash)) throw new StewardError("STEWARD-PREV", "The payload hash is 64 hex characters.");
-    if ((body.refused !== true && body.refused !== false) || typeof body.code !== "string" || !body.code) {
-      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An external runtime stays untrusted.");
+    if (body.refused !== true && body.refused !== false) {
+      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An interop refusal is a boolean.");
+    }
+    if (typeof body.code !== "string" || body.code.length === 0) {
+      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An interop code is a non-empty string.");
     }
   }
   if (body.spec === MODEL_RUN_SPEC) {
@@ -1061,28 +1070,13 @@ function recheckBody(body) {
     if (!isHex64(body.input_hash) || !isHex64(body.output_hash)) throw new StewardError("STEWARD-PREV", "Model hashes are 64 hex characters.");
   }
   if (body.spec === ENSEMBLE_OUTCOME_SPEC) {
-    if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.some((hash) => !isHex64(hash))) {
-      throw new StewardError("STEWARD-PREV", "The outcome names 64-hex receipt hashes.");
+    if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.length < 2 || body.run_hashes.length > 8 || body.run_hashes.some((hash) => !isHex64(hash))) {
+      throw new StewardError("STEWARD-SHAPE", "The outcome names two to eight 64-hex receipt hashes.");
     }
-    if (body.run_hashes.length < 2 || body.run_hashes.length > 8) {
-      throw new StewardError("STEWARD-SHAPE", "The outcome names the sealed runs.");
+    if (!Object.hasOwn(body, "outcome_hash")) {
+      throw new StewardError("STEWARD-SHAPE", "A split outcome keeps outcome_hash null. An agreed outcome keeps a 64-hex hash.");
     }
-  }}
-
-function outcomeFields(body) {
-  if (!body || body.majority_vote !== false) return "vote";
-  const agree = body.agreement === "agree"
-    && body.disagreement === false
-    && body.human_review === false
-    && body.decision === "unanimous"
-    && isHex64(body.outcome_hash);
-  const disagree = body.agreement === "disagree"
-    && body.disagreement === true
-    && body.human_review === true
-    && body.decision === "human-review"
-    && body.outcome_hash == null;
-  if (agree || disagree) return null;
-  return body.agreement === "agree" ? "agreement" : "review";
+  }
 }
 
 export async function verifyStewardReceipt(row) {
@@ -1111,8 +1105,21 @@ export async function verifyStewardReceipt(row) {
     return { ok: false, reason: "model" };
   }
   if (row.spec === ENSEMBLE_OUTCOME_SPEC) {
-    const fields = outcomeFields(row.body);
-    if (fields) return { ok: false, reason: fields };
+    const b = row.body;
+    if (b.majority_vote !== false) return { ok: false, reason: "vote" };
+    if (b.agreement !== "agree" && b.agreement !== "disagree") {
+      return { ok: false, reason: "validation", code: "STEWARD-ENSEMBLE-AGREEMENT" };
+    }
+    if (typeof b.disagreement !== "boolean" || (b.agreement === "disagree") !== (b.disagreement === true)) {
+      return { ok: false, reason: "validation", code: "STEWARD-ENSEMBLE-AGREEMENT" };
+    }
+    if (b.agreement === "agree") {
+      if (b.decision !== "unanimous" || b.disagreement !== false || b.human_review !== false || !isHex64(b.outcome_hash)) {
+        return { ok: false, reason: "agreement" };
+      }
+    } else if (b.decision !== "human-review" || b.human_review !== true || !Object.hasOwn(b, "outcome_hash") || b.outcome_hash !== null) {
+      return { ok: false, reason: "review" };
+    }
   }
   return { ok: true };
 }
