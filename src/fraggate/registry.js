@@ -86,10 +86,15 @@ export const OP_ALIASES = {
   mesh: { ...MESH_OP_ALIASES },
 };
 
+function ownAliases(slug) {
+  return typeof slug === "string" && Object.hasOwn(OP_ALIASES, slug) ? OP_ALIASES[slug] : null;
+}
+
 export function resolveOpAlias(slug, op) {
   const requested = String(op || "").trim();
-  const mapped = (OP_ALIASES[slug] || {})[requested];
-  if (mapped) return { requested, op: mapped, aliased: true };
+  const table = ownAliases(slug);
+  const mapped = table && Object.hasOwn(table, requested) ? table[requested] : null;
+  if (typeof mapped === "string" && mapped) return { requested, op: mapped, aliased: true };
   return { requested, op: requested, aliased: false };
 }
 
@@ -677,16 +682,16 @@ function statusFor(slug) {
 
 function publicOps(slug, productOps) {
   if (!LIVE_SLUGS.has(slug)) return [];
-  const allow = new Set(LIVE_OPS[slug] || []);
+  const allow = new Set(Object.hasOwn(LIVE_OPS, slug) ? LIVE_OPS[slug] : []);
   const out = productOps.filter((op) => allow.has(op));
   const seen = new Set(out);
-  for (const alias of Object.keys(OP_ALIASES[slug] || {})) {
+  for (const alias of Object.keys(ownAliases(slug) || {})) {
     if (allow.has(alias) && !seen.has(alias)) {
       out.push(alias);
       seen.add(alias);
     }
   }
-  for (const op of LIVE_OPS[slug] || []) {
+  for (const op of Object.hasOwn(LIVE_OPS, slug) ? LIVE_OPS[slug] : []) {
     if (!seen.has(op)) {
       out.push(op);
       seen.add(op);
@@ -709,7 +714,7 @@ export function registryEntry(product) {
     ops: public_ops,
     catalog_ops: ops,
     stub_ops: (Object.hasOwn(STUB_OPS, slug) ? STUB_OPS[slug] : []).slice(),
-    op_aliases: { ...(OP_ALIASES[slug] || {}) },
+    op_aliases: { ...(ownAliases(slug) || {}) },
     description:
       slug === "forgereceipts"
         ? product.description || product.oneLine || product.name

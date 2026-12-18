@@ -534,7 +534,7 @@ async function fraggateCallAfterScreen(args, registry, bySlug, env, request) {
       message: attempt.error,
     });
   }
-  const parentCheck = verifyParentAttempt(attempt);
+  const parentCheck = await verifyParentAttempt(attempt, env);
   if (!parentCheck.ok) {
     return refuse({
       code: FG_GATE_REFUSE,
@@ -547,13 +547,12 @@ async function fraggateCallAfterScreen(args, registry, bySlug, env, request) {
   const envelope = await fraggateCallBody(args, registry, bySlug, env, request, attempt);
   if (envelope && typeof envelope === "object") {
     const ids = [
-      envelope.ledger_tip && envelope.ledger_tip.tip,
       envelope.result && envelope.result.receipt && envelope.result.receipt.hash,
       envelope.result && envelope.result.receipt && envelope.result.receipt.receipt_id,
       envelope.forgereceipts && envelope.forgereceipts.hash,
       envelope.receipt && envelope.receipt.hash,
     ].filter(Boolean);
-    if (ids.length) recordAttemptReceipt(attempt.request_id, attempt.attempt_n, ids);
+    await recordAttemptReceipt(attempt.request_id, attempt.attempt_n, ids, env, { ok: envelope.ok !== false });
   }
   return attachAttemptEnvelope(envelope, attempt);
 }

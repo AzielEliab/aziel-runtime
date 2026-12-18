@@ -21,7 +21,7 @@ import {
 import { fetchSiblingJson } from "../src/social-status.js";
 import { normalizeAttemptLink, linkSessionAttempt } from "../src/receipt-attempt.js";
 import { fraggateCall } from "../src/fraggate/door.js";
-import { buildRegistry } from "../src/fraggate/registry.js";
+import { buildRegistry, resolveOpAlias } from "../src/fraggate/registry.js";
 import { resetLedger } from "../src/fraggate/ledger.js";
 import { PRODUCTS } from "../src/index.js";
 import { evaluateReady } from "../src/production.js";
@@ -182,14 +182,31 @@ const ok = (label) => { passed++; };
       note: "bogus parent test",
       request_id: "req_aud043_door",
       attempt_n: 7,
-      parent_receipt_id: "f".repeat(64),
+      parent_receipt_id: "not-a-receipt-hash",
     },
     registry,
     registry.bySlug,
     {},
   );
-  assert.equal(bogusDoor.ok, false, "AUD-043 nonexistent parent_receipt_id must be refused");
+  assert.equal(bogusDoor.ok, false, "AUD-043 malformed parent_receipt_id must be refused");
   assert.equal(bogusDoor.code, "FG-GATE-REFUSE");
+
+  // In-isolate: a well-formed parent that names no recorded attempt of a known request_id is refused.
+  const knownFirst = await fraggateCall(
+    { slug: "forgereceipts", op: "receipt", note: "known", request_id: "req_aud043_known", attempt_n: 1 },
+    registry,
+    registry.bySlug,
+    {},
+  );
+  assert.equal(knownFirst.code, "FG-OK");
+  const forgedInIsolate = await fraggateCall(
+    { slug: "forgereceipts", op: "receipt", note: "forged", request_id: "req_aud043_known", attempt_n: 2, parent_receipt_id: "f".repeat(64) },
+    registry,
+    registry.bySlug,
+    {},
+  );
+  assert.equal(forgedInIsolate.ok, false, "AUD-043 in-isolate forged parent_receipt_id must be refused");
+  assert.equal(forgedInIsolate.code, "FG-GATE-REFUSE");
 
   // Legitimate attempt 1 -> attempt 2 chain still succeeds
   const a1 = await fraggateCall(
@@ -279,4 +296,80 @@ const ok = (label) => { passed++; };
   ok("AUD-047");
 }
 
-console.log(`ok audit-wave1: ${passed}/10 confirmed Wave 1 fixes verified`);
+// 11. AUD-047 regression: prototype names refuse cleanly on the HTTP door and MCP (no TypeError / LOG-LEAK-CLOSED)
+{
+  resetLedger();
+  const handler = (await import("../src/index.js")).default.fetch;
+  const origin = "https://aziel-runtime.example";
+  for (const body of [{ slug: "constructor", op: "health" }, { slug: "__proto__", op: "health" }, { name: "constructor/health" }, { slug: "toString", op: "health" }]) {
+    const res = await handler(
+      new Request(origin + "/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      {},
+    );
+    assert.equal(res.status, 400, "AUD-047 HTTP " + JSON.stringify(body) + " must be 400");
+    const json = await res.json();
+    assert.equal(json.code, "FG-HALLUC-TOOL", "AUD-047 HTTP " + JSON.stringify(body) + " must be FG-HALLUC-TOOL");
+  }
+  for (const body of [{ slug: "constructor", op: "health" }, { slug: "__proto__", op: "health" }, { name: "constructor/health", confirm: true }]) {
+    const res = await handler(
+      new Request(origin + "/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "fraggate_call", arguments: body } }),
+      }),
+      {},
+    );
+    const text = await res.text();
+    assert.ok(text.includes("FG-HALLUC-TOOL"), "AUD-047 MCP " + JSON.stringify(body) + " must be FG-HALLUC-TOOL");
+    assert.ok(!text.includes("LOG-LEAK-CLOSED"), "AUD-047 MCP " + JSON.stringify(body) + " must not be LOG-LEAK-CLOSED");
+  }
+  for (const [slug, op] of [["constructor", "constructor"], ["__proto__", "toString"], ["toString", "constructor"]]) {
+    const resolved = resolveOpAlias(slug, op);
+    assert.equal(resolved.aliased, false, "AUD-047 resolveOpAlias(" + slug + ", " + op + ") must not alias");
+    assert.equal(resolved.op, op);
+    assert.equal(typeof resolved.op, "string");
+  }
+  ok("AUD-047-regression");
+}
+
+// 12. AUD-043 regression: linked retry survives a cold / different isolate; in-isolate forgery still refused
+{
+  const registry = buildRegistry(PRODUCTS);
+  const call = (args, env = {}) => fraggateCall({ slug: "forgereceipts", op: "receipt", note: "retry", ...args }, registry, registry.bySlug, env);
+  resetLedger();
+  const a1 = await call({ request_id: "req_aud043_cold", attempt_n: 1 });
+  assert.equal(a1.code, "FG-OK");
+  const parent = a1.result.receipt.hash;
+  resetLedger(); // cold isolate: no in-isolate memory of req_aud043_cold
+  const forgedCold = await call({ request_id: "req_aud043_cold", attempt_n: 2, parent_receipt_id: "zz" + "f".repeat(62) });
+  assert.equal(forgedCold.code, "FG-GATE-REFUSE", "AUD-043 non-hex parent refused even on a cold isolate");
+  const a2 = await call({ request_id: "req_aud043_cold", attempt_n: 2, parent_receipt_id: parent });
+  assert.equal(a2.code, "FG-OK", "AUD-043 valid linked retry must continue on a cold isolate");
+  assert.equal(a2.parent_receipt_id, parent);
+  const forgedKnown = await call({ request_id: "req_aud043_cold", attempt_n: 3, parent_receipt_id: "e".repeat(64) });
+  assert.equal(forgedKnown.code, "FG-GATE-REFUSE", "AUD-043 forged parent refused once the isolate knows the request_id");
+  const dup = await call({ request_id: "req_aud043_cold", attempt_n: 2, parent_receipt_id: parent });
+  assert.equal(dup.code, "FG-GATE-REFUSE", "AUD-043 duplicate attempt_n refused in-isolate");
+
+  // Refused attempt 1 ledger tip is not a retry parent.
+  resetLedger();
+  const refused = await fraggateCall({ slug: "nosuch", op: "health", request_id: "req_aud043_refused", attempt_n: 1 }, registry, registry.bySlug, {});
+  assert.equal(refused.code, "FG-HALLUC-TOOL");
+  const tipParent = await call({ request_id: "req_aud043_refused", attempt_n: 2, parent_receipt_id: refused.ledger_tip.tip });
+  assert.equal(tipParent.code, "FG-GATE-REFUSE", "AUD-043 refused attempt's ledger tip must not be accepted as parent");
+
+  // Durable mirror: a retry on a cold isolate is checked against the durable store when one is bound.
+  const store = new Map();
+  const env = { USES: { get: async (k) => (store.has(k) ? store.get(k) : null), put: async (k, v) => { store.set(k, v); } } };
+  resetLedger();
+  const d1 = await call({ request_id: "req_aud043_durable", attempt_n: 1 }, env);
+  assert.equal(d1.code, "FG-OK");
+  resetLedger();
+  const dForged = await call({ request_id: "req_aud043_durable", attempt_n: 2, parent_receipt_id: "d".repeat(64) }, env);
+  assert.equal(dForged.code, "FG-GATE-REFUSE", "AUD-043 durable mirror refuses a forged parent on a cold isolate");
+  const d2 = await call({ request_id: "req_aud043_durable", attempt_n: 2, parent_receipt_id: d1.result.receipt.hash }, env);
+  assert.equal(d2.code, "FG-OK", "AUD-043 durable mirror accepts the valid parent on a cold isolate");
+  ok("AUD-043-regression");
+}
+
+console.log(`ok audit-wave1: ${passed}/12 confirmed Wave 1 fixes verified`);
