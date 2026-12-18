@@ -980,11 +980,27 @@ for (const [spec, body, key] of [
   [data.spec, data.body, "code"],
   [split.outcome.spec, split.outcome.body, "outcome_hash"],
 ]) {
-  const missing = await verifyStewardReceipt(await reseal(spec, without(body, key), spec === split.outcome.spec ? splitTips : undefined));
+  const tips = spec === split.outcome.spec ? splitTips : undefined;
+  const row = await reseal(spec, without(body, key), tips);
+  const missing = await verifyStewardReceipt(row);
   assert.equal(missing.ok, false, key);
   assert.equal(missing.reason, "validation");
   assert.equal(missing.code, "STEWARD-SHAPE");
+  const prior = spec === split.outcome.spec ? split.runs : [];
+  const chain = await verifyStewardChain([...prior, row]);
+  assert.equal(chain.ok, false, `${key} chain`);
+  assert.equal(chain.reason, "validation", `${key} chain`);
+  assert.equal(chain.code, "STEWARD-SHAPE", `${key} chain`);
 }
+const nullWitnesses = await reseal(first.spec, { ...first.body, witnesses: null });
+const nullWitnessReceipt = await verifyStewardReceipt(nullWitnesses);
+assert.equal(nullWitnessReceipt.ok, false);
+assert.equal(nullWitnessReceipt.reason, "validation");
+assert.equal(nullWitnessReceipt.code, "STEWARD-SHAPE");
+const nullWitnessChain = await verifyStewardChain([nullWitnesses]);
+assert.equal(nullWitnessChain.ok, false);
+assert.equal(nullWitnessChain.reason, "validation");
+assert.equal(nullWitnessChain.code, "STEWARD-SHAPE");
 for (const refused of ["yes", 1]) {
   const row = await verifyStewardReceipt(await reseal(data.spec, { ...data.body, refused }));
   assert.equal(row.ok, false);

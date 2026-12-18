@@ -1011,6 +1011,9 @@ function recheckBody(body) {
   if (body.spec === STEWARD_RECEIPT_SPEC) {
     if (!STEWARD_ACTIONS.includes(body.action)) throw new StewardError("STEWARD-ACTION", "The action is one of the steward actions.");
     actorOk(body.actor);
+    if (!Array.isArray(body.witnesses)) {
+      throw new StewardError("STEWARD-SHAPE", "Witnesses stay the list the sealer writes.");
+    }
     witnessIds(body.witnesses);
     oneLine(body.detail);
     const activation = body.action === "succession_witness" ? "spec-only" : "not-succession";
@@ -1038,6 +1041,9 @@ function recheckBody(body) {
   if (body.spec === ENSEMBLE_OUTCOME_SPEC) {
     if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.length < 2 || body.run_hashes.length > 8 || body.run_hashes.some((hash) => !isHex64(hash))) {
       throw new StewardError("STEWARD-SHAPE", "The outcome names two to eight 64-hex receipt hashes.");
+    }
+    if (!Object.hasOwn(body, "outcome_hash")) {
+      throw new StewardError("STEWARD-SHAPE", "A split outcome keeps outcome_hash null. An agreed outcome keeps a 64-hex hash.");
     }
   }
 }
