@@ -68,10 +68,10 @@ const FORBIDDEN_KEYS = new Set([
   "signatures",
 ]);
 const PEM_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
-const STREET_STOP = "day|the|a|an|to|of|for|and|or|map|time|step|way|forward|checks|new|old|this|that";
+const STREET_STOP = "day|the|a|an|to|of|for|and|or|map|time|step|forward|checks|new|old|this|that";
 const STREET_WORD = "street|road|lane|avenue|drive|close|court|place|terrace|boulevard";
 const STREET_ABBR = "st|rd|ln|ave|dr|way|blvd";
-const STREET_NAME = `(?!${STREET_STOP}\\b)[a-z][a-z0-9.']{1,}`;
+const STREET_NAME = `(?:(?!${STREET_STOP}\\b)[a-z][a-z0-9.']{1,}|\\d+(?:st|nd|rd|th))`;
 const STREET_RE = new RegExp(
   `\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}(?:\\s+${STREET_NAME}){0,3}\\s+(?:${STREET_WORD})\\b` +
   `|\\b\\d{1,5}[a-z]?\\s+${STREET_NAME}(?:\\s+${STREET_NAME}){0,2}\\s+(?:${STREET_ABBR})\\b` +
@@ -1020,11 +1020,14 @@ function assertKeys(obj, allowed) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
     throw new StewardError("STEWARD-SHAPE", "The receipt body is one object.");
   }
-  for (const key of Object.keys(obj)) {
+  const keys = Object.keys(obj);
+  for (const key of keys) {
     if (forbiddenKey(key)) {
       throw new StewardError("STEWARD-NO-KEY-CUSTODY", "The receipt stores no legal name, home address, key, or signature.");
     }
-    if (!allowed.has(key)) throw new StewardError("STEWARD-SHAPE", "The receipt allows a fixed set of keys.");
+  }
+  if (keys.length !== allowed.size || keys.some((key) => !allowed.has(key))) {
+    throw new StewardError("STEWARD-SHAPE", "The receipt has the sealed fields and nothing more.");
   }
 }
 
@@ -1048,6 +1051,12 @@ function recheckBody(body) {
     if (!HANDLE_RE.test(String(body.peer || ""))) throw new StewardError("STEWARD-ACTOR", "A peer id is a short handle.");
     if (body.direction !== "in" && body.direction !== "out") throw new StewardError("STEWARD-INTEROP-DIRECTION", "Direction is in or out.");
     if (!isHex64(body.payload_hash)) throw new StewardError("STEWARD-PREV", "The payload hash is 64 hex characters.");
+    if (body.refused !== true && body.refused !== false) {
+      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An interop refusal is a boolean.");
+    }
+    if (typeof body.code !== "string" || body.code.length === 0) {
+      throw new StewardError("STEWARD-INTEROP-UNTRUSTED", "An interop code is a non-empty string.");
+    }
   }
   if (body.spec === MODEL_RUN_SPEC) {
     const model = body.model;
@@ -1058,10 +1067,11 @@ function recheckBody(body) {
     if (!isHex64(body.input_hash) || !isHex64(body.output_hash)) throw new StewardError("STEWARD-PREV", "Model hashes are 64 hex characters.");
   }
   if (body.spec === ENSEMBLE_OUTCOME_SPEC) {
-    if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.some((hash) => !isHex64(hash))) {
-      throw new StewardError("STEWARD-PREV", "The outcome names 64-hex receipt hashes.");
+    if (!isHex64(body.input_hash) || !Array.isArray(body.run_hashes) || body.run_hashes.length < 2 || body.run_hashes.length > 8 || body.run_hashes.some((hash) => !isHex64(hash))) {
+      throw new StewardError("STEWARD-SHAPE", "The outcome names two to eight 64-hex receipt hashes.");
     }
-  }}
+  }
+}
 
 function outcomeFields(body) {
   if (!body || body.majority_vote !== false) return "vote";
@@ -1074,7 +1084,8 @@ function outcomeFields(body) {
     && body.disagreement === true
     && body.human_review === true
     && body.decision === "human-review"
-    && body.outcome_hash == null;
+    && Object.hasOwn(body, "outcome_hash")
+    && body.outcome_hash === null;
   if (agree || disagree) return null;
   return body.agreement === "agree" ? "agreement" : "review";
 }
@@ -1105,7 +1116,15 @@ export async function verifyStewardReceipt(row) {
     return { ok: false, reason: "model" };
   }
   if (row.spec === ENSEMBLE_OUTCOME_SPEC) {
-    const fields = outcomeFields(row.body);
+    const b = row.body;
+    if (b.majority_vote !== false) return { ok: false, reason: "vote" };
+    if (b.agreement !== "agree" && b.agreement !== "disagree") {
+      return { ok: false, reason: "validation", code: "STEWARD-ENSEMBLE-AGREEMENT" };
+    }
+    if (typeof b.disagreement !== "boolean" || (b.agreement === "disagree") !== (b.disagreement === true)) {
+      return { ok: false, reason: "validation", code: "STEWARD-ENSEMBLE-AGREEMENT" };
+    }
+    const fields = outcomeFields(b);
     if (fields) return { ok: false, reason: fields };
   }
   return { ok: true };

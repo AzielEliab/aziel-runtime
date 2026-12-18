@@ -821,6 +821,9 @@ for (const abbr of ["st", "rd", "ave", "dr", "ln", "way", "blvd"]) {
   await assert.rejects(() => sealDetail(`Meet at 12 high ${abbr} today`), (err) => err.code === "STEWARD-HEURISTIC");
 }
 await assert.rejects(() => sealDetail("Meet at 12 high-street today"), (err) => err.code === "STEWARD-HEURISTIC");
+for (const detail of ["350 5th Avenue", "123 42nd street", "2 way street"]) {
+  await assert.rejects(() => sealDetail(detail), (err) => err.code === "STEWARD-HEURISTIC");
+}
 for (const phoneForm of ["(555)123-4567", "+44 20 7946 0958", "5551234567"]) {
   await assert.rejects(() => sealDetail(`Call ${phoneForm} now`), (err) => err.code === "STEWARD-IDENTITY");
 }
@@ -1063,5 +1066,58 @@ assert.throws(() => evaluateLapse({ lapse_days: 99999, last_checkin: AT, now: AT
 const throwing = {};
 Object.defineProperty(throwing, "detail", { enumerable: true, get() { throw new Error("boom"); } });
 await assert.rejects(() => sealStewardAction(throwing), (err) => err instanceof StewardError && err.code === "STEWARD-SHAPE");
+
+function without(body, key) {
+  const next = { ...body };
+  delete next[key];
+  return next;
+}
+const hex = "ab".repeat(32);
+async function expectOutcome(patch, reason, code) {
+  const got = await verifyStewardReceipt(await reseal(ENSEMBLE_OUTCOME_SPEC, { ...split.outcome.body, ...patch }, splitTips));
+  assert.equal(got.ok, false);
+  assert.equal(got.reason, reason);
+  if (code) assert.equal(got.code, code);
+}
+await expectOutcome({ agreement: "maybe" }, "validation", "STEWARD-ENSEMBLE-AGREEMENT");
+await expectOutcome({ agreement: "majority" }, "validation", "STEWARD-ENSEMBLE-AGREEMENT");
+const missingAgreement = await verifyStewardReceipt(await reseal(ENSEMBLE_OUTCOME_SPEC, without(split.outcome.body, "agreement"), splitTips));
+assert.equal(missingAgreement.ok, false);
+assert.equal(missingAgreement.reason, "validation");
+assert.equal(missingAgreement.code, "STEWARD-SHAPE");
+await expectOutcome({ agreement: "disagree", disagreement: false, outcome_hash: hex }, "validation", "STEWARD-ENSEMBLE-AGREEMENT");
+await expectOutcome({ agreement: "agree", disagreement: false, human_review: false, decision: "human-review", outcome_hash: hex }, "agreement");
+const chainMaybe = await verifyStewardChain([await reseal(ENSEMBLE_OUTCOME_SPEC, { ...split.outcome.body, agreement: "maybe" })]);
+assert.equal(chainMaybe.ok, false);
+assert.equal(chainMaybe.code, "STEWARD-ENSEMBLE-AGREEMENT");
+for (const runHashes of [[], [hex], Array.from({ length: 20 }, () => hex), [hex, 1]]) {
+  const badRuns = await verifyStewardReceipt(await reseal(ENSEMBLE_OUTCOME_SPEC, { ...split.outcome.body, run_hashes: runHashes }, splitTips));
+  assert.equal(badRuns.ok, false);
+  assert.equal(badRuns.reason, "validation");
+  assert.equal(badRuns.code, "STEWARD-SHAPE");
+}
+for (const [spec, body, key] of [
+  [first.spec, first.body, "witnesses"],
+  [data.spec, data.body, "refused"],
+  [data.spec, data.body, "code"],
+  [split.outcome.spec, split.outcome.body, "outcome_hash"],
+]) {
+  const missing = await verifyStewardReceipt(await reseal(spec, without(body, key), spec === split.outcome.spec ? splitTips : undefined));
+  assert.equal(missing.ok, false, key);
+  assert.equal(missing.reason, "validation");
+  assert.equal(missing.code, "STEWARD-SHAPE");
+}
+for (const refused of ["yes", 1]) {
+  const row = await verifyStewardReceipt(await reseal(data.spec, { ...data.body, refused }));
+  assert.equal(row.ok, false);
+  assert.equal(row.reason, "validation");
+  assert.equal(row.code, "STEWARD-INTEROP-UNTRUSTED");
+}
+for (const code of [12345, ""]) {
+  const row = await verifyStewardReceipt(await reseal(data.spec, { ...data.body, code }));
+  assert.equal(row.ok, false);
+  assert.equal(row.reason, "validation");
+  assert.equal(row.code, "STEWARD-INTEROP-UNTRUSTED");
+}
 
 console.log("ok stewardship: constitution, local receipts, interop refusal, stub ensemble");
