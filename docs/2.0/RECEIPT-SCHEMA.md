@@ -421,3 +421,21 @@ verify detects a mid-chain edit, delete, or reorder. It does not detect tail tru
 RIB-067 on this log is the @sojoerner shared-memory receipt (2026-11-26). Section 10 also uses the label RIB-067 for the ack clock (@smperng). The two logs do not read each other.
 
 At write time, an id equal to this machine's account name is refused as `writer_agent_id` and is not copied into the row or the refusal. `verify` does not apply that refusal. Do not store secrets in shared memory. There is no size cap on the file, and each write rewrites the whole file. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not an MCP tool.
+
+## 18. Evaluated scope and target coverage (AZRT-SCOPE-COVERAGE-1.0, RIB-076, not live)
+
+Source post: @WahlSteve (https://x.com/WahlSteve/status/2133977010632347677). Code: `src/scope-coverage.js`. Tests: `scripts/verify-rib-076.mjs`.
+
+An audit or check call (`decisiongate_check`, `fraggate_call` with a `check` or `audit` op, or a session exec of a `check` or `audit` op) may declare `scope_coverage` at the top level or inside `payload`: `{ declared_scope, required_targets?, targets_checked?, targets_missing?, targets_skipped? }`. The runtime stamps a normalized copy into the hash-linked FragGate ledger row or session exec receipt:
+
+`{ spec, declared_scope, required_targets, targets_checked, targets_missing, targets_skipped, checked_count, coverage_status }`
+
+`checked_count` is the number of distinct `targets_checked`. A required target that was not checked is added to `targets_missing`. `coverage_status` is computed by the runtime; a caller value is ignored:
+
+- `vacuous`: a non-empty `declared_scope` or `required_targets` was declared and `checked_count` is 0.
+- `partial`: some targets were checked, but a required target is missing or a target was skipped.
+- `complete`: every required target was checked, and nothing is missing or skipped.
+
+`verifyLedger` and `verifyChainStrict` report `scope_coverage`. A passing row (`FG-OK`, not refused; a 2xx exec) whose coverage is `vacuous` is flagged `SCOPE-COVERAGE-VACUOUS`, and verify `ok` is false. A stamped `coverage_status`, `checked_count`, or list that does not recompute is `SCOPE-COVERAGE-MISMATCH`. Editing `targets_checked`, `targets_missing`, or `coverage_status` breaks the row hash. The declaration is not forwarded to the engine. A call that sends no `scope_coverage` writes no field, so older receipts keep their hashes and verify as before. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+RIB-076 review fixes (AuditBot, 2026-12-19). The stamp gains an optional `truncated: true`, present only when the declaration was cut: a target list (`required_targets`, `targets_checked`, `targets_missing`, `targets_skipped`) held more than 64 distinct targets, a target name was longer than 200 characters, `declared_scope` was longer than its cap, or the derived `targets_missing` list overflowed 64. A truncated stamp is `partial`, or `vacuous` when `checked_count` is 0, and is never `complete`. `checked_count` 0 is always `vacuous`, including an empty declaration such as `{}` or an empty `declared_scope`. `verifyLedger` and `verifyChainStrict` re-normalize every stamped field (`spec`, `declared_scope`, `required_targets`, `targets_checked`, `targets_missing`, `targets_skipped`, `checked_count`, `coverage_status`, `truncated`) and report `SCOPE-COVERAGE-MISMATCH` when any differs; a `truncated` value other than `true` is `SCOPE-COVERAGE-INVALID`. A session exec reads `scope_coverage` from the top level or from `payload`, and removes it from `payload` before the engine runs. Receipts are hash-linked, sealed, and tamper-evident.

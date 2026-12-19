@@ -488,6 +488,17 @@ export async function refuseRuntimeGate(name, gate) {
 }
 
 export async function fraggateCall(args, registry, bySlug, env, request = null) {
+  // RIB-076: bind the caller's scope_coverage declaration for audit/check ops to this call's ledger rows.
+  const { runWithScopeCoverage, scopeCoverageFromArgs } = await import("../scope-coverage.js");
+  const declared = scopeCoverageFromArgs(args);
+  if (declared == null) return fraggateCallInner(args, registry, bySlug, env, request);
+  const a = args && typeof args === "object" ? args : {};
+  return runWithScopeCoverage(declared, { tool: "fraggate_call", op: a.op || a.verb || null }, () =>
+    fraggateCallInner(args, registry, bySlug, env, request),
+  );
+}
+
+async function fraggateCallInner(args, registry, bySlug, env, request = null) {
   // USER-SIGNIN-ARK-1.0 §4: the credential firewall runs before anything reads args.
   args = await arkFirewall(args);
   const { policyScreened, preExecScreen, runScreened } = await import("../x-reply-policy.js");
@@ -580,7 +591,12 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     });
   }
   env = attachWorkspace(env && typeof env === "object" ? env : {}, resolvedWorkspace.workspace);
-  const rawPayload = src.payload !== undefined ? src.payload : payloadWithoutMeta(src);
+  let rawPayload = src.payload !== undefined ? src.payload : payloadWithoutMeta(src);
+  // RIB-076: a payload-level coverage declaration is stamped on the receipt, not forwarded to the engine.
+  if (rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload) && "scope_coverage" in rawPayload) {
+    rawPayload = { ...rawPayload };
+    delete rawPayload.scope_coverage;
+  }
   // USER-SIGNIN-ARK-1.0: account ciphertext is opaque, strictly base64 and sha256-bound in ops.js. SweepGate
   // pattern checks (e.g. the "MZ" mark) hit random ciphertext ~1 in 30 appends, so the sweep sees a stand-in
   // for that one field; every other field is still swept. Non-base64 ct_b64 is swept as-is.
@@ -896,6 +912,8 @@ function payloadWithoutMeta(src) {
     "context_hash",
     "node_ids",
     "schema_hash",
+    // RIB-076: coverage declaration is stamped on the receipt, not forwarded to the engine.
+    "scope_coverage",
     ...WORKSPACE_SKIP_KEYS,
   ]);
   const out = {};
@@ -907,6 +925,14 @@ function payloadWithoutMeta(src) {
 }
 
 export async function namedDecisiongateCheck(args, env) {
+  // RIB-076: bind the caller's scope_coverage declaration to this check's ledger row.
+  const { runWithScopeCoverage, scopeCoverageFromArgs } = await import("../scope-coverage.js");
+  const declared = scopeCoverageFromArgs(args);
+  if (declared == null) return namedDecisiongateCheckInner(args, env);
+  return runWithScopeCoverage(declared, { tool: "decisiongate_check", op: "check" }, () => namedDecisiongateCheckInner(args, env));
+}
+
+async function namedDecisiongateCheckInner(args, env) {
   const payload = args && typeof args === "object" ? args : {};
   const out = await runNamedDoor({
     src: payload,
@@ -936,6 +962,14 @@ export async function namedDecisiongateCheck(args, env) {
 
 async function namedDecisiongateBody(payload, env) {
   const clean = stripServerMeta(payload);
+  // RIB-076: the coverage declaration is stamped on the ledger row, not sent to the engine.
+  if (clean && typeof clean === "object" && !Array.isArray(clean)) {
+    delete clean.scope_coverage;
+    if (clean.payload && typeof clean.payload === "object" && !Array.isArray(clean.payload) && "scope_coverage" in clean.payload) {
+      clean.payload = { ...clean.payload };
+      delete clean.payload.scope_coverage;
+    }
+  }
   const local = await executeLocal({
     slug: "decisiongate",
     op: "check",
