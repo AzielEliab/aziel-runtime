@@ -159,7 +159,7 @@ export async function composeLedgerEntry(record, { seq, prev, latticeTips = null
     at: (record && record.at) || new Date().toISOString(),
   };
   // Additive optional fields (2.0 additive-only): absent on old rows, so old hashes are unchanged.
-  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding", "risk_tier", "cost_incurring", "harness_fingerprint", "harness_stored", "harness_label", "mcp_pin_receipt"]) {
+  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding", "risk_tier", "cost_incurring", "harness_fingerprint", "harness_stored", "harness_label", "mcp_pin_receipt", "scope_coverage"]) {
     if (record && record[key] != null) body[key] = record[key];
   }
   if (latticeTips) {
@@ -292,6 +292,12 @@ export async function appendLedger(record, second = isolateLedger) {
     delete stamped.harness_label;
     await attachHarnessFingerprint(stamped, { harness_version: null });
     record = stamped;
+    // RIB-076: stamp scope_coverage only from the current audit/check call's declaration.
+    // A caller-planted record field is dropped. Rows without it keep their old hash.
+    delete record.scope_coverage;
+    const { currentScopeCoverage } = await import("../scope-coverage.js");
+    const coverage = currentScopeCoverage();
+    if (coverage) record.scope_coverage = coverage;
   }
   if (isLedgerSnapshot(second) && second !== isolateLedger) {
     return appendToSnapshot(record, second);
@@ -345,8 +351,11 @@ export async function verifyLedger(ledger = isolateLedger) {
   const { checkHarnessFingerprints, harnessAdvisorySummary } = await import("../harness-fingerprint.js");
   const harness_fingerprint = await checkHarnessFingerprints(rows);
   const harness_summary = harnessAdvisorySummary(harness_fingerprint);
+  // RIB-076: a passing audit/check row with vacuous coverage is flagged. Rows without scope_coverage are skipped.
+  const { checkScopeCoverage } = await import("../scope-coverage.js");
+  const scope_coverage = checkScopeCoverage(rows, { kind: "ledger" });
   return {
-    ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && intent_outcome.ok !== false && harness_fingerprint.ok !== false,
+    ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && intent_outcome.ok !== false && harness_fingerprint.ok !== false && scope_coverage.ok !== false,
     server_drift_status: server_drift.status,
     server_drift_note: server_drift.note,
     breaks,
@@ -360,5 +369,7 @@ export async function verifyLedger(ledger = isolateLedger) {
     intent_outcome,
     harness_fingerprint,
     ...harness_summary,
+    scope_coverage_status: scope_coverage.status,
+    scope_coverage,
   };
 }

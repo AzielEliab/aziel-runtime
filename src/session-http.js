@@ -852,6 +852,8 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
       ...contextFields(await contextOf(body)),
       ...server,
       ...(body && body.evidence && typeof body.evidence === "object" ? { evidence: body.evidence } : {}),
+      // RIB-076: the caller's coverage declaration. commitExec normalizes it and stamps audit/check ops only.
+      ...(body && body.scope_coverage !== undefined ? { scope_coverage: body.scope_coverage } : {}),
     }),
   });
   const commitBody = await commitRes.json();

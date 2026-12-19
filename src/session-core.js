@@ -197,9 +197,15 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "harness_fingerprint",
     "harness_stored",
     "harness_label",
+    "scope_coverage",
   ]) {
     delete rest[key];
   }
+  // RIB-076: runtime-normalized coverage, stamped by commitExec on audit/check exec receipts only.
+  const scopeCoverage =
+    event === "exec" && extra && extra.scope_coverage && typeof extra.scope_coverage === "object" && !Array.isArray(extra.scope_coverage)
+      ? extra.scope_coverage
+      : null;
   for (const key of Object.keys(rest)) rest[key] = redactValue(rest[key]);
   const { stripCaseVariantExtras } = await import("./harness-fingerprint.js");
   stripCaseVariantExtras(rest);
@@ -258,6 +264,7 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     ...epochFields,
     ...(buildAttest ? { build_attest: buildAttest } : {}),
   };
+  if (scopeCoverage) partial.scope_coverage = scopeCoverage;
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
   // model_id on the fingerprint is the harness self-report, not this extra.
   const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
@@ -399,6 +406,11 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { verifyIndependent } = await import("./independent-verify.js");
   const independent_verify = await verifyIndependent(receipts);
   for (const e of independent_verify.errors) errors.push({ seq: e.seq, error: e.code });
+  // RIB-076: a passing audit/check exec with vacuous coverage is flagged. Receipts without scope_coverage are skipped.
+  const { checkScopeCoverage } = await import("./scope-coverage.js");
+  const scope_coverage = checkScopeCoverage((receipts || []).filter(Boolean), { kind: "session" });
+  for (const e of scope_coverage.errors) errors.push({ seq: e.seq, error: e.error });
+  for (const f of scope_coverage.flags) errors.push({ seq: f.seq, error: f.flag });
   const hashPresent = (receipts || []).length > 0 && (receipts || []).every((r) => r && typeof r.hash === "string");
   return {
     ok: errors.length === 0,
@@ -417,6 +429,8 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     model_provenance,
     harness_fingerprint,
     ...harness_summary,
+    scope_coverage_status: scope_coverage.status,
+    scope_coverage,
     expect_spec,
     spec_stale,
     issuer_append,
@@ -1079,6 +1093,10 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
   // RIB-068: recompute the model stamp from the provider fields. A caller-supplied finding is dropped.
   const { MODEL_RECEIPT_FIELDS, modelStampOf, withSwapFinding } = await import("./model-provenance.js");
   const additiveInput = additive && typeof additive === "object" ? { ...additive } : additive;
+  // RIB-076: normalize the declared coverage; only audit/check ops are stamped.
+  const { sessionScopeCoverage } = await import("./scope-coverage.js");
+  const coverageStamp = sessionScopeCoverage(additive && typeof additive === "object" ? additive.scope_coverage : null, session.pending_intent);
+  if (additiveInput && typeof additiveInput === "object") delete additiveInput.scope_coverage;
   if (additiveInput && typeof additiveInput === "object") {
     for (const key of MODEL_RECEIPT_FIELDS) delete additiveInput[key];
   }
@@ -1125,6 +1143,7 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
     ...(session._pending_hook_tip ? { hook_tip: session._pending_hook_tip } : {}),
   }, nowIso, {
     ...additiveReceiptFields(additiveInput),
+    ...(coverageStamp ? { scope_coverage: coverageStamp } : {}),
     ...modelFields,
     ...toolScope,
     ...binding,
