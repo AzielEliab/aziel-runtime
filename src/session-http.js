@@ -612,6 +612,14 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
   let slug = String(body.slug || body.product || "").trim().toLowerCase();
   let op = String(body.op || "").trim();
   let payload = body.payload !== undefined ? body.payload : {};
+  // RIB-076: the coverage declaration may sit at the top level or inside payload (RECEIPT-SCHEMA §18).
+  // Read it before payload is routed or digested, and strip it from payload so it is never forwarded to the engine.
+  const { scopeCoverageFromArgs } = await import("./scope-coverage.js");
+  const declaredCoverage = scopeCoverageFromArgs(body);
+  if (payload && typeof payload === "object" && !Array.isArray(payload) && "scope_coverage" in payload) {
+    payload = { ...payload };
+    delete payload.scope_coverage;
+  }
   const routeQuestion = meshQuestionOf(body);
   if (!slug && routeQuestion) {
     const decision = routeMesh({
@@ -853,7 +861,7 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
       ...server,
       ...(body && body.evidence && typeof body.evidence === "object" ? { evidence: body.evidence } : {}),
       // RIB-076: the caller's coverage declaration. commitExec normalizes it and stamps audit/check ops only.
-      ...(body && body.scope_coverage !== undefined ? { scope_coverage: body.scope_coverage } : {}),
+      ...(declaredCoverage !== null && declaredCoverage !== undefined ? { scope_coverage: declaredCoverage } : {}),
     }),
   });
   const commitBody = await commitRes.json();

@@ -201,4 +201,154 @@ for (const key of ["targets_checked", "targets_missing", "coverage_status"]) {
 }
 n += 1;
 
+
+// --- AuditBot review fixes (P2, P3-1, P3-2, P3-3) ---
+import { SCOPE_COVERAGE_MISMATCH } from "../src/scope-coverage.js";
+
+async function rehashLedgerRow(rows, i) {
+  const { hash, idemp, ...body } = rows[i];
+  rows[i].hash = await sha256Hex(canonicalize(body));
+  return rows;
+}
+
+// P2: 70 required targets, only the first 64 checked -> truncated, partial, never complete
+{
+  const req = Array.from({ length: 70 }, (_, i) => "t" + i);
+  const first64 = req.slice(0, 64);
+  const unit = normalizeScopeCoverage({ required_targets: req, targets_checked: first64 });
+  assert.equal(unit.truncated, true);
+  assert.equal(unit.required_targets.length, 64);
+  assert.equal(unit.coverage_status, "partial");
+  assert.deepEqual(normalizeScopeCoverage(unit), unit, "truncated stamp must re-normalize to itself");
+  const zero = normalizeScopeCoverage({ required_targets: req, targets_checked: [] });
+  assert.equal(zero.truncated, true);
+  assert.equal(zero.coverage_status, "vacuous");
+  // exactly 64 distinct is not truncated; duplicates past 64 are not truncation
+  assert.equal("truncated" in normalizeScopeCoverage({ required_targets: first64, targets_checked: first64 }), false);
+  assert.equal(normalizeScopeCoverage({ required_targets: [...first64, ...first64, ...first64], targets_checked: first64 }).coverage_status, "complete");
+  // other lists over the cap, and over-long names (P3-6), are truncated too
+  assert.equal(normalizeScopeCoverage({ required_targets: ["a"], targets_checked: ["a"], targets_skipped: req }).truncated, true);
+  assert.equal(normalizeScopeCoverage({ required_targets: ["a"], targets_checked: ["a", ...req] }).truncated, true);
+  const long = "x".repeat(200);
+  const coll = normalizeScopeCoverage({ required_targets: [long + "A"], targets_checked: [long + "B"] });
+  assert.equal(coll.truncated, true);
+  assert.notEqual(coll.coverage_status, "complete");
+
+  const t = await ledgerRow({ required_targets: req, targets_checked: first64 });
+  const idx = t.rows.findIndex((r) => r.scope_coverage);
+  assert.ok(idx >= 0, "truncated declaration not stamped");
+  assert.equal(t.rows[idx].scope_coverage.truncated, true);
+  assert.equal(t.rows[idx].scope_coverage.coverage_status, "partial", "truncated required targets claimed complete");
+  assert.equal(t.verdict.ok, true, JSON.stringify(t.verdict.scope_coverage));
+  // rehashed tamper: coverage_status -> complete (truncated stays true)
+  {
+    const rows = clone(t.rows);
+    rows[idx].scope_coverage.coverage_status = "complete";
+    await rehashLedgerRow(rows, idx);
+    const v = await verifyLedger({ entries: rows });
+    assert.equal(v.ok, false, "truncated stamp tampered to complete passed verify");
+    assert.equal(v.scope_coverage.errors.some((e) => e.error === SCOPE_COVERAGE_MISMATCH), true, JSON.stringify(v.scope_coverage));
+  }
+  // rehashed tamper: drop truncated while keeping partial -> truncated comparison fails
+  {
+    const rows = clone(t.rows);
+    delete rows[idx].scope_coverage.truncated;
+    await rehashLedgerRow(rows, idx);
+    const v = await verifyLedger({ entries: rows });
+    assert.equal(v.ok, false, "dropped truncated not detected");
+    assert.equal(v.scope_coverage.errors.some((e) => e.error === SCOPE_COVERAGE_MISMATCH), true, JSON.stringify(v.scope_coverage));
+  }
+  const st = await sessionExec("check", { required_targets: req, targets_checked: first64 });
+  assert.equal(st.rec.scope_coverage.truncated, true);
+  assert.equal(st.rec.scope_coverage.coverage_status, "partial");
+  assert.equal(st.verdict.ok, true, JSON.stringify(st.verdict.errors));
+}
+n += 1;
+
+// P3-2: every normalized field is recomputed and compared (rehashed tampers)
+{
+  const base = await ledgerRow({ declared_scope: "checkout", required_targets: ["cart", "pay"], targets_checked: ["cart"], targets_skipped: ["pay"] });
+  const idx = base.rows.findIndex((r) => r.scope_coverage);
+  assert.ok(idx >= 0);
+  for (const [key, mutate] of [
+    ["spec", (sc) => { sc.spec = "AZRT-SCOPE-COVERAGE-0.9"; }],
+    // declared_scope / required_targets / targets_skipped are caller inputs: only a non-normalized
+    // form (or a change that alters the derived missing list / status) can be caught by recompute.
+    ["declared_scope", (sc) => { sc.declared_scope = "  checkout  "; }],
+    ["required_targets", (sc) => { sc.required_targets = ["cart", "pay", "ship"]; }],
+    ["required_targets-dup", (sc) => { sc.required_targets = ["cart", "pay", "pay"]; }],
+    ["targets_skipped", (sc) => { sc.targets_skipped = ["pay", "cart"]; }],
+    ["targets_skipped-dup", (sc) => { sc.targets_skipped = ["pay", "pay"]; }],
+  ]) {
+    const rows = clone(base.rows);
+    mutate(rows[idx].scope_coverage);
+    await rehashLedgerRow(rows, idx);
+    const v = await verifyLedger({ entries: rows });
+    assert.equal(v.scope_coverage.errors.some((e) => e.error === SCOPE_COVERAGE_MISMATCH || e.error === "SCOPE-COVERAGE-INVALID"), true, key + " tamper not detected: " + JSON.stringify(v.scope_coverage));
+  }
+  {
+    const full = await ledgerRow({ declared_scope: "checkout", required_targets: ["cart"], targets_checked: ["cart"] });
+    const fi = full.rows.findIndex((r) => r.scope_coverage);
+    assert.equal(full.rows[fi].scope_coverage.coverage_status, "complete");
+    const rows = clone(full.rows);
+    rows[fi].scope_coverage.truncated = true;
+    await rehashLedgerRow(rows, fi);
+    const v = await verifyLedger({ entries: rows });
+    assert.equal(v.scope_coverage.errors.some((e) => e.error === SCOPE_COVERAGE_MISMATCH), true, "planted truncated on complete not detected");
+  }
+  const honest = checkScopeCoverage(clone(base.rows), { kind: "ledger" });
+  assert.equal(honest.errors.length, 0, JSON.stringify(honest));
+}
+n += 1;
+
+// P3-3: an empty or undeclared scope_coverage object with 0 checked is vacuous, never complete
+{
+  for (const decl of [{}, { declared_scope: "" }, { declared_scope: 7 }, { declared_scope: "   " }, { targets_checked: [] }]) {
+    const u = normalizeScopeCoverage(decl);
+    assert.equal(u.checked_count, 0);
+    assert.equal(u.coverage_status, "vacuous", JSON.stringify(decl) + " -> " + u.coverage_status);
+  }
+  const e = await ledgerRow({});
+  const row = e.rows.find((r) => r.scope_coverage);
+  assert.ok(row, "empty declaration not stamped");
+  assert.equal(row.scope_coverage.coverage_status, "vacuous");
+  if (row.refused !== true && row.code === "FG-OK") assert.equal(e.verdict.ok, false, "empty-declaration pass not flagged");
+}
+n += 1;
+
+// P3-1: session HTTP exec reads payload.scope_coverage and strips it before the engine
+{
+  const { memorySessionNamespace } = await import("../src/session-do.js");
+  const handler = (await import("../src/index.js")).default.fetch;
+  const OPERATOR = "rib-076-test-operator-token";
+  const env = { RUNTIME_TOKEN: OPERATOR };
+  env.SESSION = memorySessionNamespace(env);
+  const post = async (path, body) => {
+    const res = await handler(new Request("https://aziel-runtime.example" + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", Authorization: "Bearer " + OPERATOR },
+      body: JSON.stringify(body),
+    }), env);
+    return { status: res.status, data: await res.json() };
+  };
+  const opened = await post("/v1/session/open", {});
+  const sid = opened.data.session.id;
+  const base = { statement: "Check the checkout page.", evidence: ["page loaded"], values: ["clarity"] };
+  const decl = { required_targets: ["cart", "checkout"], targets_checked: ["cart"] };
+  const plain = await post("/v1/session/" + sid + "/exec", { slug: "decisiongate", op: "check", confirm: true, payload: base });
+  const inPayload = await post("/v1/session/" + sid + "/exec", { slug: "decisiongate", op: "check", confirm: true, payload: { ...base, scope_coverage: decl } });
+  const topLevel = await post("/v1/session/" + sid + "/exec", { slug: "decisiongate", op: "check", confirm: true, payload: base, scope_coverage: decl });
+  assert.equal("scope_coverage" in plain.data.receipt, false, "legacy session exec gained scope_coverage");
+  assert.ok(inPayload.data.receipt.scope_coverage, "payload.scope_coverage not stamped on session exec: " + JSON.stringify(inPayload.data).slice(0, 300));
+  assert.equal(inPayload.data.receipt.scope_coverage.coverage_status, "partial");
+  assert.deepEqual(inPayload.data.receipt.scope_coverage, topLevel.data.receipt.scope_coverage);
+  const dg = (r) => r.data.receipt.payload.intent.payload_digest;
+  assert.equal(dg(inPayload), dg(plain), "payload.scope_coverage was forwarded to the engine / intent digest");
+  const list = await handler(new Request("https://aziel-runtime.example/v1/session/" + sid + "/receipts", { headers: { Authorization: "Bearer " + OPERATOR } }), env);
+  const ld = await list.json();
+  const v = await verifyChainStrict(ld.receipts);
+  assert.equal(v.ok, true, JSON.stringify(v.errors));
+}
+n += 1;
+
 console.log("verify-rib-076: " + n + " checks ok (RIB-076 / AZRT-SCOPE-COVERAGE-1.0; hash-linked; not LIVE)");
