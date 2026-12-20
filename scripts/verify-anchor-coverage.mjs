@@ -355,6 +355,52 @@ ok((await C.verifyOutsideLog(tampered)).code === "ANCHOR-MISMATCH");
   ok(onBody.coverage_live === true && onBody.live === true && onBody.mints === false);
   const api = await worker.fetch(new Request("https://aziel-runtime.example/openapi.json"), on);
   const spec = await api.json();
+
+// Follow-up coverage pins for surviving mutants in src/anchor-coverage.js.
+{
+  // Outside log lookup keys on chain AND seq: the same seq on another chain is a new entry, not a replay or clash.
+  const log = C.createOutsideAnchorLog();
+  const a = await log.append({ chain: "refusals", seq: 1, h: H("ab"), at: "t0" });
+  const b = await log.append({ chain: "acts", seq: 1, h: H("cd"), at: "t0" });
+  ok(a.ok && a.written === true);
+  ok(b.ok === true && b.written === true && b.replayed !== true && b.chain === "acts" && log.list().length === 2, "same seq on another chain is a separate entry");
+  const bAgain = await log.append({ chain: "acts", seq: 1, h: H("cd"), at: "t0" });
+  ok(bAgain.replayed === true && log.list().length === 2);
+  const bClash = await log.append({ chain: "acts", seq: 1, h: H("ef"), at: "t0" });
+  ok(bClash.ok === false && bClash.code === "ANCHOR-MISMATCH" && log.list()[1].h === H("cd"));
+  ok((await C.verifyOutsideLog(log.list())).ok === true);
+
+  // Input validation refuses when any one condition fails.
+  for (const bad of [{ seq: 0, h: H("ab") }, { seq: 1.5, h: H("ab") }, { seq: 2, h: 12 }, { seq: 2, h: "zz" }, { seq: 2, h: H("ab").toUpperCase() }, { seq: -3, h: H("ab") }]) {
+    const r = await log.append({ chain: "refusals", ...bad });
+    ok(r.ok === false && r.code === "ANCHOR-BAD-QUERY" && r.written === false, "bad append refused " + JSON.stringify(bad));
+  }
+  ok(log.list().length === 2);
+
+  // verifyOutsideLog: a wrong n with a correct prev, and a correct n with a wrong prev, are both order breaks.
+  const base = log.list();
+  const wrongN = JSON.parse(JSON.stringify(base));
+  wrongN[1].n = 7;
+  ok((await C.verifyOutsideLog(wrongN)).code === "ANCHOR-ORDER-BREAK", "wrong n alone is ANCHOR-ORDER-BREAK");
+  const wrongPrev = JSON.parse(JSON.stringify(base));
+  wrongPrev[1].prev = H("99");
+  ok((await C.verifyOutsideLog(wrongPrev)).code === "ANCHOR-ORDER-BREAK", "wrong prev alone is ANCHOR-ORDER-BREAK");
+
+  // publishRefusalHead: a log clash is refused as ANCHOR-MISMATCH; a pending result is not reported as a clash.
+  const clashLog = C.createOutsideAnchorLog();
+  await clashLog.append({ chain: "refusals", seq: 5, h: H("ab"), at: "t0" });
+  const refused = await C.publishRefusalHead({ seq: 5, h: H("cd"), at: "t1", log: clashLog });
+  ok(refused.status === "refused" && refused.code === "ANCHOR-MISMATCH" && refused.in_log === false && refused.kept === H("ab"), "clash is refused");
+  const pendingLog = { append: async () => ({ ok: false, code: "ANCHOR-PENDING" }) };
+  const pend = await C.publishRefusalHead({ seq: 6, h: H("cd"), at: "t1", log: pendingLog });
+  ok(pend.code === "ANCHOR-PENDING" && pend.status !== "refused", "a non-mismatch failure stays ANCHOR-PENDING");
+  const throwLog = { append: async () => { throw new Error("down"); } };
+  const thrown = await C.publishRefusalHead({ seq: 7, h: H("cd"), at: "t1", log: throwLog });
+  ok(thrown.code === "ANCHOR-PENDING" && thrown.status !== "refused");
+  const okLog = C.createOutsideAnchorLog();
+  const good = await C.publishRefusalHead({ seq: 8, h: H("cd"), at: "t1", log: okLog });
+  ok(good.status === "anchored" && good.code === "ANCHOR-OK" && good.in_log === true);
+}
   ok(spec.paths["/v1/anchor/coverage"] && spec.paths["/v1/anchor/coverage"].get);
   C.setOutsideAnchorLog(null);
 }

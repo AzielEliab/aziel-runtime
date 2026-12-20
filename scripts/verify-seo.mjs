@@ -400,7 +400,7 @@ assert.equal(identity.tip_hold.version_id, null);
 assert.equal(identity.tip_hold.invented, false);
 assert.doesNotMatch(JSON.stringify(identity.tip_hold), /16b543b5|21b64dc5/);
 assert.notEqual(identity.tip_hold.match, "live Softwares");
-assert.doesNotMatch(JSON.stringify(identity.tip_hold), /Tip hold matches live Softwares/);
+assert.doesNotMatch(JSON.stringify(identity.tip_hold), /Tip hold matches live Softwares/i);
 assert.equal(identity.indexnow, false);
 assert.equal(identity.dns, false);
 assert.equal(identity.search_console, false);
@@ -688,8 +688,8 @@ assert.equal(cite.search_association.tip_hold.live, undefined);
 assert.equal(cite.search_association.tip_hold.match, "absent");
 assert.equal(cite.search_association.tip_hold.git_sha, null);
 assert.equal(cite.search_association.tip_hold.invented, false);
-assert.doesNotMatch(JSON.stringify(cite), /canonical hubs are immutable while up|on the dual lattice|16b543b5961f03813076e38ff19d883d46845c48|21b64dc5-6f0f-4f60-9009-5d4da59a1683/);
-assert.doesNotMatch(llms, /canonical hubs are immutable while up|on the dual lattice/);
+assert.doesNotMatch(JSON.stringify(cite), /canonical hubs are immutable while up|on the dual lattice|16b543b5961f03813076e38ff19d883d46845c48|21b64dc5-6f0f-4f60-9009-5d4da59a1683/i);
+assert.doesNotMatch(llms, /canonical hubs are immutable while up|on the dual lattice/i);
 assert.match(llms, /tamper-evident \(hash-linked\) while up/);
 {
   const absent = searchAssociationTipHold({});
@@ -745,7 +745,7 @@ assert.match(llms, /tamper-evident \(hash-linked\) while up/);
   assert.equal(stamped.git_sha, "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed");
   assert.equal(stamped.version_id, "11111111-2222-4333-8444-555555555555");
   assert.equal(stamped.invented, false);
-  assert.doesNotMatch(stamped.note, /live Softwares/);
+  assert.doesNotMatch(stamped.note, /live Softwares/i);
   const served = await (await handler(new Request(origin + "/cite.json"), {
     GIT_SHA: "dc2ea9af4cf7b0dd9bb17a064f63228c5464aaed",
     CF_VERSION_METADATA: { id: "11111111-2222-4333-8444-555555555555" },
@@ -764,8 +764,8 @@ assert.match(llms, /tamper-evident \(hash-linked\) while up/);
   const robotsStamped = await (await handler(new Request(origin + "/robots.txt"), stampEnv)).text();
   assert.match(llmsStamped, holdLine);
   assert.match(robotsStamped, holdLine);
-  assert.doesNotMatch(llmsStamped, /Tip hold matches live Softwares|Tip hold matches this deploy stamp/);
-  assert.doesNotMatch(robotsStamped, /Tip hold matches live Softwares|Tip hold matches this deploy stamp/);
+  assert.doesNotMatch(llmsStamped, /Tip hold matches live Softwares|Tip hold matches this deploy stamp/i);
+  assert.doesNotMatch(robotsStamped, /Tip hold matches live Softwares|Tip hold matches this deploy stamp/i);
   const identStamped = await (await handler(new Request(origin + "/runtime/identity.jsonld"), stampEnv)).json();
   assert.equal(identStamped.tip_hold.shape_checked, true);
   assert.equal(identStamped.tip_hold.match, "shape_checked");
@@ -1444,9 +1444,9 @@ assert.match(openapi.paths["/cite.json"].get.summary, /@AzielEliab/);
 assert.match(openapi.paths["/person.jsonld"].get.summary, /What Aziel Eliab does \/ why/);
 assert.match(openapi.paths["/who-is"].get.summary, /hubs \+ GitHub \+ Glama/);
 assert.match(openapi.paths["/runtime/identity.jsonld"].get.summary, /shape_checked/);
-assert.doesNotMatch(openapi.paths["/runtime/identity.jsonld"].get.summary, /Tip hold matches live Softwares/);
+assert.doesNotMatch(openapi.paths["/runtime/identity.jsonld"].get.summary, /Tip hold matches live Softwares/i);
 assert.match(openapi.paths["/runtime/graph.jsonld"].get.summary, /shape_checked/);
-assert.doesNotMatch(openapi.paths["/runtime/graph.jsonld"].get.summary, /Tip hold matches live Softwares/);
+assert.doesNotMatch(openapi.paths["/runtime/graph.jsonld"].get.summary, /Tip hold matches live Softwares/i);
 assert.doesNotMatch(openapi.info.description, /Import this file in ChatGPT GPT Actions, Grok custom tools, or Venice HTTP tools/);
 assert.match(openapi.components.securitySchemes.RuntimeToken.description, /Claude, Cursor, Glama/);
 
