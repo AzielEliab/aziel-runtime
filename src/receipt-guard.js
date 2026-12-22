@@ -711,6 +711,23 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   let out;
   let scopeDecision = null;
   let inputCheck = null;
+  // RIB-078: delegated tokens are checked at the MCP door before execution.
+  const { checkDelegatedCall, runWithDelegatedBinding } = await import("./delegated-sid.js");
+  const delegated = await checkDelegatedCall({ request, env: runtimeEnv });
+  // RIB-059: snapshot the authorization in force for this call (ids + hashes only).
+  const { snapshotAuthz, runWithAuthzSnapshot } = await import("./authz-snapshot.js");
+  const { effectiveScope } = await import("./tool-scope.js");
+  const who = effectiveScope(request, runtimeEnv);
+  const authzSnap = await snapshotAuthz({
+    request,
+    env: runtimeEnv,
+    decision: delegated.ok === false ? "deny" : "allow",
+    extra: {
+      tool_scope: who && who.scope,
+      caller_scope: who && who.scope,
+      skill_revision: delegated.binding && delegated.binding.skill_revision,
+    },
+  });
   if (!drift) {
     try {
       inputCheck = await obs.validateToolInvocation({ name, args: src, phase: "input" });
@@ -752,7 +769,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       });
     }
   }
-  if (drift) {
+  if (delegated.ok === false) {
+    out = { status: delegated.status || 403, text: JSON.stringify(delegated.envelope, null, 2), envelope: { ...delegated.envelope } };
+  } else if (drift) {
     out = { status: 409, text: JSON.stringify(drift, null, 2), envelope: { ...drift } };
   } else if (argElevation && argElevation.unreadable) {
     const body = unreadAbort(obs, "input", false);
@@ -772,7 +791,7 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   } else if (inputCheck && inputCheck.ok === false) {
       out = { status: inputCheck.status || 400, text: JSON.stringify(inputCheck), envelope: inputCheck };
     } else {
-      const invoke = () => runWithCallMeta(meta, () => call());
+      const invoke = () => runWithCallMeta(meta, () => runWithAuthzSnapshot(authzSnap, () => runWithDelegatedBinding(delegated.binding, () => call())));
       const { runScreened } = await import("./x-reply-policy.js");
       out = policyScreen.engaged ? await runScreened(invoke) : await invoke();
       if (policyScreen.engaged && policyScreen.attribution) attachToResult(out, "attribution", policyScreen.attribution);
@@ -834,6 +853,11 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   // touch and tool_error still run below.
   const previewOnly = String(name || "") === "fraggate_preview";
   let code = refusalCodeOf(env, out);
+  // RIB-078: SESSION_REVOKED and DELEGATED_TOKEN_MISSING_SID use underscores, which refusalCodeOf
+  // does not treat as a stable code. Seal those refusals anyway.
+  if (!code && env && (env.code === "SESSION_REVOKED" || env.code === "DELEGATED_TOKEN_MISSING_SID" || env.code === "DELEGATED_TOKEN_INVALID")) {
+    code = env.code;
+  }
   // RIB-018 addendum: an op that refuses inside an accepted door envelope (e.g. memory lattice-learn
   // LATTICE-LEARN-BAD-CHAIN: envelope FG-OK, result ok:false, fail_closed / written:false) is a refusal too.
   const inner = !code ? innerOpRefusal(env) : null;
@@ -848,7 +872,10 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
     const requestedTool = scopeDecision && typeof scopeDecision.requested_tool === "string" && scopeDecision.requested_tool
       ? scopeDecision.requested_tool
       : (env && typeof env.requested_tool === "string" ? env.requested_tool : null);
-    const receipt = alreadySealed || await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...scopeExtra, ...(requestedTool ? { requested_tool: requestedTool } : {}), ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
+    const { authzReceiptFields } = await import("./authz-snapshot.js");
+    const { delegatedReceiptFields } = await import("./delegated-sid.js");
+    const denySnap = { ...authzSnap, authz_decision: "deny" };
+    const receipt = alreadySealed || await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...scopeExtra, ...authzReceiptFields(denySnap), ...delegatedReceiptFields(delegated.binding), ...(delegated.envelope && delegated.envelope.session_binding_digest ? { session_binding_digest: delegated.envelope.session_binding_digest } : {}), ...(requestedTool ? { requested_tool: requestedTool } : {}), ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
     if (receipt && receipt.requested_tool_sha256) {
       attachToResult(out, "requested_tool_sha256", receipt.requested_tool_sha256);
     }
@@ -899,6 +926,15 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
     attachToResult(out, "risk_tier", scopeStamp.risk_tier);
     attachToResult(out, "cost_incurring", scopeStamp.cost_incurring);
   }
+  // RIB-059 / RIB-078: hashes and ids only. Raw tokens never attach.
+  const { authzReceiptFields } = await import("./authz-snapshot.js");
+  const { delegatedReceiptFields } = await import("./delegated-sid.js");
+  const stampedAuthz = authzReceiptFields({
+    ...authzSnap,
+    authz_decision: (envelopeOf(out) && envelopeOf(out).ok === false) || (out && Number(out.status) >= 400) ? "deny" : "allow",
+  });
+  for (const [k, v] of Object.entries(stampedAuthz)) attachToResult(out, k, v);
+  for (const [k, v] of Object.entries(delegatedReceiptFields(delegated.binding))) attachToResult(out, k, v);
   return out;
 }
 
