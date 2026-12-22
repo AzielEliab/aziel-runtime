@@ -304,6 +304,7 @@ export async function appendLedger(record, second = isolateLedger) {
     delete record.effective_scopes_hash;
     delete record.authz_decision;
     delete record.session_binding_digest;
+    delete record.agent_id;
     delete record.grantor_id;
     delete record.grant_snapshot_hash;
     const { currentAuthzSnapshot, authzReceiptFields } = await import("../authz-snapshot.js");

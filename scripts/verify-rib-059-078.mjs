@@ -16,9 +16,13 @@ import {
   SESSION_REVOKED,
   backchannelLogout,
   mintDelegatedToken,
+  memoryDelegatedSidStore,
+  bindDelegatedSidStore,
   resetDelegatedSidState,
+  reloadDelegatedSidRegistry,
   sessionBindingDigest,
   verifyRevocationLog,
+  SID_STORE_UNAVAILABLE,
 } from "../src/delegated-sid.js";
 import {
   applyOpen,
@@ -151,9 +155,13 @@ async function fresh() {
   }
   const sc = (r) => r.result.structuredContent || JSON.parse(r.result.content[0].text);
 
+  const sidStore = memoryDelegatedSidStore();
+  bindDelegatedSidStore(sidStore);
+  env.__delegated_sid_store = sidStore;
+
   // Non-delegated caller stays backward compatible.
   const plain = sc(await mcp({}));
-  assert.equal(plain.ok !== false || plain.code === "FG-OK" || Array.isArray(plain.products) || plain.door === "fraggate" || true, true);
+  assert.equal(plain.ok !== false || plain.code === "FG-OK" || Array.isArray(plain.products) || plain.door === "fraggate", true);
   n++;
 
   const sid = "delegsid01";
@@ -175,7 +183,7 @@ async function fresh() {
   n++;
 
   // (b) back-channel logout, next call refused SESSION_REVOKED with sealed receipt.
-  const logged = await backchannelLogout({ session_id: sid, reason: "backchannel_logout", at: T });
+  const logged = await backchannelLogout({ session_id: sid, reason: "backchannel_logout", at: T, env });
   assert.equal(logged.ok, true);
   assert.equal((await verifyRevocationLog()).ok, true);
   const revoked = sc(await mcp({}, { "X-Aziel-Delegated-Token": token }));
@@ -217,6 +225,116 @@ async function fresh() {
   // Default (non-strict) still accepts a delegated token without sid.
   const loose = sc(await mcp({}, { "X-Aziel-Delegated-Token": missing }));
   assert.notEqual(loose.code, DELEGATED_TOKEN_MISSING_SID);
+  n++;
+}
+
+// (a) HTTP session door: mid-session policy/skill_revision updates later receipts.
+{
+  const handler = (await import("../src/index.js")).default.fetch;
+  const OPERATOR = SECRET;
+  const env = { RUNTIME_TOKEN: OPERATOR };
+  env.SESSION = memorySessionNamespace(env);
+  const post = async (path, body) => {
+    const res = await handler(new Request("https://aziel-runtime.example" + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", Authorization: "Bearer " + OPERATOR },
+      body: JSON.stringify(body),
+    }), env);
+    return { status: res.status, data: await res.json() };
+  };
+  const opened = await post("/v1/session/open", {});
+  const sid = opened.data.session.id;
+  const first = await post("/v1/session/" + sid + "/exec", { slug: "foldlock", op: "health", confirm: true, payload: {} });
+  assert.equal(first.data.receipt.skill_revision, "runtime-default");
+  const hash1 = first.data.receipt.effective_scopes_hash;
+  const policy = await post("/v1/session/" + sid + "/policy", { allow_slugs: ["foldlock"], skill_revision: "skill-rev-http" });
+  assert.equal(policy.status, 200, JSON.stringify(policy.data).slice(0, 300));
+  const second = await post("/v1/session/" + sid + "/exec", { slug: "foldlock", op: "health", confirm: true, payload: {} });
+  assert.equal(second.data.receipt.skill_revision, "skill-rev-http");
+  assert.notEqual(second.data.receipt.effective_scopes_hash, hash1);
+  n++;
+}
+
+// (b) durable revocation survives isolate reload; missing store fails closed.
+{
+  resetDelegatedSidState();
+  bindDelegatedSidStore(null);
+  const unbound = await backchannelLogout({ session_id: "delegsid99", reason: "x" });
+  assert.equal(unbound.ok, false);
+  assert.equal(unbound.sealed, false);
+  assert.equal(unbound.code, SID_STORE_UNAVAILABLE);
+  const store = memoryDelegatedSidStore();
+  bindDelegatedSidStore(store);
+  const logged = await backchannelLogout({ session_id: "delegsid99", reason: "reload", at: T });
+  assert.equal(logged.sealed, true);
+  resetDelegatedSidState();
+  const reloaded = await reloadDelegatedSidRegistry();
+  assert.equal(reloaded.ok, true);
+  const { isSessionRevoked } = await import("../src/delegated-sid.js");
+  assert.equal(isSessionRevoked("delegsid99"), true);
+  bindDelegatedSidStore({
+    async get() { throw new Error("unreadable"); },
+    async put() { throw new Error("unreadable"); },
+  });
+  const bad = await backchannelLogout({ session_id: "delegsid98", reason: "x" });
+  assert.equal(bad.sealed, false);
+  n++;
+}
+
+// (c) 25 concurrent logouts keep a verifying hash-linked log.
+{
+  resetDelegatedSidState();
+  bindDelegatedSidStore(memoryDelegatedSidStore());
+  const jobs = [];
+  for (let i = 0; i < 25; i++) {
+    jobs.push(backchannelLogout({ session_id: "concursid" + String(i).padStart(2, "0"), reason: "concurrent", at: T }));
+  }
+  const outs = await Promise.all(jobs);
+  assert.equal(outs.every((o) => o.ok && o.sealed), true);
+  const v = await verifyRevocationLog();
+  assert.equal(v.ok, true, JSON.stringify(v));
+  assert.equal(v.count, 25);
+  n++;
+}
+
+// (d) two revoked sids in the same minute seal distinct refusal receipts.
+{
+  resetDelegatedSidState();
+  const store = memoryDelegatedSidStore();
+  bindDelegatedSidStore(store);
+  const handler = (await import("../src/index.js")).default.fetch;
+  const env = {
+    SESSION: memorySessionNamespace({}),
+    CHAINLOCK: memoryChainWriterNamespace({}),
+    RUNTIME_TOKEN: SECRET,
+    __delegated_sid_store: store,
+  };
+  async function mcp(token) {
+    const res = await handler(
+      new Request("https://aziel-runtime.example/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Aziel-Delegated-Token": token },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "fraggate_list", arguments: {} } }),
+      }),
+      env,
+    );
+    const body = await res.json();
+    return body.result.structuredContent || JSON.parse(body.result.content[0].text);
+  }
+  const sidA = "revokeaaa1";
+  const sidB = "revokebbb2";
+  const tokA = await mintDelegatedToken({ sid: sidA, agent_id: "agent.aaa" }, SECRET);
+  const tokB = await mintDelegatedToken({ sid: sidB, agent_id: "agent.bbb" }, SECRET);
+  await backchannelLogout({ session_id: sidA, reason: "a", at: T, env });
+  await backchannelLogout({ session_id: sidB, reason: "b", at: T, env });
+  const a = await mcp(tokA);
+  const b = await mcp(tokB);
+  assert.equal(a.code, SESSION_REVOKED);
+  assert.equal(b.code, SESSION_REVOKED);
+  assert.ok(a.refusal_receipt && b.refusal_receipt);
+  assert.notEqual(a.refusal_receipt.hash || a.refusal_receipt.h, b.refusal_receipt.hash || b.refusal_receipt.h);
+  assert.equal(a.session_binding_digest, await sessionBindingDigest(sidA));
+  assert.equal(b.session_binding_digest, await sessionBindingDigest(sidB));
   n++;
 }
 

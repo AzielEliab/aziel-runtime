@@ -5127,6 +5127,7 @@ async function handleRequest(request, env, ctx) {
         session_id: body && (body.session_id || body.sid),
         reason: body && body.reason,
         at: body && body.at,
+        env,
       });
       return json({ ...out, live: false, spec: "AZRT-DELEGATED-SID-1.0" }, out.ok ? 200 : 400);
     }

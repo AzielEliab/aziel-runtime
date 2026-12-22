@@ -315,7 +315,7 @@ export async function sealRefusal(store, { code, tool, slug, op, args, goal, pri
   // (RIB-018 goal links need one row per goal), so MCP_SEAL_CAP_PER_MIN is the hard per-isolate bound.
   const keyParts = trustedNames
     ? { code, tool, slug, op, digest, goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket }
-    : { code, tool, slug: b.slug || "other", op: b.op || "other", goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket, v: boundTool ? 3 : 2, ...(boundTool ? { requested_tool_sha256: boundTool.requested_tool_sha256 } : {}) };
+    : { code, tool, slug: b.slug || "other", op: b.op || "other", goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket, v: boundTool ? 3 : 2, ...(boundTool ? { requested_tool_sha256: boundTool.requested_tool_sha256 } : {}), ...(extras && extras.session_binding_digest ? { session_binding_digest: extras.session_binding_digest } : {}), ...(extras && extras.agent_id ? { agent_id: extras.agent_id } : {}) };
   const input = {
     c: REFUSAL_CHAIN,
     k: "refusal",
@@ -718,14 +718,35 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   const { snapshotAuthz, runWithAuthzSnapshot } = await import("./authz-snapshot.js");
   const { effectiveScope } = await import("./tool-scope.js");
   const who = effectiveScope(request, runtimeEnv);
+  let liveSession = null;
+  const sessionId = src.session_id || src.sessionId || src.id || null;
+  if (sessionId && runtimeEnv && runtimeEnv.SESSION) {
+    try {
+      const ns = runtimeEnv.SESSION;
+      const stub = typeof ns.getByName === "function" ? ns.getByName(String(sessionId)) : ns.get(ns.idFromName(String(sessionId)));
+      if (stub && typeof stub.load === "function") liveSession = await stub.load();
+      else if (stub && typeof stub.fetch === "function") {
+        const loaded = await stub.fetch(new Request("https://session.internal/load"));
+        if (loaded && loaded.ok) {
+          const body = await loaded.json();
+          liveSession = body && (body.session || body);
+        }
+      }
+    } catch {
+      liveSession = null;
+    }
+  }
   const authzSnap = await snapshotAuthz({
+    session: liveSession,
     request,
     env: runtimeEnv,
     decision: delegated.ok === false ? "deny" : "allow",
     extra: {
       tool_scope: who && who.scope,
       caller_scope: who && who.scope,
-      skill_revision: delegated.binding && delegated.binding.skill_revision,
+      skill_revision: (liveSession && liveSession.policy && liveSession.policy.skill_revision)
+        || (delegated.binding && delegated.binding.skill_revision),
+      delegated_scopes: delegated.binding && delegated.binding.scopes,
     },
   });
   if (!drift) {

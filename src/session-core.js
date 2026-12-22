@@ -278,12 +278,21 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     const { snapshotAuthz, authzReceiptFields, currentAuthzSnapshot } = await import("./authz-snapshot.js");
     const pending = currentAuthzSnapshot();
     const decision = event === "refused" ? "deny" : (pending && pending.authz_decision) || "allow";
-    const snap = pending && pending.skill_hash
-      ? { ...pending, authz_decision: decision }
-      : await snapshotAuthz({ session, decision });
-    Object.assign(partial, authzReceiptFields(snap));
     const { currentDelegatedBinding, delegatedReceiptFields } = await import("./delegated-sid.js");
-    Object.assign(partial, delegatedReceiptFields(currentDelegatedBinding()));
+    const binding = currentDelegatedBinding();
+    // Live session policy and skill_revision win over a door snapshot built without the session.
+    const snap = await snapshotAuthz({
+      session,
+      decision,
+      extra: {
+        tool_scope: pending && pending.tool_scope,
+        caller_scope: pending && pending.caller_scope,
+        skill_revision: (session && session.policy && session.policy.skill_revision) || (session && session.skill_revision) || (binding && binding.skill_revision) || (pending && pending.skill_revision),
+        delegated_scopes: binding && Array.isArray(binding.scopes) ? binding.scopes : pending && pending.delegated_scopes,
+      },
+    });
+    Object.assign(partial, authzReceiptFields(snap));
+    Object.assign(partial, delegatedReceiptFields(binding));
   }
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
   // model_id on the fingerprint is the harness self-report, not this extra.

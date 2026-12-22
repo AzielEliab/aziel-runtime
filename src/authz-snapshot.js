@@ -80,6 +80,9 @@ export function scopesInForce({ session = null, request = null, env = null, extr
     // Scope names only. The presented token is never copied.
     scopes.caller_scope = extra && extra.caller_scope ? String(extra.caller_scope) : scopes.tool_scope;
   }
+  if (extra && Array.isArray(extra.delegated_scopes)) {
+    scopes.delegated_scopes = sortedUnique(extra.delegated_scopes);
+  }
   return redactAuthzMaterial(scopes);
 }
 
@@ -117,13 +120,13 @@ export async function snapshotAuthz({
   const skill_revision = skillRevisionOf(session, extra);
   const skill_hash = await skillHashOf(session, extra);
   const effective_scopes_hash = await effectiveScopesHashOf(scopes);
-  return {
+  return Object.freeze({
     spec: AUTHZ_SNAPSHOT_SPEC,
     skill_revision,
     skill_hash,
     effective_scopes_hash,
     authz_decision,
-  };
+  });
 }
 
 export function runWithAuthzSnapshot(snapshot, fn) {
