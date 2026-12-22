@@ -732,6 +732,16 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   }
   const argElevation = selfSuppliedElevation(src);
   const argAllowed = argElevation ? await elevationAllowed(argElevation, request, runtimeEnv) : false;
+  // RIB-062: harness-side check for high-impact MCP writes. Skip flags refuse CONTROL-BYPASSED.
+  const { harnessPreExecCheck } = await import("./harness-controls.js");
+  const harnessGate = harnessPreExecCheck({
+    args: src,
+    env: runtimeEnv,
+    name,
+    slug: src.slug || src.name,
+    op: src.op,
+    payload: src.payload != null ? src.payload : src,
+  });
   const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
   const { scopeMutantSkips } = await import("./production.js");
   if (!drift && !(argElevation && (argElevation.unreadable || !argAllowed))) {
@@ -752,7 +762,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       });
     }
   }
-  if (drift) {
+  if (harnessGate && harnessGate.ok === false) {
+    out = { status: harnessGate.status || 403, text: JSON.stringify(harnessGate, null, 2), envelope: { ...harnessGate, ok: false } };
+  } else if (drift) {
     out = { status: 409, text: JSON.stringify(drift, null, 2), envelope: { ...drift } };
   } else if (argElevation && argElevation.unreadable) {
     const body = unreadAbort(obs, "input", false);
@@ -834,6 +846,9 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   // touch and tool_error still run below.
   const previewOnly = String(name || "") === "fraggate_preview";
   let code = refusalCodeOf(env, out);
+  if (!code && env && (env.code === "CONTROL-BYPASSED" || env.code === "SECRET-SCAN-REFUSED" || env.code === "CAP-LOG-UNREADABLE" || env.code === "CAP-LOG-CORRUPT")) {
+    code = env.code;
+  }
   // RIB-018 addendum: an op that refuses inside an accepted door envelope (e.g. memory lattice-learn
   // LATTICE-LEARN-BAD-CHAIN: envelope FG-OK, result ok:false, fail_closed / written:false) is a refusal too.
   const inner = !code ? innerOpRefusal(env) : null;

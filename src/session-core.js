@@ -198,6 +198,7 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "harness_stored",
     "harness_label",
     "scope_coverage",
+    "cap_journal",
   ]) {
     delete rest[key];
   }
@@ -265,6 +266,10 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     ...(buildAttest ? { build_attest: buildAttest } : {}),
   };
   if (scopeCoverage) partial.scope_coverage = scopeCoverage;
+  // RIB-061: cap journal is rebuilt from these sealed stamps after a restart.
+  if ((event === "exec" || event === "refused") && extra && extra.cap_journal) {
+    partial.cap_journal = extra.cap_journal;
+  }
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
   // model_id on the fingerprint is the harness self-report, not this extra.
   const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
@@ -854,6 +859,8 @@ async function sealSessionRefusal(session, err, { slug, op, payloadText, payload
   const { boundedSlugOp } = await import("./receipt-guard.js");
   const b = await boundedSlugOp(String(slug || "").trim().toLowerCase() || null, String(op || "").trim() || null);
   const attribution = (err && err.extra && err.extra.attribution) || (session && session._pending_attribution) || null;
+  const { capJournalStamp } = await import("./log-caps.js");
+  const capJournal = capJournalStamp(session);
   const receipt = await appendReceipt(session, "refused", {
     refusal: {
       spec: SESSION_REFUSAL_SPEC,
@@ -871,6 +878,7 @@ async function sealSessionRefusal(session, err, { slug, op, payloadText, payload
   }, nowIso, {
     attempt_link: { outcome: "failed" },
     ...(audit ? { audit_status: audit.audit_status, ...(audit.audit_path ? { audit_path: audit.audit_path } : {}) } : {}),
+    ...(capJournal ? { cap_journal: capJournal } : {}),
   });
   session.updated_at = nowIso;
   return receipt;
@@ -900,6 +908,35 @@ async function recordIntentInner(session, args, nowIso) {
   const src = args && typeof args === "object" ? args : {};
   session._pending_attribution = null;
   session._pending_hook_tip = null;
+  // RIB-062: harness-side controls for high-impact writes. Client skip flags cannot land the write.
+  const { harnessPreExecCheck } = await import("./harness-controls.js");
+  const harness = harnessPreExecCheck({
+    args: src,
+    slug: src.slug,
+    op: src.op,
+    name: "runtime_session_exec",
+    payload: src.payload,
+  });
+  if (!harness.ok) {
+    throw sessionError(harness.status || 403, harness.code, harness.message, {
+      executed: false,
+      written: false,
+      spec: harness.spec,
+    });
+  }
+  // RIB-061: remaining quota and cooldowns come from the sealed log, not memory.
+  const { assertCapsAllowExec, capsConfigured } = await import("./log-caps.js");
+  if (capsConfigured(session)) {
+    const caps = await assertCapsAllowExec(session, nowIso);
+    if (!caps.ok) {
+      throw sessionError(409, caps.code, "Cap state could not be rebuilt from the sealed log, or the remaining quota is exhausted. Nothing ran.", {
+        executed: false,
+        written: false,
+        spec: caps.spec,
+        remaining: caps.remaining ?? null,
+      });
+    }
+  }
   if (session.policy && session.policy.write_ahead_limit && !session._limit_journal) {
     const { createLimitJournal } = await import("./x-reply-policy.js");
     session._limit_journal = createLimitJournal();
@@ -1158,6 +1195,9 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
     },
     ...(session.pending_intent && session.pending_intent.writer_id ? { writer_id: session.pending_intent.writer_id } : {}),
     ...(attestFromRequest ? { attestFromRequest: true, witnessedAttest } : {}),
+    ...((await (await import("./log-caps.js")).capJournalStamp(session))
+      ? { cap_journal: (await import("./log-caps.js")).capJournalStamp(session) }
+      : {}),
   });
   session.pending_intent = null;
   return receipt;
