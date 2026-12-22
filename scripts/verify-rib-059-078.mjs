@@ -23,6 +23,7 @@ import {
   sessionBindingDigest,
   verifyRevocationLog,
   SID_STORE_UNAVAILABLE,
+  isSessionRevoked,
 } from "../src/delegated-sid.js";
 import {
   applyOpen,
@@ -271,7 +272,7 @@ async function fresh() {
   const reloaded = await reloadDelegatedSidRegistry();
   assert.equal(reloaded.ok, true);
   const { isSessionRevoked } = await import("../src/delegated-sid.js");
-  assert.equal(isSessionRevoked("delegsid99"), true);
+  assert.equal(await isSessionRevoked("delegsid99"), true);
   bindDelegatedSidStore({
     async get() { throw new Error("unreadable"); },
     async put() { throw new Error("unreadable"); },
@@ -335,6 +336,136 @@ async function fresh() {
   assert.notEqual(a.refusal_receipt.hash || a.refusal_receipt.h, b.refusal_receipt.hash || b.refusal_receipt.h);
   assert.equal(a.session_binding_digest, await sessionBindingDigest(sidA));
   assert.equal(b.session_binding_digest, await sessionBindingDigest(sidB));
+  n++;
+}
+
+// Caller-controlled session ids cannot stamp another session's skill_revision.
+{
+  const handler = (await import("../src/index.js")).default.fetch;
+  const OPERATOR = SECRET;
+  const env = { RUNTIME_TOKEN: OPERATOR, CHAINLOCK: memoryChainWriterNamespace({}) };
+  env.SESSION = memorySessionNamespace(env);
+  const post = async (path, body) => {
+    const res = await handler(new Request("https://aziel-runtime.example" + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", Authorization: "Bearer " + OPERATOR },
+      body: JSON.stringify(body),
+    }), env);
+    return { status: res.status, data: await res.json() };
+  };
+  const a = await post("/v1/session/open", {});
+  const b = await post("/v1/session/open", {});
+  const sidA = a.data.session.id;
+  const sidB = b.data.session.id;
+  await post("/v1/session/" + sidB + "/policy", { skill_revision: "skill-from-b" });
+  const crossed = await post("/v1/session/" + sidA + "/exec", {
+    slug: "foldlock",
+    op: "health",
+    confirm: true,
+    payload: {},
+    session_id: sidB,
+  });
+  assert.notEqual(crossed.data.receipt && crossed.data.receipt.skill_revision, "skill-from-b");
+  if (crossed.data.receipt) assert.equal(crossed.data.receipt.skill_revision, "runtime-default");
+  const refused = await post("/v1/session/" + sidA + "/exec", {
+    slug: "foldlock",
+    op: "no-such-op",
+    confirm: true,
+    payload: {},
+    session_id: sidB,
+  });
+  const refusedBlob = JSON.stringify(refused.data);
+  assert.equal(refusedBlob.includes("skill-from-b"), false);
+  n++;
+
+  const store = memoryDelegatedSidStore();
+  bindDelegatedSidStore(store);
+  env.__delegated_sid_store = store;
+  const mcp = await handler(new Request("https://aziel-runtime.example/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "fraggate_list", arguments: { id: sidB, session_id: sidB } },
+    }),
+  }), env);
+  const mcpBody = await mcp.json();
+  const scBody = mcpBody.result.structuredContent || JSON.parse(mcpBody.result.content[0].text);
+  assert.notEqual(scBody.skill_revision, "skill-from-b");
+  n++;
+}
+
+// Cross-isolate concurrent logouts sharing a CAS store lose none.
+{
+  const store = memoryDelegatedSidStore();
+  const mods = await Promise.all([
+    import("../src/delegated-sid.js?iso=a"),
+    import("../src/delegated-sid.js?iso=b"),
+    import("../src/delegated-sid.js?iso=c"),
+  ]);
+  for (const mod of mods) {
+    mod.resetDelegatedSidState();
+    mod.bindDelegatedSidStore(store);
+  }
+  const outs = await Promise.all([
+    mods[0].backchannelLogout({ session_id: "isolatesidA1", reason: "a", at: T }),
+    mods[1].backchannelLogout({ session_id: "isolatesidB2", reason: "b", at: T }),
+    mods[2].backchannelLogout({ session_id: "isolatesidC3", reason: "c", at: T }),
+  ]);
+  assert.equal(outs.every((o) => o.ok && o.sealed), true, JSON.stringify(outs));
+  mods[0].resetDelegatedSidState();
+  mods[0].bindDelegatedSidStore(store);
+  assert.equal((await mods[0].reloadDelegatedSidRegistry()).ok, true);
+  assert.equal(await mods[0].isSessionRevoked("isolatesidA1"), true);
+  assert.equal(await mods[0].isSessionRevoked("isolatesidB2"), true);
+  assert.equal(await mods[0].isSessionRevoked("isolatesidC3"), true);
+  n++;
+}
+
+// CAS conflict exhaustion fails closed.
+{
+  resetDelegatedSidState();
+  let nCas = 0;
+  bindDelegatedSidStore({
+    async get() { return null; },
+    async put() {},
+    async cas() { nCas += 1; return { ok: false, conflict: true }; },
+  });
+  const exhausted = await backchannelLogout({ session_id: "conflictsid1", reason: "x", at: T });
+  assert.equal(exhausted.sealed, false);
+  assert.equal(exhausted.ok, false);
+  assert.equal(nCas >= 1, true);
+  n++;
+}
+
+// Damaged stored registry fails closed; emptied revoked rebuilds from the verified log.
+{
+  resetDelegatedSidState();
+  const store = memoryDelegatedSidStore();
+  bindDelegatedSidStore(store);
+  await backchannelLogout({ session_id: "damagesid01", reason: "keep", at: T });
+  await store.put("delegated-sid|registry", {});
+  const damaged = await reloadDelegatedSidRegistry();
+  assert.equal(damaged.ok, false);
+  const logged = await backchannelLogout({ session_id: "damagesid02", reason: "x", at: T });
+  assert.equal(logged.sealed, false);
+
+  resetDelegatedSidState();
+  bindDelegatedSidStore(store);
+  // restore a valid log with emptied revoked array
+  const fresh = memoryDelegatedSidStore();
+  bindDelegatedSidStore(fresh);
+  const first = await backchannelLogout({ session_id: "rebuildsid1", reason: "r", at: T });
+  const raw = await fresh.get("delegated-sid|registry");
+  raw.revoked = [];
+  await fresh.put("delegated-sid|registry", raw);
+  resetDelegatedSidState();
+  bindDelegatedSidStore(fresh);
+  assert.equal((await reloadDelegatedSidRegistry()).ok, true);
+  assert.equal(await isSessionRevoked("rebuildsid1"), true);
+  assert.equal(first.sealed, true);
   n++;
 }
 

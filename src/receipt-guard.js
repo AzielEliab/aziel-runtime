@@ -693,7 +693,7 @@ async function installPlainEnvelope(out, obs, name) {
 /**
  * Wrap one MCP tools/call. call() runs the existing door unchanged.
  */
-export async function guardToolCall({ store, request, name, args, schemaHash, call, runtimeEnv = null }) {
+export async function guardToolCall({ store, request, name, args, schemaHash, call, runtimeEnv = null, boundSessionId = null }) {
   const src = args && typeof args === "object" ? args : {};
   const goal = badGoalId(src) ? null : await goalKeyOf(src, request);
   const context = await contextOf(src);
@@ -719,7 +719,8 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   const { effectiveScope } = await import("./tool-scope.js");
   const who = effectiveScope(request, runtimeEnv);
   let liveSession = null;
-  const sessionId = src.session_id || src.sessionId || src.id || null;
+  // URL-bound / authenticated session only. Caller args.id and args.session_id are untrusted.
+  const sessionId = typeof boundSessionId === "string" && boundSessionId ? boundSessionId : null;
   if (sessionId && runtimeEnv && runtimeEnv.SESSION) {
     try {
       const ns = runtimeEnv.SESSION;

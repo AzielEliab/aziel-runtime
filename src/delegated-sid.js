@@ -60,13 +60,21 @@ export function bindDelegatedSidStore(store) {
 
 export function memoryDelegatedSidStore() {
   const map = new Map();
+  const textOf = (value) => (value == null ? "" : typeof value === "string" ? value : JSON.stringify(value));
   return {
     async get(key) {
       if (!map.has(key)) return null;
-      return structuredClone(map.get(key));
+      const raw = map.get(key);
+      return typeof raw === "string" ? JSON.parse(raw) : structuredClone(raw);
     },
     async put(key, value) {
-      map.set(key, structuredClone(value));
+      map.set(key, textOf(value));
+    },
+    async cas(key, prev, value) {
+      const current = map.has(key) ? textOf(map.get(key)) : "";
+      if (current !== textOf(prev == null ? "" : prev)) return { ok: false, conflict: true };
+      map.set(key, textOf(value));
+      return { ok: true };
     },
   };
 }
@@ -88,49 +96,76 @@ function snapshotRegistry() {
 
 function restoreRegistry(raw) {
   const next = emptyRegistry();
-  if (!raw || typeof raw !== "object") return next;
-  next.log = Array.isArray(raw.log) ? raw.log.map((row) => ({ ...row })) : [];
-  next.tip = typeof raw.tip === "string" ? raw.tip : (next.log.length ? next.log[next.log.length - 1].hash : ZERO_HASH);
-  for (const row of Array.isArray(raw.revoked) ? raw.revoked : []) {
-    if (row && row.sid) next.revoked.set(String(row.sid), { revoked_at: row.revoked_at, reason: row.reason, hash: row.hash });
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.log)) return null;
+  next.log = raw.log.map((row) => ({ ...row }));
+  next.tip = next.log.length ? next.log[next.log.length - 1].hash : ZERO_HASH;
+  // Rebuild the revoked set from the verified log only. raw.revoked is ignored.
+  for (const row of next.log) {
+    if (row && typeof row.session_id_digest === "string") {
+      next.revoked.set(row.session_id_digest, { revoked_at: row.revoked_at, reason: row.reason, hash: row.hash });
+    }
   }
   return next;
 }
 
-async function persistRegistry() {
+function serializeSnapshot(snap) {
+  return JSON.stringify(snap);
+}
+
+async function persistRegistryCas(prevText, nextSnap) {
   if (!durableStore) {
     const err = new Error("delegated sid store is not bound");
     err.code = SID_STORE_UNAVAILABLE;
     throw err;
   }
-  await durableStore.put(STORE_KEY, snapshotRegistry());
+  const nextText = serializeSnapshot(nextSnap);
+  if (typeof durableStore.cas === "function") {
+    const out = await durableStore.cas(STORE_KEY, prevText == null ? "" : prevText, nextText);
+    return Boolean(out && out.ok);
+  }
+  return false;
 }
 
-async function hydrateRegistry() {
-  if (!durableStore) {
-    return { ok: false, code: SID_STORE_UNAVAILABLE };
-  }
+async function readStored() {
+  if (!durableStore) return { ok: false, code: SID_STORE_UNAVAILABLE };
   try {
     const raw = await durableStore.get(STORE_KEY);
-    if (raw == null) {
-      registry = emptyRegistry();
-      return { ok: true };
-    }
-    const verified = await verifyRevocationLog(Array.isArray(raw.log) ? raw.log : null);
-    if (!verified.ok) return { ok: false, code: SID_STORE_UNREADABLE };
-    registry = restoreRegistry(raw);
-    return { ok: true };
+    if (raw == null) return { ok: true, raw: null, text: "" };
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return { ok: true, raw: parsed, text: serializeSnapshot(parsed) };
   } catch {
     return { ok: false, code: SID_STORE_UNREADABLE };
   }
 }
 
+async function hydrateRegistry() {
+  const stored = await readStored();
+  if (!stored.ok) return stored;
+  if (stored.raw == null) {
+    registry = emptyRegistry();
+    return { ok: true, text: "" };
+  }
+  if (!stored.raw || typeof stored.raw !== "object" || Array.isArray(stored.raw) || !Array.isArray(stored.raw.log)) {
+    return { ok: false, code: SID_STORE_UNREADABLE };
+  }
+  const verified = await verifyRevocationLog(stored.raw.log);
+  if (!verified.ok) return { ok: false, code: SID_STORE_UNREADABLE };
+  const restored = restoreRegistry(stored.raw);
+  if (!restored) return { ok: false, code: SID_STORE_UNREADABLE };
+  registry = restored;
+  return { ok: true, text: stored.text };
+}
+
 export async function bindDelegatedSidStoreFromEnv(env) {
-  if (env && env.__delegated_sid_store) {
+  if (!env || typeof env !== "object") {
+    bindDelegatedSidStore(null);
+    return null;
+  }
+  if (env.__delegated_sid_store) {
     bindDelegatedSidStore(env.__delegated_sid_store);
     return durableStore;
   }
-  if (env && env.RUNTIME_KV) {
+  if (env.RUNTIME_KV) {
     const ns = env.RUNTIME_KV;
     const stub = typeof ns.getByName === "function"
       ? ns.getByName("runtime-kv-v1")
@@ -152,15 +187,30 @@ export async function bindDelegatedSidStoreFromEnv(env) {
           const res = await stub.fetch(new Request("https://runtime-kv.internal/kv", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ op: "put", key, value: JSON.stringify(value) }),
+            body: JSON.stringify({ op: "put", key, value: typeof value === "string" ? value : JSON.stringify(value) }),
           }));
           if (!res.ok) throw new Error("kv put failed");
+        },
+        async cas(key, prev, value) {
+          const res = await stub.fetch(new Request("https://runtime-kv.internal/kv", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              op: "cas",
+              key,
+              prev: prev == null ? "" : String(prev),
+              value: typeof value === "string" ? value : JSON.stringify(value),
+            }),
+          }));
+          if (!res.ok) throw new Error("kv cas failed");
+          return res.json();
         },
       });
       return durableStore;
     }
   }
-  return durableStore;
+  bindDelegatedSidStore(null);
+  return null;
 }
 
 export function currentRevocationLog() {
@@ -272,46 +322,56 @@ export async function backchannelLogout({ session_id, reason = "backchannel_logo
     if (!durableStore) {
       return { ok: false, sealed: false, code: SID_STORE_UNAVAILABLE, written: false };
     }
-    const hydrated = await hydrateRegistry();
-    if (!hydrated.ok) {
-      return { ok: false, sealed: false, code: hydrated.code, written: false };
-    }
+    const digest = await sessionBindingDigest(sid);
     const revoked_at = at || new Date().toISOString();
     const why = String(reason || "backchannel_logout").slice(0, 120);
-    const prev = registry.tip;
-    const unsigned = {
-      spec: DELEGATED_SID_SPEC,
-      seq: registry.log.length + 1,
-      session_id_digest: await sessionBindingDigest(sid),
-      revoked_at,
-      reason: why,
-      prev_hash: prev,
-    };
-    const hash = await sha256Hex(canonicalize(unsigned));
-    const row = { ...unsigned, hash };
-    registry.log.push(row);
-    registry.tip = hash;
-    registry.revoked.set(sid, { revoked_at, reason: why, hash });
-    try {
-      await persistRegistry();
-    } catch {
-      registry.log.pop();
-      registry.tip = prev;
-      registry.revoked.delete(sid);
-      return { ok: false, sealed: false, code: SID_STORE_UNREADABLE, written: false };
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const hydrated = await hydrateRegistry();
+      if (!hydrated.ok) {
+        return { ok: false, sealed: false, code: hydrated.code, written: false };
+      }
+      const prev = registry.tip;
+      const unsigned = {
+        spec: DELEGATED_SID_SPEC,
+        seq: registry.log.length + 1,
+        session_id_digest: digest,
+        revoked_at,
+        reason: why,
+        prev_hash: prev,
+      };
+      const hash = await sha256Hex(canonicalize(unsigned));
+      const row = { ...unsigned, hash };
+      const next = {
+        spec: DELEGATED_SID_SPEC,
+        log: [...registry.log.map((r) => ({ ...r })), row],
+        tip: hash,
+      };
+      let swapped = false;
+      try {
+        swapped = await persistRegistryCas(hydrated.text, next);
+      } catch {
+        return { ok: false, sealed: false, code: SID_STORE_UNREADABLE, written: false };
+      }
+      if (!swapped) continue;
+      const confirmed = await hydrateRegistry();
+      if (confirmed.ok && registry.log.some((r) => r && r.hash === hash && r.session_id_digest === digest)) {
+        return { ok: true, sealed: true, receipt: { ...row }, session_id_digest: digest };
+      }
     }
-    return { ok: true, sealed: true, receipt: { ...row }, session_id_digest: unsigned.session_id_digest };
+    return { ok: false, sealed: false, code: "SID-STORE-CONFLICT", written: false };
   });
 }
 
-export function isSessionRevoked(sid) {
+export async function isSessionRevoked(sid) {
   if (!sid) return false;
-  return registry.revoked.has(String(sid));
+  const digest = await sessionBindingDigest(sid);
+  return registry.revoked.has(digest);
 }
 
-export function revocationOf(sid) {
+export async function revocationOf(sid) {
   if (!sid) return null;
-  return registry.revoked.get(String(sid)) || null;
+  const digest = await sessionBindingDigest(sid);
+  return registry.revoked.get(digest) || null;
 }
 
 export async function reloadDelegatedSidRegistry() {
@@ -427,8 +487,8 @@ export async function checkDelegatedCall({ request, env } = {}) {
       },
     };
   }
-  if (isSessionRevoked(verified.sid)) {
-    const rec = revocationOf(verified.sid);
+  if (await isSessionRevoked(verified.sid)) {
+    const rec = await revocationOf(verified.sid);
     const digest = await sessionBindingDigest(verified.sid);
     return {
       ok: false,
