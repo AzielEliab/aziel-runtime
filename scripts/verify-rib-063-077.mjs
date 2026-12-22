@@ -167,6 +167,11 @@ assert.equal(refundExpect.ok, true);
   assert.equal((await expectSpecOf({ spec: { state: "x" }, verdict_criteria: "y", checkpoints: ["bad name"] })).code, "EXPECT-SPEC-INVALID");
   assert.equal((await expectSpecOf({ spec: { state: "x", checkpoints: ["ok", "ok"] }, verdict_criteria: "y" })).code, "EXPECT-SPEC-INVALID");
   assert.equal((await expectSpecOf({ spec: { state: "x", checkpoints: "nope" }, verdict_criteria: "y" })).code, "EXPECT-SPEC-INVALID");
+  assert.equal((await expectSpecOf({ spec: { state: "x", checkpoints: null }, verdict_criteria: "y" })).code, "EXPECT-SPEC-INVALID");
+  assert.equal((await expectSpecOf({ spec: { state: "x", checkpoints: "nope" }, verdict_criteria: "y", checkpoints: ["ok"] })).code, "EXPECT-SPEC-INVALID");
+  const nestedNull = openSession({ id: newSessionId(), now: T, version: "test" });
+  await applyOpen(nestedNull, T, { expect: { spec: { state: "x", checkpoints: null }, verdict_criteria: "y" }, expect_hash: "00".repeat(32) });
+  assert.equal((await verifyChainStrict(nestedNull.receipts)).errors.some((e) => e.error === CHECKPOINT_DECL_INVALID), true);
   const s = openSession({ id: newSessionId(), now: T, version: "test" });
   await applyOpen(s, T, { expect: { spec: { state: "x" }, verdict_criteria: "y", checkpoints: ["ok", "ok"] }, expect_hash: "00".repeat(32) });
   const v = await verifyChainStrict(s.receipts);
@@ -235,6 +240,39 @@ assert.equal(refundExpect.ok, true);
   const v = await verifyChainStrict(tampered);
   assert.equal(v.ok, false);
   assert.equal(v.errors.some((e) => e.error === "hash_mismatch" || e.error === "SYNC-ANCHOR-PENDING"), true, JSON.stringify(v.errors));
+  n++;
+}
+
+// Sync exec at the 1-slot-left boundary fails before seal or witness publish.
+{
+  resetAnchorTierState();
+  let published = 0;
+  setWitnessPublisher(async () => {
+    published += 1;
+    return { ok: true };
+  });
+  const s = openSession({ id: newSessionId(), now: T, version: "test" });
+  await applyOpen(s, T, {});
+  await applyPolicy(s, { anchor_cadence: true }, T);
+  while (s.receipts.length < 61) {
+    await exec(s, "health");
+  }
+  assert.equal(s.receipts.length, 61);
+  const before = s.receipts.map((r) => r.hash);
+  const head = s.head_hash;
+  let blocked = null;
+  try {
+    await exec(s, "fold-append");
+  } catch (err) {
+    blocked = err;
+  }
+  assert.ok(blocked);
+  assert.equal(blocked.code, "receipt_cap");
+  assert.equal(published, 0, "witness publisher must not run");
+  assert.equal(s.receipts.length, 61);
+  assert.equal(s.head_hash, head);
+  assert.deepEqual(s.receipts.map((r) => r.hash), before);
+  assert.equal((await verifyChainStrict(s.receipts)).ok, true, JSON.stringify((await verifyChainStrict(s.receipts)).errors));
   n++;
 }
 

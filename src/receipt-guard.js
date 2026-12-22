@@ -67,8 +67,14 @@ export async function expectSpecOf(raw) {
   if (raw.spec == null || raw.verdict_criteria == null) return bad("expect needs both spec (expected state) and verdict_criteria.");
   if (raw.checkpoints !== undefined || (raw.spec && typeof raw.spec === "object" && raw.spec.checkpoints !== undefined)) {
     const { checkpointDeclError } = await import("./trajectory.js");
-    const decl = checkpointDeclError(raw.checkpoints !== undefined ? raw.checkpoints : raw.spec.checkpoints);
-    if (decl) return bad(decl);
+    if (raw.checkpoints !== undefined) {
+      const decl = checkpointDeclError(raw.checkpoints);
+      if (decl) return bad(decl);
+    }
+    if (raw.spec && typeof raw.spec === "object" && raw.spec.checkpoints !== undefined) {
+      const nested = checkpointDeclError(raw.spec.checkpoints);
+      if (nested) return bad(nested);
+    }
   }
   let text;
   try {

@@ -6,6 +6,7 @@ This file exists so Glama / crawlers that look for a repo-root changelog see the
 
 ## 2.0.0-rc1 (current)
 
+- 2026-12-22 third review. RIB-077: a sync-tier receipt reserves room for its `anchor_result` before seal or witness publish. RIB-063: both top-level and nested checkpoint declarations are validated, and nested `null` fails closed. Not LIVE. Identity Aziel Eliab only.
 - 2026-12-22 second review. RIB-063 / RIB-077: sync anchor outcomes seal on a hash-linked `anchor_result` receipt; tampering a pending receipt fails hash verification; nested `spec.checkpoints` refuse at open. Not LIVE. Identity Aziel Eliab only.
 - 2026-12-22 review. RIB-063 / RIB-077: malformed checkpoint declarations refuse; verify fails closed on invalid sealed declarations; sync anchor publishes the receipt's own hash after seal, with a bounded timeout; non-hex Merkle leaves are rejected. Not LIVE. Identity Aziel Eliab only.
 - 2026-12-22. RIB-063 (AZRT-TRAJECTORY-1.0) and RIB-077 (AZRT-ANCHOR-TIER-1.0): expected-state specs may declare required checkpoints; a missing checkpoint seals `trajectory_fail`. Optional `anchor_cadence` stamps `sync_external` or `async_merkle_checkpoint`. Specs and sessions without these fields stay unchanged. Not LIVE. Not a new MCP tool. Identity Aziel Eliab only.

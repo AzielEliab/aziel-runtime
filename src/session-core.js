@@ -228,7 +228,10 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     buildAttest = attest.view;
   }
   // R4 backstop: no non-close row may eat the close reserve (stale/revoke/pause/resume/refused included).
-  if (!CLOSE_EVENTS.includes(event) && roomLeft(session) <= 0) {
+  // RIB-077: a sync-tier receipt also seals a following anchor_result, so both slots must be free first.
+  const syncPair = await syncAnchorPairNeeded(session, event, payload);
+  const slotsNeeded = syncPair ? 2 : 1;
+  if (!CLOSE_EVENTS.includes(event) && roomLeft(session) < slotsNeeded) {
     const reserve = closeReserveFor(session);
     throw sessionError(409, "receipt_cap", `session receipt cap ${RECEIPT_CAP} reached (the last ${reserve} slots are reserved for close)`, { receipt_count: (session.receipts || []).length, receipt_cap: RECEIPT_CAP, close_reserve: reserve, written: false });
   }
@@ -748,6 +751,18 @@ function auditPublic(session) {
 
 function roomLeft(session) {
   return RECEIPT_CAP - closeReserveFor(session) - ((session && session.receipts) || []).length;
+}
+
+/** RIB-077: sync-tier rows append a hash-linked anchor_result and therefore need two free slots. */
+async function syncAnchorPairNeeded(session, event, payload) {
+  if (!session || !session.policy || session.policy.anchor_cadence !== true) return false;
+  if (event === "anchor_result" || CLOSE_EVENTS.includes(event)) return false;
+  const { TIER_SYNC, tierFor } = await import("./anchor-tier.js");
+  const op = payload && payload.intent && payload.intent.op ? payload.intent.op : null;
+  const readOnly = op && /^(health|skill|doctor|list|status|verify)$/i.test(String(op));
+  const tier = event === "refused" || (event === "exec" && !readOnly) ? TIER_SYNC : tierFor({ event, refused: event === "refused" });
+  const anchorTier = event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
+  return anchorTier === TIER_SYNC;
 }
 
 function requireReceiptRoom(session) {

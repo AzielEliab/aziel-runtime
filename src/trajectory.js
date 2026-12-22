@@ -42,7 +42,11 @@ export function checkpointDeclError(raw) {
 
 export function checkpointsOf(expect) {
   if (!expect || typeof expect !== "object") return [];
-  const raw = expect.checkpoints ?? (expect.spec && expect.spec.checkpoints);
+  const top = expect.checkpoints;
+  const nested = expect.spec && typeof expect.spec === "object" ? expect.spec.checkpoints : undefined;
+  if (top !== undefined && checkpointDeclError(top)) return [];
+  if (nested !== undefined && checkpointDeclError(nested)) return [];
+  const raw = top !== undefined ? top : nested;
   if (raw == null) return [];
   if (checkpointDeclError(raw)) return [];
   return raw.slice();
@@ -67,8 +71,12 @@ export function evaluateTrajectory(receipts) {
   const list = (receipts || []).filter(Boolean);
   const open = openReceiptOf(list);
   const expect = open && open.expect ? open.expect : null;
-  const raw = expect && (expect.checkpoints ?? (expect.spec && expect.spec.checkpoints));
-  if (raw != null && raw !== undefined && (checkpointDeclError(raw) || (Array.isArray(raw) && checkpointsOf(expect).length !== raw.length))) {
+  const top = expect ? expect.checkpoints : undefined;
+  const nested = expect && expect.spec && typeof expect.spec === "object" ? expect.spec.checkpoints : undefined;
+  const decls = [];
+  if (top !== undefined) decls.push(top);
+  if (nested !== undefined) decls.push(nested);
+  if (decls.some((raw) => checkpointDeclError(raw) || (Array.isArray(raw) && raw.length > 0 && checkpointsOf({ checkpoints: raw }).length !== raw.length))) {
     return { spec: TRAJECTORY_SPEC, status: CHECKPOINT_DECL_INVALID, ok: false, required: [], missing: [], clean: false, decl_invalid: true };
   }
   const required = checkpointsOf(expect);
