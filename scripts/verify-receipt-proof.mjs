@@ -59,6 +59,7 @@ import {
   newSessionId,
   openSession,
   recordIntent,
+  sealCheckpoint,
   sha256Hex,
   verifyChainStrict,
   ZERO_HASH,
@@ -1116,6 +1117,7 @@ async function commitPlain(session, when, payload) {
     engine: { mode: "local", true_engine_runtime: true, engine_digest: "ab".repeat(32), engine_slug: "azclce", engine_op: "score", ran_in: "aziel-runtime" },
   }, "2026-12-02T21:50:05.500Z");
   await applyVerify(acted, "2026-12-02T21:50:06.000Z", { target_receipt_hash: namedExec.hash, verifier_id: "lab-b", verifier_tier: "open" });
+  await sealCheckpoint(acted, "policy_limit", "2026-12-02T21:50:07.000Z");
   note(acted.receipts);
   await exportChain(acted.receipts, "acts");
   const writers = [...new Set([...read("src/session-core.js").matchAll(/appendReceipt\(\s*session,\s*"([a-z_]+)"/g), ...read("src/resume-anchor.js").matchAll(/appendReceipt\(\s*session,\s*"([a-z_]+)"/g)].map((m) => m[1]))].sort();

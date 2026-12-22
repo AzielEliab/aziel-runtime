@@ -198,6 +198,10 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "harness_stored",
     "harness_label",
     "scope_coverage",
+    "checkpoint",
+    "anchor_tier",
+    "anchor_status",
+    "merkle_checkpoint",
   ]) {
     delete rest[key];
   }
@@ -265,6 +269,27 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     ...(buildAttest ? { build_attest: buildAttest } : {}),
   };
   if (scopeCoverage) partial.scope_coverage = scopeCoverage;
+  // RIB-063: sealed checkpoint pass. Caller extras were stripped; only the runtime stamp lands.
+  if (event === "checkpoint" && extra && extra.checkpoint && extra.checkpoint.pass === true && typeof extra.checkpoint.name === "string") {
+    partial.checkpoint = { name: extra.checkpoint.name, pass: true, spec: "AZRT-TRAJECTORY-1.0" };
+  }
+  // RIB-077: two-tier anchoring, only when the session opted in.
+  if (session && session.policy && session.policy.anchor_cadence === true) {
+    const { tierFor, publishSyncHead, TIER_SYNC, sessionMerkleCheckpoint } = await import("./anchor-tier.js");
+    const op = payload && payload.intent && payload.intent.op ? payload.intent.op : null;
+    const readOnly = op && /^(health|skill|doctor|list|status|verify)$/i.test(String(op));
+    const tier = event === "refused" || (event === "exec" && !readOnly) ? TIER_SYNC : tierFor({ event, refused: event === "refused" });
+    partial.anchor_tier = event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
+    if (partial.anchor_tier === TIER_SYNC) {
+      const published = await publishSyncHead(session.head_hash || null);
+      partial.anchor_status = published.status;
+    } else if (partial.anchor_tier === "async_merkle_checkpoint") {
+      partial.anchor_status = "anchor_pending";
+    }
+    if (event === "close") {
+      partial.merkle_checkpoint = await sessionMerkleCheckpoint(session.receipts || []);
+    }
+  }
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
   // model_id on the fingerprint is the harness self-report, not this extra.
   const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
@@ -411,6 +436,14 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const scope_coverage = checkScopeCoverage((receipts || []).filter(Boolean), { kind: "session" });
   for (const e of scope_coverage.errors) errors.push({ seq: e.seq, error: e.error });
   for (const f of scope_coverage.flags) errors.push({ seq: f.seq, error: f.flag });
+  // RIB-063: missing required checkpoints fail verify. Specs without checkpoints are skipped.
+  const { checkTrajectory } = await import("./trajectory.js");
+  const trajectory = checkTrajectory((receipts || []).filter(Boolean));
+  for (const e of trajectory.errors) errors.push({ seq: e.seq, error: e.error });
+  // RIB-077: unanchored sync_external receipts and a broken Merkle checkpoint fail verify.
+  const { checkAnchorTier } = await import("./anchor-tier.js");
+  const anchor_tier = await checkAnchorTier((receipts || []).filter(Boolean));
+  for (const e of anchor_tier.errors) errors.push({ seq: e.seq, error: e.error });
   const hashPresent = (receipts || []).length > 0 && (receipts || []).every((r) => r && typeof r.hash === "string");
   return {
     ok: errors.length === 0,
@@ -431,6 +464,8 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     ...harness_summary,
     scope_coverage_status: scope_coverage.status,
     scope_coverage,
+    trajectory,
+    anchor_tier,
     expect_spec,
     spec_stale,
     issuer_append,
@@ -572,6 +607,9 @@ export function mergePolicy(current, incoming) {
   }
   if (incoming.kv_increment !== undefined) {
     next.kv_increment = incoming.kv_increment === true;
+  }
+  if (incoming.anchor_cadence !== undefined) {
+    next.anchor_cadence = incoming.anchor_cadence === true;
   }
   if (incoming.lamb_banners !== undefined) {
     next.lamb_banners = incoming.lamb_banners !== false;
@@ -1410,6 +1448,20 @@ export async function applyAuditHealth(session, nowIso, raw) {
   return appendReceipt(session, "audit_path", {}, nowIso, { audit_path: req.audit_path });
 }
 
+/** RIB-063: seal a named policy checkpoint pass. Missing checkpoints fail verify at close. */
+export async function sealCheckpoint(session, name, nowIso) {
+  if (!session) throw sessionError(404, "session_not_found", "session not found");
+  requireOpen(session, nowIso);
+  requireReceiptRoom(session);
+  const label = String(name || "").trim();
+  if (!/^[A-Za-z0-9._:-]{1,80}$/.test(label)) {
+    throw sessionError(400, "CHECKPOINT-INVALID", "checkpoint name must be a short id", { written: false });
+  }
+  return appendReceipt(session, "checkpoint", { checkpoint: { name: label, pass: true } }, nowIso, {
+    checkpoint: { name: label, pass: true },
+  });
+}
+
 export async function applyClose(session, nowIso, { force = false, additive = null, delivered = null, observerRecords = null } = {}) {
   if (!session) throw sessionError(404, "session_not_found", "session not found");
   // RIB-052: when stamp #1 froze artifacts, the harness check runs first (bad delivery input refuses, nothing written).
@@ -1448,6 +1500,10 @@ export async function applyClose(session, nowIso, { force = false, additive = nu
   const wipe = session.policy && session.policy.wipe_on_close === true;
   if (wipe) session.wiped = true;
   let closeAdditive = additiveReceiptFields(additive);
+  if (closeAdditive.verdict != null) {
+    const { closeVerdictForTrajectory } = await import("./trajectory.js");
+    closeAdditive = { ...closeAdditive, verdict: closeVerdictForTrajectory(session.receipts, closeAdditive.verdict) };
+  }
   let deliveryReceipt = null;
   let gapReceipt = null;
   let reconcileReceipt = null;

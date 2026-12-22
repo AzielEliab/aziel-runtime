@@ -67,7 +67,7 @@ export async function expectSpecOf(raw) {
   if (raw.spec == null || raw.verdict_criteria == null) return bad("expect needs both spec (expected state) and verdict_criteria.");
   let text;
   try {
-    text = canonicalize({ spec: raw.spec, verdict_criteria: raw.verdict_criteria, ...(raw.world_version != null ? { world_version: raw.world_version } : {}) });
+    text = canonicalize({ spec: raw.spec, verdict_criteria: raw.verdict_criteria, ...(raw.world_version != null ? { world_version: raw.world_version } : {}), ...(Array.isArray(raw.checkpoints) ? { checkpoints: raw.checkpoints } : {}) });
   } catch {
     return bad("expect must be plain JSON.");
   }
