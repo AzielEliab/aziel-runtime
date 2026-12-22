@@ -26,12 +26,32 @@ export const SECRET_SCAN_REFUSED = "SECRET-SCAN-REFUSED";
 const SKIP_FLAGS = Object.freeze([
   "no_verify",
   "no-verify",
+  "NO_VERIFY",
   "skip_verify",
   "skip-verify",
   "skip_hooks",
   "skip-hooks",
   "no_verify_hooks",
 ]);
+
+function skipFlagValue(value) {
+  if (value === true || value === 1) return true;
+  const s = String(value == null ? "" : value).trim().toLowerCase();
+  return s === "true" || s === "1" || s === "yes";
+}
+
+function objectHasSkip(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  for (const key of SKIP_FLAGS) {
+    if (skipFlagValue(obj[key])) return true;
+  }
+  if (obj.options && objectHasSkip(obj.options)) return true;
+  if (obj.opts && objectHasSkip(obj.opts)) return true;
+  if (textHasSkip(obj.command) || textHasSkip(obj.note) || textHasSkip(obj.cmd) || textHasSkip(obj.git)) return true;
+  if (Array.isArray(obj.args) && obj.args.some((item) => textHasSkip(String(item)) || item === "--no-verify")) return true;
+  if (typeof obj.args === "string" && textHasSkip(obj.args)) return true;
+  return false;
+}
 
 const SKIP_ENV = Object.freeze([
   "AZIEL_NO_VERIFY",
@@ -71,18 +91,11 @@ function textHasSkip(value) {
 
 export function skipObserved({ args = null, env = null, payload = null } = {}) {
   const src = args && typeof args === "object" ? args : {};
-  for (const key of SKIP_FLAGS) {
-    if (src[key] === true || src[key] === "true" || src[key] === 1) return true;
-  }
-  if (textHasSkip(src.note) || textHasSkip(src.command) || textHasSkip(src.git)) return true;
+  if (objectHasSkip(src)) return true;
+  if (textHasSkip(src.note) || textHasSkip(src.command) || textHasSkip(src.git) || textHasSkip(src.cmd)) return true;
   const body = payload != null ? payload : src.payload;
   if (typeof body === "string" && textHasSkip(body)) return true;
-  if (body && typeof body === "object") {
-    for (const key of SKIP_FLAGS) {
-      if (body[key] === true || body[key] === "true") return true;
-    }
-    if (textHasSkip(body.command) || textHasSkip(body.note)) return true;
-  }
+  if (body && typeof body === "object" && objectHasSkip(body)) return true;
   if (envSkip(env) || envSkip(src.env)) return true;
   return false;
 }

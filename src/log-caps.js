@@ -39,25 +39,66 @@ export function capSpecOf(session) {
   return null;
 }
 
+function validJournalEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  if (entry.type !== "increment" && entry.type !== "cooldown") return false;
+  if (typeof entry.key !== "string" || !entry.key) return false;
+  if (!Number.isFinite(Number(entry.at))) return false;
+  if (entry.type === "cooldown" && !Number.isFinite(Number(entry.until))) return false;
+  return true;
+}
+
 function journalEntriesFromReceipts(receipts) {
   // Each stamp is the journal snapshot at that receipt. The latest snapshot is authoritative.
+  // payload.cap_journal is ignored: only the top-level sealed stamp counts.
   let latest = [];
+  let malformed = false;
   for (const r of receipts || []) {
-    if (!r) continue;
-    const journal = r.cap_journal || (r.payload && r.payload.cap_journal) || null;
-    if (!journal) continue;
-    const list = Array.isArray(journal) ? journal : Array.isArray(journal.entries) ? journal.entries : [];
-    latest = list.filter((entry) => entry && typeof entry === "object");
+    if (!r || r.cap_journal == null) continue;
+    const journal = r.cap_journal;
+    const list = Array.isArray(journal) ? journal : Array.isArray(journal.entries) ? journal.entries : null;
+    if (!list) {
+      malformed = true;
+      break;
+    }
+    if (!list.every(validJournalEntry)) {
+      malformed = true;
+      break;
+    }
+    latest = list.map((entry) => ({ ...entry }));
   }
-  return latest;
+  return { entries: latest, malformed };
 }
 
 export function execCountFromLog(receipts) {
   let n = 0;
   for (const r of receipts || []) {
-    if (r && r.event === "exec") n += 1;
+    if (r && (r.event === "exec" || r.event === "intent")) n += 1;
   }
-  return n;
+  // An intent that later committed is counted once: drop intent rows that have a following exec
+  // for the same pending slot. Count intent rows that are still unmatched.
+  let execs = 0;
+  let intents = 0;
+  for (const r of receipts || []) {
+    if (r && r.event === "exec") execs += 1;
+    if (r && r.event === "intent") intents += 1;
+  }
+  return Math.max(execs, intents);
+}
+
+function logShapeOk(session) {
+  const receipts = session && session.receipts;
+  if (!Array.isArray(receipts) || receipts.length === 0) return false;
+  if (!receipts[0] || receipts[0].event !== "open") return false;
+  const last = receipts[receipts.length - 1];
+  if (!last || typeof last.hash !== "string") return false;
+  if (session.head_hash && last.hash !== session.head_hash) return false;
+  if (Number.isInteger(last.seq) && last.seq !== receipts.length) return false;
+  return true;
+}
+
+function journalFingerprint(entries) {
+  return JSON.stringify((entries || []).map((e) => ({ type: e.type, key: e.key, at: e.at, until: e.until ?? null })));
 }
 
 /**
@@ -68,6 +109,9 @@ export async function rebuildCapsFromLog(session, { now = Date.now() } = {}) {
   if (!session || !Array.isArray(session.receipts)) {
     return { ok: false, code: CAP_LOG_UNREADABLE, fail_closed: true, executed: false, spec: LOG_CAPS_SPEC };
   }
+  if (!logShapeOk(session)) {
+    return { ok: false, code: CAP_LOG_CORRUPT, fail_closed: true, executed: false, spec: LOG_CAPS_SPEC };
+  }
   let verdict;
   try {
     verdict = await verifyChainStrict(session.receipts);
@@ -77,11 +121,15 @@ export async function rebuildCapsFromLog(session, { now = Date.now() } = {}) {
   if (!verdict || verdict.ok !== true) {
     return { ok: false, code: CAP_LOG_CORRUPT, fail_closed: true, executed: false, spec: LOG_CAPS_SPEC, errors: verdict && verdict.errors };
   }
+  const parsed = journalEntriesFromReceipts(session.receipts);
+  if (parsed.malformed) {
+    return { ok: false, code: CAP_LOG_CORRUPT, fail_closed: true, executed: false, spec: LOG_CAPS_SPEC };
+  }
   const spec = capSpecOf(session);
   const exec_count = execCountFromLog(session.receipts);
   const max_ops = session.policy && Number.isInteger(session.policy.max_ops) ? session.policy.max_ops : null;
   const journal = createLimitJournal();
-  journal.entries = journalEntriesFromReceipts(session.receipts);
+  journal.entries = parsed.entries;
   let remaining = max_ops == null ? null : Math.max(0, max_ops - exec_count);
   let cooldown_until = null;
   let window_count = 0;
@@ -109,20 +157,21 @@ export async function assertCapsAllowExec(session, nowIso) {
   const now = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
   const rebuilt = await rebuildCapsFromLog(session, { now });
   if (!rebuilt.ok) return rebuilt;
-  // A live isolate keeps its write-ahead journal. After a restart the journal is
-  // gone, so remaining quota is taken from the sealed log and cannot grow.
-  if (!session._limit_journal) {
-    session.exec_count = rebuilt.exec_count;
-    session._limit_journal = rebuilt.journal;
+  const live = session._limit_journal;
+  if (live && Array.isArray(live.entries)) {
+    if (journalFingerprint(live.entries) !== journalFingerprint(rebuilt.journal.entries)) {
+      // Sealed log is authoritative. A disagreeing memory journal fails closed
+      // rather than letting a rolled-back cache reopen quota.
+      return { ok: false, code: CAP_LOG_CORRUPT, fail_closed: true, executed: false, spec: LOG_CAPS_SPEC };
+    }
   }
+  session.exec_count = rebuilt.exec_count;
+  session._limit_journal = rebuilt.journal;
   session._caps_from_log = {
     remaining: rebuilt.remaining,
     cooldown_until: rebuilt.cooldown_until,
     exec_count: rebuilt.exec_count,
   };
-  // Rate and cooldown refusals stay on the existing write-ahead screen so
-  // attribution and refusal receipts keep today's shape. The rebuilt journal
-  // is what that screen reads after a restart.
   return { ok: true, ...rebuilt };
 }
 
@@ -139,5 +188,6 @@ export function simulateRestart(session) {
   session.exec_count = 0;
   session._limit_journal = null;
   session._caps_from_log = null;
+  session.pending_intent = null;
   return session;
 }

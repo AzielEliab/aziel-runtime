@@ -267,7 +267,7 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
   };
   if (scopeCoverage) partial.scope_coverage = scopeCoverage;
   // RIB-061: cap journal is rebuilt from these sealed stamps after a restart.
-  if ((event === "exec" || event === "refused") && extra && extra.cap_journal) {
+  if ((event === "exec" || event === "refused" || event === "intent") && extra && extra.cap_journal) {
     partial.cap_journal = extra.cap_journal;
   }
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
@@ -1055,6 +1055,14 @@ async function recordIntentInner(session, args, nowIso) {
   session.pending_intent = intent;
   session.exec_count = (Number(session.exec_count) || 0) + 1;
   session.updated_at = nowIso;
+  // RIB-061: seal the intent slot so a restart cannot reopen an uncommitted quota unit.
+  const { capJournalStamp } = await import("./log-caps.js");
+  if (capsConfigured(session)) {
+    const capJournal = capJournalStamp(session);
+    await appendReceipt(session, "intent", { intent_id: intent.intent_id, slug: intent.slug, op: intent.op }, nowIso, {
+      ...(capJournal ? { cap_journal: capJournal } : {}),
+    });
+  }
   return { intent, payload };
 }
 

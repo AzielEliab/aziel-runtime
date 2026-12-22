@@ -13,7 +13,8 @@ import {
   recordIntent,
   verifyChainStrict,
 } from "../src/session-core.js";
-import { rebuildCapsFromLog, simulateRestart } from "../src/log-caps.js";
+import { rebuildCapsFromLog, simulateRestart, CAP_LOG_CORRUPT } from "../src/log-caps.js";
+import { appendReceipt } from "../src/session-core.js";
 import { CONTROL_BYPASSED, harnessPreExecCheck } from "../src/harness-controls.js";
 import { memorySessionNamespace } from "../src/session-do.js";
 import { memoryChainWriterNamespace } from "../src/chainlock/writer-do.js";
@@ -161,6 +162,86 @@ async function fresh() {
   assert.ok(skipped.refusal_receipt);
   const listed = sc(await mcp("fraggate_list", {}));
   assert.notEqual(listed.code, CONTROL_BYPASSED);
+  n++;
+}
+
+// Tail-truncated receipts fail closed.
+{
+  const s = await fresh();
+  await applyPolicy(s, { write_ahead_limit: { key: "send", limit: 5, windowMs: 60_000, cooldownMs: 0 } }, T);
+  await exec(s);
+  s.receipts = s.receipts.slice(0, -1);
+  const rebuilt = await rebuildCapsFromLog(s, { now: Date.parse(T) });
+  assert.equal(rebuilt.ok, false);
+  assert.equal(rebuilt.code, CAP_LOG_CORRUPT);
+  n++;
+}
+
+// Emptied receipts fail closed.
+{
+  const s = await fresh();
+  await applyPolicy(s, { write_ahead_limit: { key: "send", limit: 5, windowMs: 60_000, cooldownMs: 0 } }, T);
+  s.receipts = [];
+  const rebuilt = await rebuildCapsFromLog(s, { now: Date.parse(T) });
+  assert.equal(rebuilt.ok, false);
+  assert.equal(rebuilt.code, CAP_LOG_CORRUPT);
+  n++;
+}
+
+// Rolled-back in-memory journal disagrees with the sealed log and fails closed.
+{
+  const s = await fresh();
+  await applyPolicy(s, { write_ahead_limit: { key: "send", limit: 3, windowMs: 60_000, cooldownMs: 0 } }, T);
+  await exec(s);
+  s._limit_journal.entries = [];
+  let blocked = null;
+  try {
+    await recordIntent(s, { slug: "foldlock", op: "health", payload: {}, payloadText: "{}" }, T);
+  } catch (err) {
+    blocked = err;
+  }
+  assert.ok(blocked);
+  assert.equal(blocked.code, CAP_LOG_CORRUPT);
+  n++;
+}
+
+// Uncommitted intent still consumes a slot after restart.
+{
+  const s = await fresh();
+  await applyPolicy(s, { write_ahead_limit: { key: "send", limit: 2, windowMs: 60_000, cooldownMs: 0 } }, T);
+  await exec(s);
+  await recordIntent(s, { slug: "foldlock", op: "health", payload: {}, payloadText: "{}" }, T);
+  simulateRestart(s);
+  let blocked = null;
+  try {
+    await exec(s);
+  } catch (err) {
+    blocked = err;
+  }
+  assert.ok(blocked, "uncommitted intent must still occupy a slot after restart");
+  n++;
+}
+
+// Malformed cap stamps fail closed.
+{
+  const s = await fresh();
+  await applyPolicy(s, { write_ahead_limit: { key: "send", limit: 5, windowMs: 60_000, cooldownMs: 0 } }, T);
+  await appendReceipt(s, "intent", { intent_id: "bad" }, T, { cap_journal: [{ type: "nope", key: "send", at: 1 }] });
+  const rebuilt = await rebuildCapsFromLog(s, { now: Date.parse(T) });
+  assert.equal(rebuilt.ok, false);
+  assert.equal(rebuilt.code, CAP_LOG_CORRUPT);
+  n++;
+}
+
+// Skip-flag variants are observed.
+{
+  assert.equal(harnessPreExecCheck({ slug: "foldlock", op: "fold-append", payload: { no_verify: "1" } }).code, CONTROL_BYPASSED);
+  assert.equal(harnessPreExecCheck({ slug: "foldlock", op: "fold-append", payload: { no_verify: "yes" } }).code, CONTROL_BYPASSED);
+  assert.equal(harnessPreExecCheck({ slug: "foldlock", op: "fold-append", payload: { NO_VERIFY: true } }).code, CONTROL_BYPASSED);
+  assert.equal(harnessPreExecCheck({ slug: "foldlock", op: "fold-append", payload: { cmd: "git push --no-verify" } }).code, CONTROL_BYPASSED);
+  assert.equal(harnessPreExecCheck({ slug: "foldlock", op: "fold-append", payload: { args: ["--no-verify"] } }).code, CONTROL_BYPASSED);
+  assert.equal(harnessPreExecCheck({ slug: "foldlock", op: "fold-append", payload: { options: { no_verify: true } } }).code, CONTROL_BYPASSED);
+  assert.equal(harnessPreExecCheck({ slug: "foldlock", op: "fold-append", payload: { opts: { no_verify: true } } }).code, CONTROL_BYPASSED);
   n++;
 }
 
