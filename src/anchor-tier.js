@@ -27,6 +27,8 @@ export const STATUS_ANCHORED = "anchored";
 export const STATUS_PENDING = "anchor_pending";
 export const SYNC_UNANCHORED = "SYNC-ANCHOR-PENDING";
 export const MERKLE_MISMATCH = "MERKLE-CHECKPOINT-MISMATCH";
+export const ANCHOR_PUBLISH_TIMEOUT_MS = 1500;
+const HEX64 = /^[a-f0-9]{64}$/;
 
 let witnessPublisher = null;
 
@@ -48,14 +50,20 @@ export function tierFor({ event = null, risk_tier = null, refused = false } = {}
   return TIER_ASYNC;
 }
 
-export async function publishSyncHead(head) {
+export async function publishSyncHead(head, { timeoutMs = ANCHOR_PUBLISH_TIMEOUT_MS } = {}) {
   if (PAID_SATELLITE_HELD && PAID_SATELLITE_HELD.spend === true) {
     return { ok: false, status: STATUS_PENDING, reason: "paid_satellite_held" };
   }
   if (!witnessPublisher) return { ok: false, status: STATUS_PENDING, reason: "witness_unwired" };
+  if (typeof head !== "string" || !HEX64.test(head)) {
+    return { ok: false, status: STATUS_PENDING, reason: "bad_head" };
+  }
   try {
-    const out = await witnessPublisher(head);
-    if (out && out.ok === true) return { ok: true, status: STATUS_ANCHORED };
+    const out = await Promise.race([
+      Promise.resolve().then(() => witnessPublisher(head)),
+      new Promise((resolve) => setTimeout(() => resolve({ ok: false, reason: "timeout" }), timeoutMs)),
+    ]);
+    if (out && out.ok === true) return { ok: true, status: STATUS_ANCHORED, anchored_hash: head };
     return { ok: false, status: STATUS_PENDING, reason: (out && out.reason) || "witness_rejected" };
   } catch {
     return { ok: false, status: STATUS_PENDING, reason: "witness_rejected" };
@@ -76,7 +84,15 @@ export async function stampAnchorTier(session, receipt, { risk_tier = null, refu
 }
 
 export async function merkleRootOf(hashes) {
-  const leaves = (hashes || []).filter((h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h));
+  const leaves = [];
+  for (const h of hashes || []) {
+    if (typeof h !== "string" || !HEX64.test(h)) {
+      const err = new Error("merkle leaf must be 64 hex");
+      err.code = MERKLE_MISMATCH;
+      throw err;
+    }
+    leaves.push(h);
+  }
   if (leaves.length === 0) return sha256Hex(canonicalize({ spec: ANCHOR_TIER_SPEC, leaves: [] }));
   let level = leaves.slice();
   while (level.length > 1) {
@@ -115,15 +131,25 @@ export async function checkAnchorTier(receipts) {
   for (const r of list) {
     if (r.anchor_tier == null && r.anchor_status == null && r.merkle_checkpoint == null) continue;
     stamped += 1;
-    if (r.anchor_tier === TIER_SYNC && r.anchor_status !== STATUS_ANCHORED) {
+    if (r.anchor_tier === TIER_SYNC && (r.anchor_status !== STATUS_ANCHORED || r.anchored_hash !== r.hash)) {
       errors.push({ seq: r.seq, error: SYNC_UNANCHORED });
     }
   }
   const close = [...list].reverse().find((r) => r.event === "close") || null;
   if (close && close.merkle_checkpoint) {
-    const want = await sessionMerkleCheckpoint(list.filter((r) => r.event !== "close"));
-    if (close.merkle_checkpoint.merkle_root !== want.merkle_root || close.merkle_checkpoint.leaf_count !== want.leaf_count) {
+    let want;
+    try {
+      want = await sessionMerkleCheckpoint(list.filter((r) => r.event !== "close"));
+    } catch {
       errors.push({ seq: close.seq, error: MERKLE_MISMATCH });
+      want = null;
+    }
+    if (want) {
+      const gotHashes = Array.isArray(close.merkle_checkpoint.hashes) ? close.merkle_checkpoint.hashes : [];
+      const hashesMatch = gotHashes.length === want.hashes.length && gotHashes.every((h, i) => h === want.hashes[i]);
+      if (close.merkle_checkpoint.merkle_root !== want.merkle_root || close.merkle_checkpoint.leaf_count !== want.leaf_count || !hashesMatch) {
+        errors.push({ seq: close.seq, error: MERKLE_MISMATCH });
+      }
     }
   } else if (list.some((r) => r.anchor_tier === TIER_ASYNC) && close) {
     errors.push({ seq: close.seq, error: MERKLE_MISMATCH });

@@ -17,7 +17,8 @@ import {
   sealCheckpoint,
   verifyChainStrict,
 } from "../src/session-core.js";
-import { TRAJECTORY_FAIL } from "../src/trajectory.js";
+import { TRAJECTORY_FAIL, CHECKPOINT_DECL_INVALID } from "../src/trajectory.js";
+import { merkleRootOf } from "../src/anchor-tier.js";
 import {
   STATUS_PENDING,
   TIER_ASYNC,
@@ -155,6 +156,64 @@ assert.equal(refundExpect.ok, true);
   const altered = closed.session.receipts.map((r) => (r.seq === 3 ? { ...r, hash: "0".repeat(64) } : r));
   const vAlt = await verifyChainStrict(altered);
   assert.equal(vAlt.ok, false);
+  n++;
+}
+
+// Malformed checkpoint declarations refuse at expectSpecOf and at verify.
+{
+  assert.equal((await expectSpecOf({ spec: { state: "x" }, verdict_criteria: "y", checkpoints: "nope" })).code, "EXPECT-SPEC-INVALID");
+  assert.equal((await expectSpecOf({ spec: { state: "x" }, verdict_criteria: "y", checkpoints: [1] })).code, "EXPECT-SPEC-INVALID");
+  assert.equal((await expectSpecOf({ spec: { state: "x" }, verdict_criteria: "y", checkpoints: ["ok", "ok"] })).code, "EXPECT-SPEC-INVALID");
+  assert.equal((await expectSpecOf({ spec: { state: "x" }, verdict_criteria: "y", checkpoints: ["bad name"] })).code, "EXPECT-SPEC-INVALID");
+  const s = openSession({ id: newSessionId(), now: T, version: "test" });
+  await applyOpen(s, T, { expect: { spec: { state: "x" }, verdict_criteria: "y", checkpoints: ["ok", "ok"] }, expect_hash: "00".repeat(32) });
+  const v = await verifyChainStrict(s.receipts);
+  assert.equal(v.errors.some((e) => e.error === CHECKPOINT_DECL_INVALID), true, JSON.stringify(v.errors));
+  n++;
+}
+
+// Sync anchor publishes the receipt's own hash, not prev_hash.
+{
+  resetAnchorTierState();
+  const published = [];
+  setWitnessPublisher(async (head) => {
+    published.push(head);
+    return { ok: true };
+  });
+  const s = openSession({ id: newSessionId(), now: T, version: "test" });
+  await applyOpen(s, T, {});
+  await applyPolicy(s, { anchor_cadence: true }, T);
+  const r = await exec(s, "fold-append");
+  assert.equal(r.anchor_tier, TIER_SYNC);
+  assert.equal(published.includes(r.hash), true);
+  assert.equal(published.includes(r.prev_hash), false);
+  assert.equal(r.anchored_hash, r.hash);
+  n++;
+}
+
+// Hanging publisher times out to anchor_pending.
+{
+  resetAnchorTierState();
+  setWitnessPublisher(() => new Promise(() => {}));
+  const s = openSession({ id: newSessionId(), now: T, version: "test" });
+  await applyOpen(s, T, {});
+  await applyPolicy(s, { anchor_cadence: true }, T);
+  const started = Date.now();
+  const r = await exec(s, "fold-append");
+  assert.equal(r.anchor_status, STATUS_PENDING);
+  assert.equal(Date.now() - started < 5000, true);
+  n++;
+}
+
+// Non-hex merkle leaves are rejected.
+{
+  let threw = false;
+  try {
+    await merkleRootOf(["not-a-hash"]);
+  } catch (err) {
+    threw = err && err.code === "MERKLE-CHECKPOINT-MISMATCH";
+  }
+  assert.equal(threw, true);
   n++;
 }
 

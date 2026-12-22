@@ -280,12 +280,6 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     const readOnly = op && /^(health|skill|doctor|list|status|verify)$/i.test(String(op));
     const tier = event === "refused" || (event === "exec" && !readOnly) ? TIER_SYNC : tierFor({ event, refused: event === "refused" });
     partial.anchor_tier = event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
-    if (partial.anchor_tier === TIER_SYNC) {
-      const published = await publishSyncHead(session.head_hash || null);
-      partial.anchor_status = published.status;
-    } else if (partial.anchor_tier === "async_merkle_checkpoint") {
-      partial.anchor_status = "anchor_pending";
-    }
     if (event === "close") {
       partial.merkle_checkpoint = await sessionMerkleCheckpoint(session.receipts || []);
     }
@@ -308,6 +302,15 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
   const sealed = await signReceipt({ ...partial, lattice, sig_commit: sigCommitFor() }, prev ? prev.hash : ZERO_HASH);
   // The signature itself covers the hash and so must sit outside it.
   const receipt = { ...sealed, signature: await signatureFor(sealed.hash) };
+  // RIB-077: seal first, then publish this receipt's own hash. Status sits outside the hash.
+  if (receipt.anchor_tier === "sync_external") {
+    const { publishSyncHead } = await import("./anchor-tier.js");
+    const published = await publishSyncHead(receipt.hash);
+    receipt.anchor_status = published.status;
+    if (published.ok && published.anchored_hash === receipt.hash) receipt.anchored_hash = receipt.hash;
+  } else if (receipt.anchor_tier === "async_merkle_checkpoint") {
+    receipt.anchor_status = "anchor_pending";
+  }
   session.receipts.push(receipt);
   session.head_hash = receipt.hash;
   session.updated_at = nowIso;
@@ -342,7 +345,7 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   for (const br of dual.breaks) errors.push({ seq: br.seq + 1, error: br.reason });
   for (const rec of receipts || []) {
     if (!rec) continue;
-    const { hash, signature: _sig, ...unsigned } = rec; // RIB-042: signature sits outside the hash
+    const { hash, signature: _sig, anchor_status: _anchorStatus, anchored_hash: _anchoredHash, ...unsigned } = rec; // RIB-042: signature sits outside the hash; RIB-077 anchor result is recorded after seal
     const expected = await sha256Hex(canonicalize(unsigned));
     if (hash !== expected) {
       errors.push({ seq: rec.seq, error: "hash_mismatch", expected, got: hash });

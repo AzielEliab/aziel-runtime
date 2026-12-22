@@ -23,39 +23,54 @@ export const TRAJECTORY_LIVE = false;
 export const TRAJECTORY_FAIL = "trajectory_fail";
 export const TRAJECTORY_CLEAN = "clean";
 export const CHECKPOINT_MISSING = "CHECKPOINT-MISSING";
+export const CHECKPOINT_DECL_INVALID = "CHECKPOINT-DECL-INVALID";
 
 const NAME_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+
+export function checkpointDeclError(raw) {
+  if (raw === undefined) return null;
+  if (!Array.isArray(raw)) return "checkpoints must be an array of unique short names.";
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== "string") return "each checkpoint must be a string name.";
+    if (item.length > 80 || !NAME_RE.test(item)) return "each checkpoint name must match ^[A-Za-z0-9._:-]{1,80}$.";
+    if (seen.has(item)) return "checkpoint names must be unique.";
+    seen.add(item);
+  }
+  return null;
+}
 
 export function checkpointsOf(expect) {
   if (!expect || typeof expect !== "object") return [];
   const raw = expect.checkpoints ?? (expect.spec && expect.spec.checkpoints);
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  const seen = new Set();
-  for (const item of raw) {
-    const name = typeof item === "string" ? item.trim() : item && typeof item.name === "string" ? item.name.trim() : "";
-    if (!NAME_RE.test(name) || seen.has(name)) continue;
-    seen.add(name);
-    out.push(name);
-  }
-  return out;
+  if (raw == null) return [];
+  if (checkpointDeclError(raw)) return [];
+  return raw.slice();
 }
 
 export function sealedCheckpointPasses(receipts) {
   const passed = new Set();
   for (const r of receipts || []) {
-    if (!r) continue;
-    const cp = r.checkpoint || (r.payload && r.payload.checkpoint) || null;
+    if (!r || r.event !== "checkpoint") continue;
+    const cp = r.checkpoint;
     if (!cp || typeof cp !== "object") continue;
     if (cp.pass === true && typeof cp.name === "string" && NAME_RE.test(cp.name)) passed.add(cp.name);
   }
   return passed;
 }
 
+function openReceiptOf(receipts) {
+  return (receipts || []).find((r) => r && r.event === "open") || null;
+}
+
 export function evaluateTrajectory(receipts) {
   const list = (receipts || []).filter(Boolean);
-  const first = list[0] || null;
-  const expect = first && first.expect ? first.expect : null;
+  const open = openReceiptOf(list);
+  const expect = open && open.expect ? open.expect : null;
+  const raw = expect && (expect.checkpoints ?? (expect.spec && expect.spec.checkpoints));
+  if (raw != null && raw !== undefined && (checkpointDeclError(raw) || (Array.isArray(raw) && checkpointsOf(expect).length !== raw.length))) {
+    return { spec: TRAJECTORY_SPEC, status: CHECKPOINT_DECL_INVALID, ok: false, required: [], missing: [], clean: false, decl_invalid: true };
+  }
   const required = checkpointsOf(expect);
   if (required.length === 0) {
     return { spec: TRAJECTORY_SPEC, status: "no_checkpoints", ok: true, required: [], missing: [], clean: null };
@@ -83,6 +98,7 @@ export function evaluateTrajectory(receipts) {
 export function checkTrajectory(receipts) {
   const report = evaluateTrajectory(receipts);
   const errors = [];
+  if (report.decl_invalid) errors.push({ seq: null, error: CHECKPOINT_DECL_INVALID });
   if (report.required.length && report.missing.length) {
     const close = (receipts || []).some((r) => r && r.event === "close");
     if (close) {
