@@ -131,8 +131,11 @@ export async function checkAnchorTier(receipts) {
   for (const r of list) {
     if (r.anchor_tier == null && r.anchor_status == null && r.merkle_checkpoint == null) continue;
     stamped += 1;
-    if (r.anchor_tier === TIER_SYNC && (r.anchor_status !== STATUS_ANCHORED || r.anchored_hash !== r.hash)) {
-      errors.push({ seq: r.seq, error: SYNC_UNANCHORED });
+    if (r.anchor_tier === TIER_SYNC) {
+      const result = list.find((row) => row && row.event === "anchor_result" && row.anchor_result && row.anchor_result.target_hash === r.hash);
+      if (!result || result.anchor_result.anchor_status !== STATUS_ANCHORED || result.anchor_result.anchored_hash !== r.hash) {
+        errors.push({ seq: r.seq, error: SYNC_UNANCHORED });
+      }
     }
   }
   const close = [...list].reverse().find((r) => r.event === "close") || null;

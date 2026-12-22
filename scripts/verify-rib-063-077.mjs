@@ -165,6 +165,8 @@ assert.equal(refundExpect.ok, true);
   assert.equal((await expectSpecOf({ spec: { state: "x" }, verdict_criteria: "y", checkpoints: [1] })).code, "EXPECT-SPEC-INVALID");
   assert.equal((await expectSpecOf({ spec: { state: "x" }, verdict_criteria: "y", checkpoints: ["ok", "ok"] })).code, "EXPECT-SPEC-INVALID");
   assert.equal((await expectSpecOf({ spec: { state: "x" }, verdict_criteria: "y", checkpoints: ["bad name"] })).code, "EXPECT-SPEC-INVALID");
+  assert.equal((await expectSpecOf({ spec: { state: "x", checkpoints: ["ok", "ok"] }, verdict_criteria: "y" })).code, "EXPECT-SPEC-INVALID");
+  assert.equal((await expectSpecOf({ spec: { state: "x", checkpoints: "nope" }, verdict_criteria: "y" })).code, "EXPECT-SPEC-INVALID");
   const s = openSession({ id: newSessionId(), now: T, version: "test" });
   await applyOpen(s, T, { expect: { spec: { state: "x" }, verdict_criteria: "y", checkpoints: ["ok", "ok"] }, expect_hash: "00".repeat(32) });
   const v = await verifyChainStrict(s.receipts);
@@ -187,7 +189,10 @@ assert.equal(refundExpect.ok, true);
   assert.equal(r.anchor_tier, TIER_SYNC);
   assert.equal(published.includes(r.hash), true);
   assert.equal(published.includes(r.prev_hash), false);
-  assert.equal(r.anchored_hash, r.hash);
+  const result = s.receipts.find((row) => row.event === "anchor_result" && row.anchor_result && row.anchor_result.target_hash === r.hash);
+  assert.ok(result);
+  assert.equal(result.anchor_result.anchored_hash, r.hash);
+  assert.equal(result.anchor_result.anchor_status, "anchored");
   n++;
 }
 
@@ -214,6 +219,22 @@ assert.equal(refundExpect.ok, true);
     threw = err && err.code === "MERKLE-CHECKPOINT-MISMATCH";
   }
   assert.equal(threw, true);
+  n++;
+}
+
+// Tampering a sealed pending receipt's anchor fields fails hash verification.
+{
+  resetAnchorTierState();
+  setWitnessPublisher(async () => ({ ok: false, reason: "witness_rejected" }));
+  const s = openSession({ id: newSessionId(), now: T, version: "test" });
+  await applyOpen(s, T, {});
+  await applyPolicy(s, { anchor_cadence: true }, T);
+  const r = await exec(s, "fold-append");
+  assert.equal(r.anchor_status, STATUS_PENDING);
+  const tampered = s.receipts.map((row) => (row.hash === r.hash ? { ...row, anchor_status: "anchored", anchored_hash: r.hash } : row));
+  const v = await verifyChainStrict(tampered);
+  assert.equal(v.ok, false);
+  assert.equal(v.errors.some((e) => e.error === "hash_mismatch" || e.error === "SYNC-ANCHOR-PENDING"), true, JSON.stringify(v.errors));
   n++;
 }
 

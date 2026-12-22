@@ -202,6 +202,7 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "anchor_tier",
     "anchor_status",
     "merkle_checkpoint",
+    "anchor_result",
   ]) {
     delete rest[key];
   }
@@ -279,7 +280,14 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     const op = payload && payload.intent && payload.intent.op ? payload.intent.op : null;
     const readOnly = op && /^(health|skill|doctor|list|status|verify)$/i.test(String(op));
     const tier = event === "refused" || (event === "exec" && !readOnly) ? TIER_SYNC : tierFor({ event, refused: event === "refused" });
-    partial.anchor_tier = event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
+    partial.anchor_tier = event === "anchor_result" ? "async_merkle_checkpoint" : event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
+    if (partial.anchor_tier === TIER_SYNC) {
+      // Fixed pre-publish state is inside the receipt hash. The outcome lands on a later anchor_result.
+      partial.anchor_status = "anchor_pending";
+    }
+    if (event === "anchor_result" && extra && extra.anchor_result && typeof extra.anchor_result === "object") {
+      partial.anchor_result = extra.anchor_result;
+    }
     if (event === "close") {
       partial.merkle_checkpoint = await sessionMerkleCheckpoint(session.receipts || []);
     }
@@ -302,18 +310,27 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
   const sealed = await signReceipt({ ...partial, lattice, sig_commit: sigCommitFor() }, prev ? prev.hash : ZERO_HASH);
   // The signature itself covers the hash and so must sit outside it.
   const receipt = { ...sealed, signature: await signatureFor(sealed.hash) };
-  // RIB-077: seal first, then publish this receipt's own hash. Status sits outside the hash.
-  if (receipt.anchor_tier === "sync_external") {
-    const { publishSyncHead } = await import("./anchor-tier.js");
-    const published = await publishSyncHead(receipt.hash);
-    receipt.anchor_status = published.status;
-    if (published.ok && published.anchored_hash === receipt.hash) receipt.anchored_hash = receipt.hash;
-  } else if (receipt.anchor_tier === "async_merkle_checkpoint") {
-    receipt.anchor_status = "anchor_pending";
-  }
   session.receipts.push(receipt);
   session.head_hash = receipt.hash;
   session.updated_at = nowIso;
+  // RIB-077: seal first, publish this receipt's own hash, then seal a hash-linked anchor_result.
+  if (receipt.anchor_tier === "sync_external" && event !== "anchor_result") {
+    const { publishSyncHead } = await import("./anchor-tier.js");
+    const published = await publishSyncHead(receipt.hash);
+    await appendReceipt(session, "anchor_result", {
+      target_hash: receipt.hash,
+      anchor_status: published.status,
+      anchored_hash: published.ok && published.anchored_hash === receipt.hash ? receipt.hash : null,
+      reason: published.reason || null,
+    }, nowIso, {
+      anchor_result: {
+        target_hash: receipt.hash,
+        anchor_status: published.status,
+        anchored_hash: published.ok && published.anchored_hash === receipt.hash ? receipt.hash : null,
+        reason: published.reason || null,
+      },
+    });
+  }
   return receipt;
 }
 
@@ -345,7 +362,7 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   for (const br of dual.breaks) errors.push({ seq: br.seq + 1, error: br.reason });
   for (const rec of receipts || []) {
     if (!rec) continue;
-    const { hash, signature: _sig, anchor_status: _anchorStatus, anchored_hash: _anchoredHash, ...unsigned } = rec; // RIB-042: signature sits outside the hash; RIB-077 anchor result is recorded after seal
+    const { hash, signature: _sig, ...unsigned } = rec; // RIB-042: signature sits outside the hash
     const expected = await sha256Hex(canonicalize(unsigned));
     if (hash !== expected) {
       errors.push({ seq: rec.seq, error: "hash_mismatch", expected, got: hash });

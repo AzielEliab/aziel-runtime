@@ -6,6 +6,7 @@ This file exists so Glama / crawlers that look for a repo-root changelog see the
 
 ## 2.0.0-rc1 (current)
 
+- 2026-12-22 second review. RIB-063 / RIB-077: sync anchor outcomes seal on a hash-linked `anchor_result` receipt; tampering a pending receipt fails hash verification; nested `spec.checkpoints` refuse at open. Not LIVE. Identity Aziel Eliab only.
 - 2026-12-22 review. RIB-063 / RIB-077: malformed checkpoint declarations refuse; verify fails closed on invalid sealed declarations; sync anchor publishes the receipt's own hash after seal, with a bounded timeout; non-hex Merkle leaves are rejected. Not LIVE. Identity Aziel Eliab only.
 - 2026-12-22. RIB-063 (AZRT-TRAJECTORY-1.0) and RIB-077 (AZRT-ANCHOR-TIER-1.0): expected-state specs may declare required checkpoints; a missing checkpoint seals `trajectory_fail`. Optional `anchor_cadence` stamps `sync_external` or `async_merkle_checkpoint`. Specs and sessions without these fields stay unchanged. Not LIVE. Not a new MCP tool. Identity Aziel Eliab only.
 - 2026-12-19. RIB-076 review fixes: a coverage declaration cut by the 64-target or name-length caps is stamped `truncated: true` and can never be `complete`; `checked_count` 0 is always `vacuous`; verify re-normalizes and compares every stamped `scope_coverage` field; a session exec reads `payload.scope_coverage` and strips it before the engine. Receipts without `scope_coverage` are unchanged. Not LIVE. Identity Aziel Eliab only.

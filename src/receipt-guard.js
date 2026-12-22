@@ -65,9 +65,9 @@ export async function expectSpecOf(raw) {
   const bad = (message) => ({ ok: false, code: "EXPECT-SPEC-INVALID", spec: EXPECT_SPEC, message, executed: false });
   if (typeof raw !== "object" || Array.isArray(raw)) return bad("expect must be an object { spec, verdict_criteria }.");
   if (raw.spec == null || raw.verdict_criteria == null) return bad("expect needs both spec (expected state) and verdict_criteria.");
-  if (raw.checkpoints !== undefined) {
+  if (raw.checkpoints !== undefined || (raw.spec && typeof raw.spec === "object" && raw.spec.checkpoints !== undefined)) {
     const { checkpointDeclError } = await import("./trajectory.js");
-    const decl = checkpointDeclError(raw.checkpoints);
+    const decl = checkpointDeclError(raw.checkpoints !== undefined ? raw.checkpoints : raw.spec.checkpoints);
     if (decl) return bad(decl);
   }
   let text;
