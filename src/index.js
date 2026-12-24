@@ -5108,6 +5108,30 @@ async function handleRequest(request, env, ctx) {
       if (held) return asHead(request, json(held.body, held.status || 200, extra(url.pathname)));
     }
 
+    if (url.pathname === "/v1/delegated/backchannel-logout" && request.method === "POST") {
+      // RIB-078: back-channel logout intake. Operator token required. Raw tokens are not stored.
+      const { extractRuntimeToken, tokenSecret, timingSafeEqualString } = await import("./production.js");
+      const presented = extractRuntimeToken(request);
+      const secret = tokenSecret(env);
+      if (!secret || !presented || !timingSafeEqualString(presented, secret)) {
+        return json({ ok: false, code: presented ? "token_mismatch" : "token_required", executed: false }, presented ? 403 : 401);
+      }
+      let body = null;
+      try {
+        body = await request.json();
+      } catch {
+        body = null;
+      }
+      const { backchannelLogout } = await import("./delegated-sid.js");
+      const out = await backchannelLogout({
+        session_id: body && (body.session_id || body.sid),
+        reason: body && body.reason,
+        at: body && body.at,
+        env,
+      });
+      return json({ ...out, live: false, spec: "AZRT-DELEGATED-SID-1.0" }, out.ok ? 200 : 400);
+    }
+
     if (url.pathname === "/v1/harness/diff" && request.method === "POST") {
       let body = null;
       try {

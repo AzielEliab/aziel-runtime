@@ -159,7 +159,7 @@ export async function composeLedgerEntry(record, { seq, prev, latticeTips = null
     at: (record && record.at) || new Date().toISOString(),
   };
   // Additive optional fields (2.0 additive-only): absent on old rows, so old hashes are unchanged.
-  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding", "risk_tier", "cost_incurring", "harness_fingerprint", "harness_stored", "harness_label", "mcp_pin_receipt", "scope_coverage"]) {
+  for (const key of ["anchor", "goal_key", "context_hash", "node_ids", "schema_hash", "server_path", "server_hash", "server_reason", "server_basis", "server_tool", "requested_alias", "model_id", "model_version", "model_basis", "model_finding", "risk_tier", "cost_incurring", "harness_fingerprint", "harness_stored", "harness_label", "mcp_pin_receipt", "scope_coverage", "skill_revision", "skill_hash", "effective_scopes_hash", "authz_decision", "session_binding_digest", "agent_id", "grantor_id", "grant_snapshot_hash"]) {
     if (record && record[key] != null) body[key] = record[key];
   }
   if (latticeTips) {
@@ -298,6 +298,21 @@ export async function appendLedger(record, second = isolateLedger) {
     const { currentScopeCoverage } = await import("../scope-coverage.js");
     const coverage = currentScopeCoverage();
     if (coverage) record.scope_coverage = coverage;
+    // RIB-059 / RIB-078: stamp the current call snapshot. Caller-planted fields are dropped.
+    delete record.skill_revision;
+    delete record.skill_hash;
+    delete record.effective_scopes_hash;
+    delete record.authz_decision;
+    delete record.session_binding_digest;
+    delete record.agent_id;
+    delete record.grantor_id;
+    delete record.grant_snapshot_hash;
+    const { currentAuthzSnapshot, authzReceiptFields } = await import("../authz-snapshot.js");
+    const authz = authzReceiptFields(currentAuthzSnapshot());
+    if (authz.skill_hash) Object.assign(record, authz);
+    const { currentDelegatedBinding, delegatedReceiptFields } = await import("../delegated-sid.js");
+    const binding = delegatedReceiptFields(currentDelegatedBinding());
+    if (binding.session_binding_digest || binding.agent_id) Object.assign(record, binding);
   }
   if (isLedgerSnapshot(second) && second !== isolateLedger) {
     return appendToSnapshot(record, second);
@@ -354,8 +369,12 @@ export async function verifyLedger(ledger = isolateLedger) {
   // RIB-076: a passing audit/check row with vacuous coverage is flagged. Rows without scope_coverage are skipped.
   const { checkScopeCoverage } = await import("../scope-coverage.js");
   const scope_coverage = checkScopeCoverage(rows, { kind: "ledger" });
+  const { checkAuthzSnapshot } = await import("../authz-snapshot.js");
+  const authz_snapshot = checkAuthzSnapshot(rows);
+  const { checkDelegatedReceipts } = await import("../delegated-sid.js");
+  const delegated_sid = checkDelegatedReceipts(rows);
   return {
-    ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && intent_outcome.ok !== false && harness_fingerprint.ok !== false && scope_coverage.ok !== false,
+    ok: breaks.length === 0 && server_drift.ok !== false && model_provenance.ok !== false && intent_outcome.ok !== false && harness_fingerprint.ok !== false && scope_coverage.ok !== false && authz_snapshot.ok !== false && delegated_sid.ok !== false,
     server_drift_status: server_drift.status,
     server_drift_note: server_drift.note,
     breaks,
@@ -371,5 +390,7 @@ export async function verifyLedger(ledger = isolateLedger) {
     ...harness_summary,
     scope_coverage_status: scope_coverage.status,
     scope_coverage,
+    authz_snapshot,
+    delegated_sid,
   };
 }

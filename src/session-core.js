@@ -198,6 +198,13 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "harness_stored",
     "harness_label",
     "scope_coverage",
+    "skill_revision",
+    "skill_hash",
+    "effective_scopes_hash",
+    "authz_decision",
+    "session_binding_digest",
+    "grantor_id",
+    "grant_snapshot_hash",
   ]) {
     delete rest[key];
   }
@@ -265,6 +272,28 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     ...(buildAttest ? { build_attest: buildAttest } : {}),
   };
   if (scopeCoverage) partial.scope_coverage = scopeCoverage;
+  // RIB-059 / RIB-078: runtime-stamped authorization snapshot and delegated session binding.
+  // Caller extras were stripped above. Old receipts without these fields keep their hashes.
+  if (event === "exec" || event === "refused") {
+    const { snapshotAuthz, authzReceiptFields, currentAuthzSnapshot } = await import("./authz-snapshot.js");
+    const pending = currentAuthzSnapshot();
+    const decision = event === "refused" ? "deny" : (pending && pending.authz_decision) || "allow";
+    const { currentDelegatedBinding, delegatedReceiptFields } = await import("./delegated-sid.js");
+    const binding = currentDelegatedBinding();
+    // Live session policy and skill_revision win over a door snapshot built without the session.
+    const snap = await snapshotAuthz({
+      session,
+      decision,
+      extra: {
+        tool_scope: pending && pending.tool_scope,
+        caller_scope: pending && pending.caller_scope,
+        skill_revision: (session && session.policy && session.policy.skill_revision) || (session && session.skill_revision) || (binding && binding.skill_revision) || (pending && pending.skill_revision),
+        delegated_scopes: binding && Array.isArray(binding.scopes) ? binding.scopes : pending && pending.delegated_scopes,
+      },
+    });
+    Object.assign(partial, authzReceiptFields(snap));
+    Object.assign(partial, delegatedReceiptFields(binding));
+  }
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
   // model_id on the fingerprint is the harness self-report, not this extra.
   const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
@@ -411,6 +440,14 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const scope_coverage = checkScopeCoverage((receipts || []).filter(Boolean), { kind: "session" });
   for (const e of scope_coverage.errors) errors.push({ seq: e.seq, error: e.error });
   for (const f of scope_coverage.flags) errors.push({ seq: f.seq, error: f.flag });
+  // RIB-059: stamped authorization snapshots recompute; receipts without the fields are skipped.
+  const { checkAuthzSnapshot } = await import("./authz-snapshot.js");
+  const authz_snapshot = checkAuthzSnapshot((receipts || []).filter(Boolean));
+  for (const e of authz_snapshot.errors) errors.push({ seq: e.seq, error: e.error });
+  // RIB-078: session-binding digest shape; raw delegated tokens never appear.
+  const { checkDelegatedReceipts } = await import("./delegated-sid.js");
+  const delegated_sid = checkDelegatedReceipts((receipts || []).filter(Boolean));
+  for (const e of delegated_sid.errors) errors.push({ seq: e.seq, error: e.error });
   const hashPresent = (receipts || []).length > 0 && (receipts || []).every((r) => r && typeof r.hash === "string");
   return {
     ok: errors.length === 0,
@@ -431,6 +468,8 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     ...harness_summary,
     scope_coverage_status: scope_coverage.status,
     scope_coverage,
+    authz_snapshot,
+    delegated_sid,
     expect_spec,
     spec_stale,
     issuer_append,
@@ -543,6 +582,20 @@ export function mergePolicy(current, incoming) {
       throw sessionError(400, "bad_policy", "allow_ops must be an array of strings");
     }
     next.allow_ops = incoming.allow_ops.map((s) => String(s).trim()).filter(Boolean);
+  }
+  if (incoming.skill_revision !== undefined) {
+    // RIB-059: skill revision id only. The skill body is never stored on the policy.
+    const rev = String(incoming.skill_revision || "").trim();
+    if (!/^[A-Za-z0-9._:-]{1,80}$/.test(rev)) {
+      throw sessionError(400, "bad_policy", "skill_revision must be a short id");
+    }
+    next.skill_revision = rev;
+  }
+  if (incoming.deny_ops !== undefined) {
+    if (!Array.isArray(incoming.deny_ops) || incoming.deny_ops.some((s) => typeof s !== "string")) {
+      throw sessionError(400, "bad_policy", "deny_ops must be an array of strings");
+    }
+    next.deny_ops = incoming.deny_ops.map((s) => String(s).trim()).filter(Boolean);
   }
   if (incoming.max_payload_bytes !== undefined) {
     const n = Number(incoming.max_payload_bytes);
