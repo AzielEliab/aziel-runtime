@@ -591,6 +591,31 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     });
   }
   env = attachWorkspace(env && typeof env === "object" ? env : {}, resolvedWorkspace.workspace);
+  // AZConsequence (AuditBot aziel-runtime#429 P2-1): AZPIPE fld3Wire and payloadWithoutMeta rebuild
+  // objects with "out[k] = v", which drops an own "__proto__" key and flattens non-plain prototypes
+  // before the engine's strict scan can see them. Reject reserved keys (__proto__, constructor,
+  // prototype) and non-plain prototypes on the raw door input, fail-closed, before any folding.
+  if (target.entry.slug === "azconsequence") {
+    const { scanValue, StrictError } = await import("../engines/azconsequence/strict.js");
+    let pollution = null;
+    try {
+      scanValue(src, "$args");
+      if (src.payload !== undefined) scanValue(src.payload, "$payload");
+    } catch (err) {
+      if (!(err instanceof StrictError)) throw err;
+      pollution = err;
+    }
+    if (pollution) {
+      return refuse({
+        code: pollution.code,
+        name: target.entry.name,
+        slug: target.entry.slug,
+        op: target.op,
+        message: "AZConsequence door refused the payload before AZPIPE: " + pollution.message,
+        extra: { fail_closed: true, executed: false, status: 400 },
+      });
+    }
+  }
   let rawPayload = src.payload !== undefined ? src.payload : payloadWithoutMeta(src);
   // RIB-076: a payload-level coverage declaration is stamped on the receipt, not forwarded to the engine.
   if (rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload) && "scope_coverage" in rawPayload) {

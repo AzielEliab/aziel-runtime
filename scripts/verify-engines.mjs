@@ -119,6 +119,7 @@ const PRIMARY = {
   },
   toolbench: { op: "run_case", payload: { id: "fg-halluc" } },
   azvpn: { op: "describe", payload: {} },
+  azconsequence: { op: "describe_domain", payload: {} },
 };
 
 async function jsonReq(path, method, body) {
@@ -160,7 +161,7 @@ assert.ok(folded.b64);
 
 const catalogSlugs = PRODUCTS.map((p) => p.slug).sort();
 assert.deepEqual(trueEngineSlugs(), catalogSlugs);
-assert.equal(catalogSlugs.length, 41);
+assert.equal(catalogSlugs.length, 42);
 for (const slug of catalogSlugs) {
   assert.ok(PRIMARY[slug], `${slug} has a primary-op fixture`);
   const local = await executeLocal({ slug, op: PRIMARY[slug].op, payload: PRIMARY[slug].payload, ranIn: "aziel-runtime" });
@@ -336,7 +337,7 @@ assert.equal(azaiGuide.blend, false);
 assert.equal(azaiGuide.lamb_lens.join(","), "Service,Clarity,Peace");
 assert.equal(typeof azaiGuide.answer, "string");
 assert.ok(azaiGuide.answer.length > 0);
-assert.equal(azaiGuide.software_count, 42);
+assert.equal(azaiGuide.software_count, 43);
 assert.equal(azaiGuide.software_tab, false);
 assert.equal(azaiGuide.invented, false);
 

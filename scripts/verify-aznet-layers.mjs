@@ -25,7 +25,7 @@ assert.equal(cite.catalog_label, "AZNet");
 assert.equal(cite.same_software, true);
 assert.equal(cite.aznet_replaces_internet, false);
 assert.equal(cite.get_never_enables, true);
-assert.equal(cite.softwares_count, 42);
+assert.equal(cite.softwares_count, 43);
 assert.equal(cite.doi, null);
 assert.equal(cite.cid, null);
 
@@ -149,7 +149,7 @@ assert.equal(JSON.stringify(mesh.body.aznet_layers).toLowerCase().includes("side
 assert.equal(mesh.body.aznet_layers.name, "AZnet");
 
 const cards = listSoftwareEntries(PRODUCTS, "https://example.test");
-assert.equal(cards.length, 42);
+assert.equal(cards.length, 43);
 assert.equal(cards.every((card) => card.mesh && card.mesh.aznet_layers == null), true);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 

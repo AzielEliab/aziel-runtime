@@ -30,8 +30,11 @@ assert.equal(list.kernel_repo_url, "https://github.com/AzielEliab/fraggate");
 // and with the aznet skill line (tools/list is 37; fraggate_preview is the read-only dry run).
 // and with the 4dmap digest and op list (4DM-LAYER-CONTRACT-1.0 port from AzielEliab/4dmap #15 added layers_catalog, layers_epoch, layer_validate, viewer_config, additive; counts unchanged).
 // and with the 4dmap digest and op list (History Lock, Pattern Mesh, HA-01..HA-13, 4DM-RECEIPT-V1, 4DM-CROSS-LATTICE-V1; additive; counts unchanged).
-assert.equal(list.registry_digest, "63c04a66cbc0d61e2c5cff19ded750e5a7b42ab910444ba588ee02ac78b6dafa");
-assert.equal(list.stub_op_count, 363);
-assert.equal(list.live_count, 42);
+// and with the AZConsequence in-runtime placement (adds slug azconsequence and 9 refused stub ops; stub_op_count 363 -> 372; FragGate registry live_count 42 -> 43; tools/list stays 37).
+// and with the AZConsequence 8c35560a hardening parity (__proto__ splitCase, exact receipt key set, required pattern h, year 0000; counts unchanged).
+assert.equal(list.registry_digest, "07495b5149fa0ba0d2a1d4b8027a72a8ba2edc644f92a1021300bb43301dc6d2");
+// and with the FragGate door prototype-pollution guard for azconsequence (aziel-runtime#429 Round 1 P2-1) and pattern-chain seq/empty/promotion checks (counts unchanged).
+assert.equal(list.stub_op_count, 372);
+assert.equal(list.live_count, 43);
 n += 5;
 console.log(`ok kernel field: ${n} checks`);

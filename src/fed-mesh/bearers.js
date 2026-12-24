@@ -91,7 +91,7 @@ export function layerStack() {
     not_a_second_internet: true,
     get_never_enables: true,
     softwares_frozen: true,
-    softwares_count: 42,
+    softwares_count: 43,
     L0: {
       id: "L0",
       role: "default",
@@ -382,7 +382,7 @@ export function survivalMethods(config = {}) {
     not_a_second_internet: true,
     get_never_enables: true,
     softwares_frozen: true,
-    softwares_count: 42,
+    softwares_count: 43,
     no_fan: true,
     doi: null,
     cid: null,

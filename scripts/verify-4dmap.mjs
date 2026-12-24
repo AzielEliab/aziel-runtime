@@ -566,7 +566,7 @@ void claimJoin;
 
 resetFourdmapStore();
 const catalog = softwareCatalog(origin, PRODUCTS);
-assert.equal(catalog.count, 42);
+assert.equal(catalog.count, 43);
 assert.equal(catalog.software.some((row) => row.slug === "aznews"), false);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 assert.equal(PUBLIC_MCP_TOOLS.includes("news_pin"), false);
@@ -834,7 +834,7 @@ assert.equal(libraryStill.result.library.map, LIBRARY_MAP);
 assert.notEqual(libraryStill.result.library.software, "AZNews");
 
 const softwareAgain = await (await handler(new Request(origin + "/v1/software"), env)).json();
-assert.equal(softwareAgain.count, 42);
+assert.equal(softwareAgain.count, 43);
 assert.equal(softwareAgain.software.some((row) => row.slug === "aznews"), false);
 
 const imageBytes = new TextEncoder().encode("aznews-image-bytes");
@@ -1185,7 +1185,7 @@ assert.equal(fetchedStatus.installed, false);
 assert.equal(fetchedStatus.mesh_node, false);
 assert.match(fetchedStatus.note, /join is live/i);
 assert.doesNotMatch(fetchedStatus.note, /\{/);
-assert.equal(softwareCatalog(origin, PRODUCTS).count, 42);
+assert.equal(softwareCatalog(origin, PRODUCTS).count, 43);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 
 console.log(`ok 4dmap ${product.version}: LIVE_OPS=${live.join(",")} stub=${STUB_OPS["4dmap"].join(",")} axes=${AXES.join("/")}`);

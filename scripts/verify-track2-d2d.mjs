@@ -72,8 +72,8 @@ import { negotiateBearer } from "../src/transport/routing.js";
 
 resetMeshStore();
 
-assert.equal(SUITE_SOFTWARE_COUNT, 42);
-assert.equal(PRODUCTS.length, 41);
+assert.equal(SUITE_SOFTWARE_COUNT, 43);
+assert.equal(PRODUCTS.length, 42);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 assert.deepEqual(TRACK2_ORDER, ["lan", "wifi", "bluetooth", "rf", "photon"]);
 assert.equal(negotiateBearer("icann").code, "AZP-BEARER-REFUSE");

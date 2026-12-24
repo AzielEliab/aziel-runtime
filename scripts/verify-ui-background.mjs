@@ -29,7 +29,7 @@ async function post(path, body) {
 }
 
 const software = await (await get("/v1/software")).json();
-assert.equal(software.count, 42, "Softwares count stays 42");
+assert.equal(software.count, 43, "Softwares count stays 43");
 
 const home = await (await handler(new Request(origin + "/"), env)).text();
 const workspace = await (await handler(new Request(origin + "/workspace"), env)).text();

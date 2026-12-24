@@ -495,6 +495,17 @@ export const LIVE_OPS = {
     "cite",
     "limitations",
   ],
+  azconsequence: [
+    "health",
+    "skill",
+    "describe_domain",
+    "validate_case",
+    "score_scenarios",
+    "trace_gaps",
+    "compare_models",
+    "report_preview",
+    "verify_export",
+  ],
 };
 
 /**
@@ -701,6 +712,17 @@ export const STUB_OPS = {
   chronolock: ["scheduler", "targeting", "virality", "cron"],
   trajectorylock: ["certified", "shooter", "intent", "guilt", "store_media", "face"],
   spectrallock: ["spectrometer", "forensic", "invent_mark"],
+  azconsequence: [
+    "causal_verdict",
+    "truth_score",
+    "blame",
+    "guilt",
+    "intent_finding",
+    "personal_tracking",
+    "baseline_promotion",
+    "llm_call",
+    "fetch_source",
+  ],
 };
 
 const LIVE_SLUGS = new Set(Object.keys(LIVE_OPS));

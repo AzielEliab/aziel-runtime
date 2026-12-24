@@ -65,7 +65,7 @@ const punchUrl = classifyPeerUrl("https://relay.example/v1/mesh/relay?hole_punch
 assert.equal(punchUrl.code, NAT_REFUSE_CODE);
 
 const cards = listSoftwareEntries(PRODUCTS, "https://example.test");
-assert.equal(cards.length, 42);
+assert.equal(cards.length, 43);
 assert.equal(cards.every((card) => card.mesh && card.mesh.peer_bearers == null), true);
 assert.equal(cards.every((card) => card.mesh && card.mesh.survival_methods == null), true);
 
@@ -87,7 +87,7 @@ assert.equal(menu.invented_cid, false);
 assert.equal(menu.zenodo_live, false);
 assert.equal(menu.no_fan, true);
 assert.equal(menu.runtime_is_shelf, false);
-assert.equal(menu.softwares_count, 42);
+assert.equal(menu.softwares_count, 43);
 assert.deepEqual(
   menu.methods.map((method) => method.id),
   ["cf-worker-edge", "multi-relay", "direct-lan", "cap7-mesh-dns", "home-origin", "cold-shelves", "phoenix"],
@@ -225,7 +225,7 @@ assert.equal(meshBody.aznet_layers.default, "L0");
 assert.equal(meshBody.aznet_layers.L2.dns_publish, false);
 assert.equal(meshBody.peer_bearers.layers.aznet_replaces_internet, false);
 assert.equal(meshBody.peer_bearers.layers.softwares_frozen, true);
-assert.equal(meshBody.peer_bearers.layers.softwares_count, 42);
+assert.equal(meshBody.peer_bearers.layers.softwares_count, 43);
 assert.equal(meshBody.enabled, true);
 assert.deepEqual(meshBody.bearers, ["suite-presence"]);
 assert.equal(meshBody.suite_presence, "on");
@@ -471,7 +471,7 @@ try {
   assert.equal(boundHealth.direct_mode, "direct-lan");
   assert.equal(boundHealth.survival.l1_live, false);
   assert.equal(boundHealth.survival.aznet_replaces_internet, false);
-  assert.equal(boundHealth.survival.softwares_count, 42);
+  assert.equal(boundHealth.survival.softwares_count, 43);
   assert.equal(boundHealth.survival.methods.find((method) => method.id === "direct-lan").live, false);
   assert.equal(boundHealth.survival.methods.find((method) => method.id === "multi-relay").live, false);
   const bare = await startInstance({ dataDir: join(bindRoot, "bare"), host: "0.0.0.0", port: 0, relays: [] });

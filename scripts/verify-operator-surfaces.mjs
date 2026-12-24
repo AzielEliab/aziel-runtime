@@ -72,7 +72,7 @@ function assertLattice(body) {
 }
 
 const catalog = softwareCatalog("https://aziel-runtime.example", PRODUCTS);
-assert.equal(catalog.count, 42);
+assert.equal(catalog.count, 43);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 const localOnly = catalog.software.filter((row) => row.status === "local_only").map((row) => row.slug);
 assert.deepEqual(localOnly, ["veillock"]);

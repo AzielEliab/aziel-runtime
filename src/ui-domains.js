@@ -19,7 +19,7 @@ export const UI_DOMAINS = Object.freeze([
   {
     id: "forensics",
     label: "Forensics",
-    softwares: ["4dmap", "spectrallock", "trajectorylock", "veillock", "vibelock", "shadowlock", "mialock"],
+    softwares: ["4dmap", "azconsequence", "spectrallock", "trajectorylock", "veillock", "vibelock", "shadowlock", "mialock"],
   },
   {
     id: "games",

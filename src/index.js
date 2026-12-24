@@ -1408,6 +1408,23 @@ const PRODUCTS_RAW = [
     banner:
       "AZVPN (AZVPN-CONCENTRATOR-1.0): automatic public VPN / tunnel concentrator. HTTPS/WS REAL. WireGuard / OpenVPN / L3 stay SLOT. default_vpn_backend azvpn; auto_use true. Separate software from AZNet and AZBrowser (same FragGate door). In-runtime placement (no invented product Worker). Author Aziel Eliab.",
   },
+  {
+    slug: "azconsequence",
+    name: "AZConsequence",
+    github: "https://github.com/AzielEliab/aziel-runtime",
+    ops: [
+      { op: "describe_domain", method: "POST", summary: "Describe the generic scenario-scoring mode and bounds. Domain adapters are UNAVAILABLE." },
+      { op: "validate_case", method: "POST", summary: "Strictly validate an azc.scenarios.v1 case (unknown fields, duplicate keys, pollution keys rejected)." },
+      { op: "score_scenarios", method: "POST", summary: "Finite-hypothesis model-conditional posterior with lineage dedupe and sensitivity grid. Causal conclusion ABSTAINED." },
+      { op: "trace_gaps", method: "POST", summary: "List unavailable evidence, instability, and unverified assumptions as questions." },
+      { op: "compare_models", method: "POST", summary: "Compare 2 to 8 caller-declared models. Agreement is not proof." },
+      { op: "report_preview", method: "POST", summary: "Preview a model-conditional report. Writes nothing." },
+      { op: "verify_export", method: "POST", summary: "Verify hash-linked receipts and build a 4DMap pattern-chain link only when personal === false and public_info === true." },
+    ],
+    example: { case_id: "hvac-synthetic" },
+    banner:
+      "AZConsequence (AZC-1.0-draft): bounded retrospective scenario scoring. Scores are MODEL_CONDITIONAL_UNCALIBRATED and the causal conclusion is ABSTAINED. Receipts are hash-linked, sealed, and tamper-evident. 4DMap pattern-chain export is fail-closed to non-personal public info and never promotes a baseline. In-runtime placement (no invented product Worker). FragGate only. Not deployed. Author Aziel Eliab.",
+  },
 ];
 
 
@@ -3091,7 +3108,7 @@ function staticPaths(origin, env = {}) {
       get: {
         operationId: "software_catalog",
         summary:
-          "First call: Softwares catalog. Pick a slug, then POST /v1/fraggate/call. library_lookup searches library papers and cites. FragGate stays the single exec door. Authoritative live software catalog for hubs and clients. Every product including AZChat LIVE+bound. EmbryoLock is live-with-local-destructive-boundary (worker_home embryolock-download-tracker). Whitestone is a live Worker-only placement (FragGate status none; Case Mode is a product feature; https://whitestone.vibelock.workers.dev/). Sort: Plain A–Z → Gate A–Z → Lock A–Z (Clock ≠ Lock). Sibling software under one FragGate door. Softwares-tab count includes placements (azinterface / decisiongate / forgereceipts / azcoherence / zkattest / mmconsensus / toolbench / azvpn / whitestone); isolation domain software_count is 33 (domains_are_doors:false). website_designs names mesh-resident azcorpus + azlibrary (downloadable to nodes; azlibrary upload is API token only). Hubs (azieleliab.com, azielcorpuslibrary.net, godlock.uk) fetch this on each Software-tab request. Default application/json. Accept: text/html returns a crawl HTML shell (unique title/description + JSON-LD) without changing the Worker homepage UI.",
+          "First call: Softwares catalog. Pick a slug, then POST /v1/fraggate/call. library_lookup searches library papers and cites. FragGate stays the single exec door. Authoritative live software catalog for hubs and clients. Every product including AZChat LIVE+bound. EmbryoLock is live-with-local-destructive-boundary (worker_home embryolock-download-tracker). Whitestone is a live Worker-only placement (FragGate status none; Case Mode is a product feature; https://whitestone.vibelock.workers.dev/). Sort: Plain A–Z → Gate A–Z → Lock A–Z (Clock ≠ Lock). Sibling software under one FragGate door. Softwares-tab count includes placements (azinterface / decisiongate / forgereceipts / azcoherence / zkattest / mmconsensus / toolbench / azvpn / azconsequence / whitestone); isolation domain software_count is 33 (domains_are_doors:false). website_designs names mesh-resident azcorpus + azlibrary (downloadable to nodes; azlibrary upload is API token only). Hubs (azieleliab.com, azielcorpuslibrary.net, godlock.uk) fetch this on each Software-tab request. Default application/json. Accept: text/html returns a crawl HTML shell (unique title/description + JSON-LD) without changing the Worker homepage UI.",
         tags: ["software"],
         responses: { "200": { description: "Sorted software[] plus count_note, isolation_software_count, tab_placement_slugs, domains (domains_are_doors:false), website_designs (azcorpus + azlibrary)" } },
       },
