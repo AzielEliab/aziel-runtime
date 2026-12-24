@@ -279,6 +279,22 @@ async function latestRows(repo) {
   const window = total ? await repo.rowRange(total - scan + 1, total) : [];
   const bySeq = new Map(window.map((r) => [r.seq, r]));
   const latest = new Map();
+  const missing = [];
+  for (const seq of Object.values(ml.live)) {
+    if (!bySeq.has(seq)) missing.push(Number(seq));
+  }
+  missing.sort((a, b) => a - b);
+  // Batch relocated/head reads. routedRepo.rowGet issues one Durable Object call per
+  // seq; GET /v1/4dmap/pins timed out (HTTP 408) when hundreds of live pins sat in
+  // sealed segments. rowRange fetches a whole segment window in one call.
+  let i = 0;
+  while (i < missing.length) {
+    let j = i;
+    while (j + 1 < missing.length && missing[j + 1] - missing[j] <= 64 && missing[j + 1] - missing[i] < 2000) j += 1;
+    const chunk = await repo.rowRange(missing[i], missing[j]);
+    for (const r of chunk) bySeq.set(r.seq, r);
+    i = j + 1;
+  }
   for (const [sid, seq] of Object.entries(ml.live)) {
     const r = bySeq.get(seq) || (await repo.rowGet(seq));
     if (r) latest.set(sid, r);
@@ -353,8 +369,34 @@ export async function mapPlot(repo, payload = {}) {
   const doc = { ...pinDoc({ layer: "plotted", pin_type, event: String(t.event || card.note || card.id).slice(0, 300), date: t.clock ? String(t.clock).slice(0, 40) : null, geo: { name: String(t.place || "").slice(0, 120), lat: Number(t.lat), lon: Number(t.lon), source: "fraggate:4dmap.library_pin" }, source: { op: "library_pin", card_id: card.id, card_h: card.h, surface: t.surface || null, src: card.src || null } }), plot_spec: PLOT_SPEC, quality_spec: PIN_QUALITY_SPEC };
   const row = await batch.add("map_pin", { ...doc, source_id });
   batch.seen["m:" + source_id] = { seq: row.seq, h: await sha256Hex(canonicalize(doc)) };
+  const { appendCrossLatticeRow } = await import("./cross-lattice-store.js");
+  const cross = await appendCrossLatticeRow(repo, batch, {
+    source_surface: "runtime",
+    source_chain: "azrt-dual-lattice-1.0",
+    source_seq: String(row.seq),
+    card_h: card.h,
+    receipt_h: null,
+    document_hash: row.lattice.document_hash,
+    runtime_primary: row.lattice.primary,
+    runtime_secondary: row.lattice.secondary,
+    recorded_at: String(row.at || "").replace(/\.\d{3}Z$/, "Z"),
+  });
   await batch.commit();
-  return { ok: true, spec: PLOT_SPEC, stored: true, seq: row.seq, source_id, layer: "plotted", pin_type, append_only: true };
+  return {
+    ok: true,
+    spec: PLOT_SPEC,
+    stored: true,
+    seq: row.seq,
+    source_id,
+    layer: "plotted",
+    pin_type,
+    append_only: true,
+    document_hash: row.lattice.document_hash,
+    primary: row.lattice.primary,
+    secondary: row.lattice.secondary,
+    lattice: { primary: row.lattice.primary, secondary: row.lattice.secondary, document_hash: row.lattice.document_hash },
+    cross_lattice: cross,
+  };
 }
 
 /** Pure: the corpus date as something Date.parse reads ("1101", "2026-07", "1936-08-07"). */

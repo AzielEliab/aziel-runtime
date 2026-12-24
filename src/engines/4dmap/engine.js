@@ -9,6 +9,7 @@
  */
 
 import { resetLatticeStore } from "./lattice.js";
+import { resetExtensionStores } from "./extension.js";
 
 export const PRODUCT = "4dmap";
 export const NAME = "4DMap";
@@ -186,6 +187,7 @@ export function resetFourdmapStore() {
   memory.walks = new Map();
   memory.seq = 0;
   resetLatticeStore();
+  resetExtensionStores();
 }
 
 function nowIso() {
