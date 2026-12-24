@@ -4,6 +4,6 @@
  * BUILD_BUNDLE_DIGEST is the four-file manifest. BUILD_SOURCE_DIGEST is executable source.
  * Author: Aziel Eliab.
  */
-export const BUILD_MANIFEST_DIGEST = "4da98a3d24f450bd35f036452cf599b6a8265eb80a2f1781a2317e956b41a6ef";
-export const BUILD_SOURCE_DIGEST = "cf7c48b50bf4ec3496f7995362e4973ed2775f1a216c341f144284018b57dca8";
+export const BUILD_MANIFEST_DIGEST = "f17e69bc1b4dffe48c15a073b43f90ce8ada7f853f9dced05b7edb3130cf5016";
+export const BUILD_SOURCE_DIGEST = "9abde623c2d22b4efe329e1eb0961e36c90eb99daf0956d58c02fd875c4fbefc";
 export const BUILD_BUNDLE_DIGEST = BUILD_MANIFEST_DIGEST;

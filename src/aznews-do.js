@@ -150,6 +150,33 @@ export class AzNewsStore {
           const { mapPlot } = await import("./engines/4dmap/map-store.js");
           return mapPlot(repo, body.payload || {});
         }
+        if (op === "map_cross_export") {
+          const repoNow = repo;
+          const total = await repoNow.count();
+          const rows = total ? await repoNow.rowRange(1, total) : [];
+          const points = rows.filter((r) => r.kind === "cross_lattice").map((r) => ({ seq: r.seq, h: r.doc && r.doc.h, core: r.doc && r.doc.core, lattice: r.lattice }));
+          return { ok: true, spec: "4DM-CROSS-LATTICE-V1", n: points.length, points, tip: points.length ? points[points.length - 1].h : "0".repeat(64) };
+        }
+        if (op === "map_cross_import") {
+          const { openBatch } = await import("./engines/4dmap/aznews-live.js");
+          const { verifyCrossChain } = await import("./engines/4dmap/cross-lattice.js");
+          const payload = body.payload || {};
+          if (payload.confirm !== true && payload.persist_confirmed !== true) {
+            return { ok: false, refused: true, code: "MCP-CONFIRM-REQUIRED", message: "Importing a cross-lattice bundle needs confirm=true. Nothing was stored." };
+          }
+          const bundle = payload.bundle || payload;
+          const verified = await verifyCrossChain(bundle);
+          if (!verified.match) return { ok: false, refused: true, code: "4DM-CROSS-VERIFY", message: "bundle failed verification" };
+          const batch = await openBatch(repo);
+          const { appendCrossLatticeRow } = await import("./engines/4dmap/cross-lattice-store.js");
+          const imported = [];
+          for (const point of (bundle.points || bundle)) {
+            const core = point.core || point;
+            imported.push(await appendCrossLatticeRow(repo, batch, core));
+          }
+          await batch.commit();
+          return { ok: true, imported: imported.length, points: imported };
+        }
         if (op === "map_read") {
           const { mapRead } = await import("./engines/4dmap/map-store.js");
           return mapRead(repo, body.payload || {});
@@ -185,7 +212,7 @@ function mapStubOf(ns) {
 
 /** Call the 4DMap store. Only map_tick, map_read and tether_push {chain:"4dmap"} are sent to it. Never throws. */
 export async function mapCall(env, op, payload = {}, extra = {}) {
-  if (!["map_tick", "map_read", "map_link", "map_plot", "tether_push", "ledger", "checkpoints", "rows"].includes(op)) return { ok: false, code: "4DMAP-STORE-OP", message: "Unknown 4DMap store op." };
+  if (!["map_tick", "map_read", "map_link", "map_plot", "map_cross_export", "map_cross_import", "tether_push", "ledger", "checkpoints", "rows"].includes(op)) return { ok: false, code: "4DMAP-STORE-OP", message: "Unknown 4DMap store op." };
   if (op === "tether_push") payload = { chain: "4dmap" };
   const stub = mapStubOf(env && env.AZNEWS);
   if (!stub) return { ok: false, code: "4DMAP-STORE-UNBOUND", message: "The store Durable Object is not bound in this isolate." };

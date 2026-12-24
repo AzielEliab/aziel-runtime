@@ -44,6 +44,7 @@ import {
   example,
 } from "./engine.js";
 import { layersCatalogWithFixturesOp, layersEpochOp, layerValidateOp, viewerConfigOp } from "./data-layers.js";
+import { EXTENSION_OPS, isExtensionOp, noteRuntimeCrossPoint, resetExtensionStores, runExtensionOp } from "./extension.js";
 
 export const FOURDMAP_OPS = [
   "health",
@@ -104,6 +105,7 @@ export const FOURDMAP_OPS = [
   "layers_epoch",
   "layer_validate",
   "viewer_config",
+  ...EXTENSION_OPS,
 ];
 
 /**
@@ -174,6 +176,7 @@ export function fourdmapSkillOp() {
 
 export function resetFourdmapLattice() {
   resetLatticeStore();
+  resetExtensionStores();
 }
 
 async function runLiveRead(op, payload, env) {
@@ -227,11 +230,37 @@ export async function runFourdmap(op, payload, _scratch, env) {
       } else if (ran === "library_pin" && out && out.ok) {
         out.persisted = { ok: false, stored: false, reason: dry ? "dry_run: nothing was stored." : "The 4dmap-v1 store is not bound in this isolate; the pin lives in this instance only." };
       }
+      if (ran === "library_pin" && out && out.ok && out.card && !dry) {
+        const persisted = out.persisted && out.persisted.ok ? out.persisted : {};
+        out.cross_lattice = await noteRuntimeCrossPoint({
+          source_surface: "runtime",
+          source_chain: persisted.document_hash || persisted.seq ? "azrt-dual-lattice-1.0" : "4dm-card-legacy",
+          source_seq: String(persisted.seq || 1),
+          card_h: out.card.h || out.h || null,
+          receipt_h: null,
+          document_hash: persisted.document_hash || (out.persisted && out.persisted.lattice && out.persisted.lattice.document_hash) || null,
+          runtime_primary: persisted.primary || (persisted.lattice && persisted.lattice.primary) || null,
+          runtime_secondary: persisted.secondary || (persisted.lattice && persisted.lattice.secondary) || null,
+        });
+      }
       if (env && env.AZNEWS && ran === "plot" && out && out.ok) {
         const { mapCall } = await import("../../aznews-do.js");
         const stored = await mapCall(env, "map_read", { layers: "plotted", limit: 200 });
         out.persisted_pins = stored && stored.ok ? stored.pins : [];
         out.persisted_store = stored && stored.ok ? { spec: "4DMAP-PLOT-PERSIST-1.0", count: (stored.pins || []).length, lattice_live: stored.lattice_live } : stored;
+      }
+      if (ran === "plot" && out && out.ok && !dry) {
+        const first = Array.isArray(out.pins) && out.pins[0] ? out.pins[0] : null;
+        out.cross_lattice = await noteRuntimeCrossPoint({
+          source_surface: "runtime",
+          source_chain: "4dm-card-legacy",
+          source_seq: String((out.n || (out.pins && out.pins.length) || 1)),
+          card_h: first && first.h ? first.h : null,
+          receipt_h: null,
+          document_hash: null,
+          runtime_primary: null,
+          runtime_secondary: null,
+        });
       }
       return latticeEnvelope(ran, out);
     } catch (err) {
@@ -278,6 +307,11 @@ export async function runFourdmap(op, payload, _scratch, env) {
   if (op === "layers_epoch") return layersEpochOp(payload);
   if (op === "layer_validate") return layerValidateOp(payload);
   if (op === "viewer_config") return viewerConfigOp(payload);
+  if (isExtensionOp(op)) {
+    const body = payload && typeof payload === "object" ? { ...payload } : {};
+    const out = await runExtensionOp(op, body);
+    return latticeEnvelope(op, out);
+  }
   return { unsupported: true };
 }
 
