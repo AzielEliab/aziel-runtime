@@ -40,7 +40,7 @@ ok((await hashOf(snap.contract)) === snap.contract_sha256, "snapshot contract ha
 
 // 2. locks unchanged. QNM named flags and Cap-7 active use are true. ICANN locks stay false.
 const c = buildLockstepContract(PRODUCTS);
-assert.deepEqual(c.locks, { softwares: 42, mcp_tools: 37, stub_op_count: 363, software_count: 33, health_count: 41 }); n++;
+assert.deepEqual(c.locks, { softwares: 42, mcp_tools: 37, stub_op_count: 372, software_count: 33, health_count: 41 }); n++;
 ok(c.runtime.version === "2.0.0-rc1", "version");
 const namedLive = new Set([
   "mesh_node_live",

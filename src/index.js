@@ -1366,6 +1366,23 @@ const PRODUCTS_RAW = [
     banner:
       "AZVPN (AZVPN-CONCENTRATOR-1.0): automatic public VPN / tunnel concentrator. HTTPS/WS REAL. WireGuard / OpenVPN / L3 stay SLOT. default_vpn_backend azvpn; auto_use true. Separate software from AZNet and AZBrowser (same FragGate door). In-runtime placement (no invented product Worker). Author Aziel Eliab.",
   },
+  {
+    slug: "azconsequence",
+    name: "AZConsequence",
+    github: "https://github.com/AzielEliab/aziel-runtime",
+    ops: [
+      { op: "describe_domain", method: "POST", summary: "Describe the generic scenario-scoring mode and bounds. Domain adapters are UNAVAILABLE." },
+      { op: "validate_case", method: "POST", summary: "Strictly validate an azc.scenarios.v1 case (unknown fields, duplicate keys, pollution keys rejected)." },
+      { op: "score_scenarios", method: "POST", summary: "Finite-hypothesis model-conditional posterior with lineage dedupe and sensitivity grid. Causal conclusion ABSTAINED." },
+      { op: "trace_gaps", method: "POST", summary: "List unavailable evidence, instability, and unverified assumptions as questions." },
+      { op: "compare_models", method: "POST", summary: "Compare 2 to 8 caller-declared models. Agreement is not proof." },
+      { op: "report_preview", method: "POST", summary: "Preview a model-conditional report. Writes nothing." },
+      { op: "verify_export", method: "POST", summary: "Verify hash-linked receipts and build a 4DMap pattern-chain link only when personal === false and public_info === true." },
+    ],
+    example: { case_id: "hvac-synthetic" },
+    banner:
+      "AZConsequence (AZC-1.0-draft): bounded retrospective scenario scoring. Scores are MODEL_CONDITIONAL_UNCALIBRATED and the causal conclusion is ABSTAINED. Receipts are hash-linked, sealed, and tamper-evident. 4DMap pattern-chain export is fail-closed to non-personal public info and never promotes a baseline. In-runtime placement (no invented product Worker). FragGate only. Not deployed. Author Aziel Eliab.",
+  },
 ];
 
 

@@ -46,7 +46,7 @@ assert.equal(listedBody.result.tools.length, 37);
 const softwareRes = await get("/v1/software");
 assert.equal(softwareRes.status, 200);
 const software = await softwareRes.json();
-assert.equal(software.count, 42);
+assert.equal(software.count, 43);
 
 const adoptRes = await get("/adopt.json");
 assert.equal(adoptRes.status, 200);
@@ -59,7 +59,7 @@ assert.equal(adopt.product, "Aziel Runtime");
 assert.equal(adopt.git_sha, software.git_sha);
 assert.equal(adopt.version_id, software.version_id);
 assert.equal(adopt.version_id_source, software.version_id_source);
-assert.equal(adopt.softwares_count, 42);
+assert.equal(adopt.softwares_count, 43);
 assert.equal(adopt.tools_list_count, 37);
 assert.equal(adopt.door, "fraggate");
 assert.equal(adopt.second_door, false);

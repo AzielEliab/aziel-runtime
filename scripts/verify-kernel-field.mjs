@@ -29,8 +29,10 @@ assert.equal(list.kernel_repo_url, "https://github.com/AzielEliab/fraggate");
 // and with the 4dmap artifact (hermetic tests do not dial news or weather feeds; counts unchanged).
 // and with the aznet skill line (tools/list is 37; fraggate_preview is the read-only dry run).
 // and with the 4dmap digest and op list (4DM-LAYER-CONTRACT-1.0 port from AzielEliab/4dmap #15 added layers_catalog, layers_epoch, layer_validate, viewer_config, additive; counts unchanged).
-assert.equal(list.registry_digest, "5ab2bf8ffddd4bd7e8c1d0925dc8ed645bc6fbc40fd78a79c961cbf56d99a63f");
-assert.equal(list.stub_op_count, 363);
-assert.equal(list.live_count, 42);
+// and with the AZConsequence in-runtime placement (adds slug azconsequence and 9 refused stub ops; stub_op_count 363 -> 372; FragGate registry live_count 42 -> 43; tools/list stays 37).
+// and with the AZConsequence 8c35560a hardening parity (__proto__ splitCase, exact receipt key set, required pattern h, year 0000; counts unchanged).
+assert.equal(list.registry_digest, "ec642341c9ac02dc1548441ffb18b27c967038319c82fc1c7e0fe46e4c280524");
+assert.equal(list.stub_op_count, 372);
+assert.equal(list.live_count, 43);
 n += 5;
 console.log(`ok kernel field: ${n} checks`);

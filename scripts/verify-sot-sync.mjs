@@ -101,7 +101,7 @@ function post(path, body) {
 
 const software = await jsonReq("/v1/software");
 assert.equal(software.status, 200);
-assert.equal(software.data.count, 42);
+assert.equal(software.data.count, 43);
 assert.equal(software.data.software.some((card) => card.slug === "jeeves" || card.slug === "ask-jeeves"), false);
 const corpus = software.data.software.find((card) => card.slug === "aziel-corpus");
 assert.equal(corpus.suite_help.software_tab, false);
@@ -119,7 +119,7 @@ assert.equal(dry.data.written, false);
 assert.equal(dry.data.receipt, null);
 assert.equal(dry.data.sot.version_id, null);
 assert.match(dry.data.sot.version_id_note, /does not expose version_id/);
-assert.equal(dry.data.sot.softwares_count, 42);
+assert.equal(dry.data.sot.softwares_count, 43);
 assert.equal(dry.data.sot.git_sha, BUILD_GIT_SHA);
 assert.equal(dry.data.sot.ask_jeeves.software_tab, false);
 assert.equal(dry.data.sot.ask_jeeves.in_softwares_cards, false);
@@ -182,7 +182,7 @@ const ledger = applied.data.outlets.find((row) => row.id === "mesh-sot-ledger");
 assert.equal(ledger.status, "ok");
 assert.equal(ledger.apply, "written");
 assert.equal(ledger.last_applied.git_sha, BUILD_GIT_SHA);
-assert.equal(ledger.last_applied.softwares_count, 42);
+assert.equal(ledger.last_applied.softwares_count, 43);
 assert.equal(ledger.last_applied.version_id, null);
 const godlock = applied.data.outlets.find((row) => row.id === "godlock.uk-catalog");
 assert.equal(godlock.apply, "written");
@@ -220,7 +220,7 @@ assert.equal(godlockPost.body.outlet_id, "godlock-uk");
 assert.equal(godlockPost.body.confirm, true);
 assert.equal(godlockPost.body.git_sha, BUILD_GIT_SHA);
 assert.equal(godlockPost.body.version_id, null);
-assert.equal(godlockPost.body.count, 42);
+assert.equal(godlockPost.body.count, 43);
 
 citeDown = true;
 const again = await post("/v1/mesh/sot-sync", { confirm: true });
@@ -249,14 +249,14 @@ assert.equal(meshAfter.data.software_nodes, meshBefore.data.software_nodes);
 
 const listed = await jsonReq("/v1/mesh/outlets");
 assert.equal(listed.status, 200);
-assert.equal(listed.data.outlets.find((row) => row.id === "mesh-sot-ledger").last_applied.softwares_count, 42);
+assert.equal(listed.data.outlets.find((row) => row.id === "mesh-sot-ledger").last_applied.softwares_count, 43);
 assert.equal(listed.data.outlets.some((row) => String(row.id).includes("foldlock02")), false);
 
 const door = await post("/v1/fraggate/call", { slug: "mesh", op: "sot-status", payload: {} });
 assert.equal(door.status, 200);
 assert.equal(door.data.ok, true);
 const doorBody = door.data.result || door.data;
-assert.equal(doorBody.sot ? doorBody.sot.softwares_count : door.data.sot.softwares_count, 42);
+assert.equal(doorBody.sot ? doorBody.sot.softwares_count : door.data.sot.softwares_count, 43);
 
 const viaInterface = await orchestrate({ call: "mesh_sot_sync", dry_run: true }, { fetchImpl: sotFetch });
 assert.equal(viaInterface.status, 200);
@@ -317,7 +317,7 @@ assert.equal(slowCite.status, "unreachable");
 assert.equal(slowCite.last_known.software_versions.foldlock, "tip-fixture");
 assert.equal(slowCite.invented, false);
 assert.notEqual(slowGodlock.status, "unreachable");
-assert.equal(slow.sot.softwares_count, 42);
+assert.equal(slow.sot.softwares_count, 43);
 assert.equal(slow.sot.version_id, null);
 
 const openapi = await jsonReq("/openapi.json");

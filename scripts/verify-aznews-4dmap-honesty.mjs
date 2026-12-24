@@ -28,7 +28,7 @@ for (const needle of [
   assert.match(doc, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `doc mentions ${needle}`);
 }
 
-assert.equal(listSoftwareEntries(PRODUCTS, "https://rt.example").length, 42);
+assert.equal(listSoftwareEntries(PRODUCTS, "https://rt.example").length, 43);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 assert.equal(PUBLIC_MCP_TOOLS.includes("news_pin"), false);
 assert.equal(listSoftwareEntries(PRODUCTS, "https://rt.example").some((r) => r.slug === "aznews"), false);

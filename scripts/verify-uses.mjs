@@ -497,10 +497,10 @@ assert.equal(softwaresCall.status, 200);
 assert.equal(softwaresCall.data.result.isError, false);
 const softwaresText = softwaresCall.data.result.content[0].text;
 const softwaresBody = softwaresCall.data.result.structuredContent;
-assert.equal(softwaresBody.result.count, 42);
-assert.match(softwaresText, /Softwares 42/);
+assert.equal(softwaresBody.result.count, 43);
+assert.match(softwaresText, /Softwares 43/);
 assert.match(softwaresText, /deploy lag/);
-assert.doesNotMatch(softwaresText, /"count": 42/);
+assert.doesNotMatch(softwaresText, /"count": 43/);
 
 await jsonReq(detailHttp, "/mcp", {
   method: "POST",
@@ -541,7 +541,7 @@ await jsonReq(detailHttp, "/v1/fraggate/describe?slug=spectrallock");
 await jsonReq(detailHttp, "/v1/fraggate/describe?slug=%3Cimg%20src=x%3E");
 const softwareGet = await jsonReq(detailHttp, "/v1/software");
 assert.equal(softwareGet.status, 200);
-assert.equal(softwareGet.data.count, 42);
+assert.equal(softwareGet.data.count, 43);
 
 const detailUses = await readUses(detailHttp);
 assert.equal(detailUses.uses, beforeDetail + 8, `detail uses total ${detailUses.uses}`);
