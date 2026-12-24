@@ -17,6 +17,10 @@ LIVE fabric on this Worker (not Softwares-tab): CL-WP-0.4, AP-WP-0.2, SG-WP-0.1,
 
 **AZRT-HARNESS-CONTROLS-1.0** ([`AZRT-HARNESS-CONTROLS-1.0.md`](AZRT-HARNESS-CONTROLS-1.0.md)) is RIB-062: high-impact writes need a harness-side check. A skip refuses `CONTROL-BYPASSED`. Not LIVE. AZRT-ANCHOR-COVERAGE-1.0 already uses the label RIB-062 for kill-to-page; that module is unchanged.
 
+**AZRT-TRAJECTORY-1.0** ([`AZRT-TRAJECTORY-1.0.md`](AZRT-TRAJECTORY-1.0.md)) is RIB-063: required policy checkpoints plus outcome. A missing checkpoint is `trajectory_fail`. Not LIVE. AZRT-ANCHOR-COVERAGE-1.0 already uses the label RIB-063 for kill-to-page; that module is unchanged.
+
+**AZRT-ANCHOR-TIER-1.0** ([`AZRT-ANCHOR-TIER-1.0.md`](AZRT-ANCHOR-TIER-1.0.md)) is RIB-077: sync external anchoring for high-risk and refused calls, Merkle checkpoints for routine steps. Not LIVE. No paid provider.
+
 **AZRT-GROUP-D-RECEIPTS-1.0** ([`AZRT-GROUP-D-RECEIPTS-1.0.md`](AZRT-GROUP-D-RECEIPTS-1.0.md)) is RIB-048 through RIB-051 on the session receipt chain: witnessed build attestation checked before exec, a sealed second-mint refusal, a runtime writer fence and stop, and harness-only receipt seals. Not live. Receipts are hash-linked and sealed, not signed. Cap-7 is not ICANN. Paid satellite stays HELD. No new MCP tool.
 
 **AZRT-X-REPLY-POLICY-1.0** ([`AZRT-X-REPLY-POLICY-1.0.md`](AZRT-X-REPLY-POLICY-1.0.md)) is the Nov 6–19 reply plane on the existing session, MCP, and ChainLock paths: caller attribution inside tool-call and refused receipts, deterministic pre-action hooks with an append-only decision chain, write-ahead rate and cooldown journals, fail-closed MCP policy refresh, pinned runtime MCP / peer manifests, and a guardian that refuses audit-clearing writes. DRAFT. Receipts are hash-linked and sealed, not signed. Cap-7 is not ICANN. Paid satellite stays HELD. Remain-OFF stays refused. No new MCP tool.

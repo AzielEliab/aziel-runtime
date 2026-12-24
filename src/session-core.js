@@ -206,6 +206,11 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "grantor_id",
     "grant_snapshot_hash",
     "cap_journal",
+    "checkpoint",
+    "anchor_tier",
+    "anchor_status",
+    "merkle_checkpoint",
+    "anchor_result",
   ]) {
     delete rest[key];
   }
@@ -231,7 +236,10 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     buildAttest = attest.view;
   }
   // R4 backstop: no non-close row may eat the close reserve (stale/revoke/pause/resume/refused included).
-  if (!CLOSE_EVENTS.includes(event) && roomLeft(session) <= 0) {
+  // RIB-077: a sync-tier receipt also seals a following anchor_result, so both slots must be free first.
+  const syncPair = await syncAnchorPairNeeded(session, event, payload);
+  const slotsNeeded = syncPair ? 2 : 1;
+  if (!CLOSE_EVENTS.includes(event) && roomLeft(session) < slotsNeeded) {
     const reserve = closeReserveFor(session);
     throw sessionError(409, "receipt_cap", `session receipt cap ${RECEIPT_CAP} reached (the last ${reserve} slots are reserved for close)`, { receipt_count: (session.receipts || []).length, receipt_cap: RECEIPT_CAP, close_reserve: reserve, written: false });
   }
@@ -299,6 +307,28 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
   if ((event === "exec" || event === "refused" || event === "intent") && extra && extra.cap_journal) {
     partial.cap_journal = extra.cap_journal;
   }
+  // RIB-063: sealed checkpoint pass. Caller extras were stripped; only the runtime stamp lands.
+  if (event === "checkpoint" && extra && extra.checkpoint && extra.checkpoint.pass === true && typeof extra.checkpoint.name === "string") {
+    partial.checkpoint = { name: extra.checkpoint.name, pass: true, spec: "AZRT-TRAJECTORY-1.0" };
+  }
+  // RIB-077: two-tier anchoring, only when the session opted in.
+  if (session && session.policy && session.policy.anchor_cadence === true) {
+    const { tierFor, publishSyncHead, TIER_SYNC, sessionMerkleCheckpoint } = await import("./anchor-tier.js");
+    const op = payload && payload.intent && payload.intent.op ? payload.intent.op : null;
+    const readOnly = op && /^(health|skill|doctor|list|status|verify)$/i.test(String(op));
+    const tier = event === "refused" || (event === "exec" && !readOnly) ? TIER_SYNC : tierFor({ event, refused: event === "refused" });
+    partial.anchor_tier = event === "anchor_result" ? "async_merkle_checkpoint" : event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
+    if (partial.anchor_tier === TIER_SYNC) {
+      // Fixed pre-publish state is inside the receipt hash. The outcome lands on a later anchor_result.
+      partial.anchor_status = "anchor_pending";
+    }
+    if (event === "anchor_result" && extra && extra.anchor_result && typeof extra.anchor_result === "object") {
+      partial.anchor_result = extra.anchor_result;
+    }
+    if (event === "close") {
+      partial.merkle_checkpoint = await sessionMerkleCheckpoint(session.receipts || []);
+    }
+  }
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
   // model_id on the fingerprint is the harness self-report, not this extra.
   const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
@@ -320,6 +350,24 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
   session.receipts.push(receipt);
   session.head_hash = receipt.hash;
   session.updated_at = nowIso;
+  // RIB-077: seal first, publish this receipt's own hash, then seal a hash-linked anchor_result.
+  if (receipt.anchor_tier === "sync_external" && event !== "anchor_result") {
+    const { publishSyncHead } = await import("./anchor-tier.js");
+    const published = await publishSyncHead(receipt.hash);
+    await appendReceipt(session, "anchor_result", {
+      target_hash: receipt.hash,
+      anchor_status: published.status,
+      anchored_hash: published.ok && published.anchored_hash === receipt.hash ? receipt.hash : null,
+      reason: published.reason || null,
+    }, nowIso, {
+      anchor_result: {
+        target_hash: receipt.hash,
+        anchor_status: published.status,
+        anchored_hash: published.ok && published.anchored_hash === receipt.hash ? receipt.hash : null,
+        reason: published.reason || null,
+      },
+    });
+  }
   return receipt;
 }
 
@@ -453,6 +501,14 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { checkDelegatedReceipts } = await import("./delegated-sid.js");
   const delegated_sid = checkDelegatedReceipts((receipts || []).filter(Boolean));
   for (const e of delegated_sid.errors) errors.push({ seq: e.seq, error: e.error });
+  // RIB-063: missing required checkpoints fail verify. Specs without checkpoints are skipped.
+  const { checkTrajectory } = await import("./trajectory.js");
+  const trajectory = checkTrajectory((receipts || []).filter(Boolean));
+  for (const e of trajectory.errors) errors.push({ seq: e.seq, error: e.error });
+  // RIB-077: unanchored sync_external receipts and a broken Merkle checkpoint fail verify.
+  const { checkAnchorTier } = await import("./anchor-tier.js");
+  const anchor_tier = await checkAnchorTier((receipts || []).filter(Boolean));
+  for (const e of anchor_tier.errors) errors.push({ seq: e.seq, error: e.error });
   const hashPresent = (receipts || []).length > 0 && (receipts || []).every((r) => r && typeof r.hash === "string");
   return {
     ok: errors.length === 0,
@@ -475,6 +531,8 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     scope_coverage,
     authz_snapshot,
     delegated_sid,
+    trajectory,
+    anchor_tier,
     expect_spec,
     spec_stale,
     issuer_append,
@@ -631,6 +689,9 @@ export function mergePolicy(current, incoming) {
   if (incoming.kv_increment !== undefined) {
     next.kv_increment = incoming.kv_increment === true;
   }
+  if (incoming.anchor_cadence !== undefined) {
+    next.anchor_cadence = incoming.anchor_cadence === true;
+  }
   if (incoming.lamb_banners !== undefined) {
     next.lamb_banners = incoming.lamb_banners !== false;
   }
@@ -748,6 +809,18 @@ function auditPublic(session) {
 
 function roomLeft(session) {
   return RECEIPT_CAP - closeReserveFor(session) - ((session && session.receipts) || []).length;
+}
+
+/** RIB-077: sync-tier rows append a hash-linked anchor_result and therefore need two free slots. */
+async function syncAnchorPairNeeded(session, event, payload) {
+  if (!session || !session.policy || session.policy.anchor_cadence !== true) return false;
+  if (event === "anchor_result" || CLOSE_EVENTS.includes(event)) return false;
+  const { TIER_SYNC, tierFor } = await import("./anchor-tier.js");
+  const op = payload && payload.intent && payload.intent.op ? payload.intent.op : null;
+  const readOnly = op && /^(health|skill|doctor|list|status|verify)$/i.test(String(op));
+  const tier = event === "refused" || (event === "exec" && !readOnly) ? TIER_SYNC : tierFor({ event, refused: event === "refused" });
+  const anchorTier = event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
+  return anchorTier === TIER_SYNC;
 }
 
 function requireReceiptRoom(session) {
@@ -1511,6 +1584,20 @@ export async function applyAuditHealth(session, nowIso, raw) {
   return appendReceipt(session, "audit_path", {}, nowIso, { audit_path: req.audit_path });
 }
 
+/** RIB-063: seal a named policy checkpoint pass. Missing checkpoints fail verify at close. */
+export async function sealCheckpoint(session, name, nowIso) {
+  if (!session) throw sessionError(404, "session_not_found", "session not found");
+  requireOpen(session, nowIso);
+  requireReceiptRoom(session);
+  const label = String(name || "").trim();
+  if (!/^[A-Za-z0-9._:-]{1,80}$/.test(label)) {
+    throw sessionError(400, "CHECKPOINT-INVALID", "checkpoint name must be a short id", { written: false });
+  }
+  return appendReceipt(session, "checkpoint", { checkpoint: { name: label, pass: true } }, nowIso, {
+    checkpoint: { name: label, pass: true },
+  });
+}
+
 export async function applyClose(session, nowIso, { force = false, additive = null, delivered = null, observerRecords = null } = {}) {
   if (!session) throw sessionError(404, "session_not_found", "session not found");
   // RIB-052: when stamp #1 froze artifacts, the harness check runs first (bad delivery input refuses, nothing written).
@@ -1549,6 +1636,10 @@ export async function applyClose(session, nowIso, { force = false, additive = nu
   const wipe = session.policy && session.policy.wipe_on_close === true;
   if (wipe) session.wiped = true;
   let closeAdditive = additiveReceiptFields(additive);
+  if (closeAdditive.verdict != null) {
+    const { closeVerdictForTrajectory } = await import("./trajectory.js");
+    closeAdditive = { ...closeAdditive, verdict: closeVerdictForTrajectory(session.receipts, closeAdditive.verdict) };
+  }
   let deliveryReceipt = null;
   let gapReceipt = null;
   let reconcileReceipt = null;

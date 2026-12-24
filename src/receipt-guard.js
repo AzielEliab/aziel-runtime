@@ -65,9 +65,20 @@ export async function expectSpecOf(raw) {
   const bad = (message) => ({ ok: false, code: "EXPECT-SPEC-INVALID", spec: EXPECT_SPEC, message, executed: false });
   if (typeof raw !== "object" || Array.isArray(raw)) return bad("expect must be an object { spec, verdict_criteria }.");
   if (raw.spec == null || raw.verdict_criteria == null) return bad("expect needs both spec (expected state) and verdict_criteria.");
+  if (raw.checkpoints !== undefined || (raw.spec && typeof raw.spec === "object" && raw.spec.checkpoints !== undefined)) {
+    const { checkpointDeclError } = await import("./trajectory.js");
+    if (raw.checkpoints !== undefined) {
+      const decl = checkpointDeclError(raw.checkpoints);
+      if (decl) return bad(decl);
+    }
+    if (raw.spec && typeof raw.spec === "object" && raw.spec.checkpoints !== undefined) {
+      const nested = checkpointDeclError(raw.spec.checkpoints);
+      if (nested) return bad(nested);
+    }
+  }
   let text;
   try {
-    text = canonicalize({ spec: raw.spec, verdict_criteria: raw.verdict_criteria, ...(raw.world_version != null ? { world_version: raw.world_version } : {}) });
+    text = canonicalize({ spec: raw.spec, verdict_criteria: raw.verdict_criteria, ...(raw.world_version != null ? { world_version: raw.world_version } : {}), ...(Array.isArray(raw.checkpoints) ? { checkpoints: raw.checkpoints } : {}) });
   } catch {
     return bad("expect must be plain JSON.");
   }

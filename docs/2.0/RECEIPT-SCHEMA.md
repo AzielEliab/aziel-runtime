@@ -469,3 +469,21 @@ Source: RIB-062. Code: `src/harness-controls.js`. Tests: `scripts/verify-rib-061
 High-impact writes run a harness-side scan before exec. A skip (`--no-verify`, `no_verify`, or an env flag) refuses `CONTROL-BYPASSED` and seals a refusal receipt. A secret-bearing write cannot land solely because a client hook was bypassed. An honest clean scan still succeeds. Ordinary reads are unchanged. AZRT-ANCHOR-COVERAGE-1.0 uses the label RIB-062 for kill-to-page; that module is unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
 
 Addendum 2026-12-22 (RIB-061 / RIB-062 review). Cap rebuild fails closed with `CAP-LOG-CORRUPT` when receipts are empty, the first receipt is not `open`, the tip hash does not match `head_hash`, or the sealed count disagrees. The sealed log is authoritative over `_limit_journal`; a disagreeing memory journal fails closed. Malformed `cap_journal` stamps fail closed. An accepted intent seals an `intent` receipt so an uncommitted slot survives restart. Skip detection also covers `no_verify` of `"1"` or `"yes"`, `NO_VERIFY`, `--no-verify` in `cmd` or `args`, and nested `options.no_verify` / `opts.no_verify`.
+
+## 19. Trajectory verdict (AZRT-TRAJECTORY-1.0, RIB-063, not live)
+
+Source: RIB-063. Code: `src/trajectory.js`. Tests: `scripts/verify-rib-063-077.mjs`. Paper: [AZRT-TRAJECTORY-1.0](../designs/AZRT-TRAJECTORY-1.0.md).
+
+An expected-state spec may declare `checkpoints`, a list of named policy checks. Each check seals a `checkpoint` receipt with `pass: true`. verify reports a closed run as clean only when the verdict passes and every required checkpoint is present. A missing checkpoint is `trajectory_fail`, never an implicit pass. Specs without checkpoints still verify. AZRT-ANCHOR-COVERAGE-1.0 uses the label RIB-063 for kill-to-page; that module is unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+## 20. Two-tier witness anchoring cadence (AZRT-ANCHOR-TIER-1.0, RIB-077, not live)
+
+Source: RIB-077. Code: `src/anchor-tier.js`. Tests: `scripts/verify-rib-063-077.mjs`. Paper: [AZRT-ANCHOR-TIER-1.0](../designs/AZRT-ANCHOR-TIER-1.0.md).
+
+When a session sets `anchor_cadence: true`, receipts carry `anchor_tier` and `anchor_status`. High-risk and refused calls use `sync_external` and attempt an external head publish before returning. Routine steps use `async_merkle_checkpoint` and batch into a Merkle root at close. verify flags `SYNC-ANCHOR-PENDING` and `MERKLE-CHECKPOINT-MISMATCH`. No paid provider is used. Sessions without `anchor_cadence` are unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+Addendum 2026-12-22 (RIB-063 / RIB-077 review). `expectSpecOf` refuses a present `checkpoints` value that is not an array, contains a non-string, fails `^[A-Za-z0-9._:-]{1,80}$`, or repeats a name (`EXPECT-SPEC-INVALID`). verify reports `CHECKPOINT-DECL-INVALID` when a sealed declaration is invalid. Checkpoint passes count only on `event: "checkpoint"` with a top-level stamp. The open receipt is found by event, not by index. A sync anchor seals the receipt first, publishes that receipt's own `hash`, and records `anchored_hash`. A hanging publisher times out to `anchor_pending`. Non-hex Merkle leaves are rejected.
+
+Addendum 2026-12-22, second review (RIB-063 / RIB-077). A sync receipt seals its pre-publish `anchor_status: "anchor_pending"` inside the hash. After publish, a hash-linked `anchor_result` receipt records `target_hash`, `anchor_status`, and `anchored_hash`. verify requires that result for every `sync_external` receipt. Editing a sealed pending receipt fails `hash_mismatch`. `expectSpecOf` also validates `checkpoints` nested under `expect.spec.checkpoints`.
+
+Addendum 2026-12-22, third review (RIB-063 / RIB-077). A sync-tier receipt needs two free receipt slots before it is sealed or published: the target row and the following `anchor_result`. With one slot left, exec fails `receipt_cap` and the chain is unchanged. If both top-level `checkpoints` and nested `spec.checkpoints` are present, both are validated. Nested `checkpoints: null` fails at open and at verify.
