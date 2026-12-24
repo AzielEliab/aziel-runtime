@@ -3066,7 +3066,7 @@ function staticPaths(origin, env = {}) {
       get: {
         operationId: "software_catalog",
         summary:
-          "First call: Softwares catalog. Pick a slug, then POST /v1/fraggate/call. library_lookup searches library papers and cites. FragGate stays the single exec door. Authoritative live software catalog for hubs and clients. Every product including AZChat LIVE+bound. EmbryoLock is live-with-local-destructive-boundary (worker_home embryolock-download-tracker). Whitestone is a live Worker-only placement (FragGate status none; Case Mode is a product feature; https://whitestone.vibelock.workers.dev/). Sort: Plain A–Z → Gate A–Z → Lock A–Z (Clock ≠ Lock). Sibling software under one FragGate door. Softwares-tab count includes placements (azinterface / decisiongate / forgereceipts / azcoherence / zkattest / mmconsensus / toolbench / azvpn / whitestone); isolation domain software_count is 33 (domains_are_doors:false). website_designs names mesh-resident azcorpus + azlibrary (downloadable to nodes; azlibrary upload is API token only). Hubs (azieleliab.com, azielcorpuslibrary.net, godlock.uk) fetch this on each Software-tab request. Default application/json. Accept: text/html returns a crawl HTML shell (unique title/description + JSON-LD) without changing the Worker homepage UI.",
+          "First call: Softwares catalog. Pick a slug, then POST /v1/fraggate/call. library_lookup searches library papers and cites. FragGate stays the single exec door. Authoritative live software catalog for hubs and clients. Every product including AZChat LIVE+bound. EmbryoLock is live-with-local-destructive-boundary (worker_home embryolock-download-tracker). Whitestone is a live Worker-only placement (FragGate status none; Case Mode is a product feature; https://whitestone.vibelock.workers.dev/). Sort: Plain A–Z → Gate A–Z → Lock A–Z (Clock ≠ Lock). Sibling software under one FragGate door. Softwares-tab count includes placements (azinterface / decisiongate / forgereceipts / azcoherence / zkattest / mmconsensus / toolbench / azvpn / azconsequence / whitestone); isolation domain software_count is 33 (domains_are_doors:false). website_designs names mesh-resident azcorpus + azlibrary (downloadable to nodes; azlibrary upload is API token only). Hubs (azieleliab.com, azielcorpuslibrary.net, godlock.uk) fetch this on each Software-tab request. Default application/json. Accept: text/html returns a crawl HTML shell (unique title/description + JSON-LD) without changing the Worker homepage UI.",
         tags: ["software"],
         responses: { "200": { description: "Sorted software[] plus count_note, isolation_software_count, tab_placement_slugs, domains (domains_are_doors:false), website_designs (azcorpus + azlibrary)" } },
       },
@@ -5123,6 +5123,30 @@ async function handleRequest(request, env, ctx) {
         );
       }
       if (held) return asHead(request, json(held.body, held.status || 200, extra(url.pathname)));
+    }
+
+    if (url.pathname === "/v1/delegated/backchannel-logout" && request.method === "POST") {
+      // RIB-078: back-channel logout intake. Operator token required. Raw tokens are not stored.
+      const { extractRuntimeToken, tokenSecret, timingSafeEqualString } = await import("./production.js");
+      const presented = extractRuntimeToken(request);
+      const secret = tokenSecret(env);
+      if (!secret || !presented || !timingSafeEqualString(presented, secret)) {
+        return json({ ok: false, code: presented ? "token_mismatch" : "token_required", executed: false }, presented ? 403 : 401);
+      }
+      let body = null;
+      try {
+        body = await request.json();
+      } catch {
+        body = null;
+      }
+      const { backchannelLogout } = await import("./delegated-sid.js");
+      const out = await backchannelLogout({
+        session_id: body && (body.session_id || body.sid),
+        reason: body && body.reason,
+        at: body && body.at,
+        env,
+      });
+      return json({ ...out, live: false, spec: "AZRT-DELEGATED-SID-1.0" }, out.ok ? 200 : 400);
     }
 
     if (url.pathname === "/v1/harness/diff" && request.method === "POST") {

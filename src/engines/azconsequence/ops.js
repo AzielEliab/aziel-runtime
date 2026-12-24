@@ -201,8 +201,6 @@ const WRAPPER_FIELDS = Object.freeze([
   "case",
   "case_json",
   "prev_receipt",
-  "personal",
-  "public_info",
   "domain",
   "models",
   "receipts",

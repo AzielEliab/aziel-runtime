@@ -594,8 +594,9 @@ async function handleExec(request, env, id, { json, PRODUCTS, BY_SLUG, upstreamF
     name: "runtime_session_exec",
     args: {
       ...body,
-      session_id: typeof body.session_id === "string" && body.session_id ? body.session_id : id,
+      session_id: id,
     },
+    boundSessionId: id,
     schemaHash: currentSchemaHash(),
     runtimeEnv: env,
     call: () => finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, upstreamFetch }),

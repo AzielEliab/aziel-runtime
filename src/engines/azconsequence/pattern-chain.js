@@ -372,6 +372,7 @@ export async function verifyPatternChain(entries, { expected_head = null } = {})
   const errors = [];
   if (!Array.isArray(entries)) return { ok: false, valid: false, length: 0, errors: ["pattern chain must be an array"], schema: PATTERN_SCHEMA };
   if (entries.length > 1024) return { ok: false, valid: false, length: entries.length, errors: ["pattern chain too long"], schema: PATTERN_SCHEMA };
+  if (entries.length === 0) return { ok: false, valid: false, length: 0, errors: ["pattern chain is empty"], schema: PATTERN_SCHEMA };
   let prev = GENESIS_HASH;
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
@@ -382,6 +383,10 @@ export async function verifyPatternChain(entries, { expected_head = null } = {})
     }
     for (const k of Object.keys(e)) if (!ALLOWED.has(k)) errors.push(at + ": unknown field " + JSON.stringify(k));
     for (const k of REQUIRED_FIELDS) if (!Object.hasOwn(e, k)) errors.push(at + ": missing " + k);
+    // Unhashed promotion-claiming keys are allowed only with 4dmap's exact values.
+    if (Object.hasOwn(e, "plane") && e.plane !== "C") errors.push(at + ": plane must be \"C\" when present");
+    if (Object.hasOwn(e, "baseline") && e.baseline !== false) errors.push(at + ": baseline must be false when present");
+    if (Object.hasOwn(e, "promoted_to_plane_a") && e.promoted_to_plane_a !== false) errors.push(at + ": promoted_to_plane_a must be false when present");
     if (e.schema !== PATTERN_SCHEMA) errors.push(at + ": schema");
     if (e.chain !== PATTERN_CHAIN || e.link_kind !== LINK_KIND || e.baseline_promotion !== false) errors.push(at + ": link policy");
     if (e.personal !== false || e.public_info !== true) errors.push(at + ": personal or non-public");
@@ -390,11 +395,9 @@ export async function verifyPatternChain(entries, { expected_head = null } = {})
     if (typeof e.prev !== "string" || !HEX64.test(e.prev)) errors.push(at + ": prev");
     else if (e.prev !== prev) errors.push(at + ": prev does not link to prior entry h");
     if (typeof e.seq !== "string" || !SEQ.test(e.seq)) errors.push(at + ": seq must be a string integer");
-    else if (e.seq !== String(i) && !(i === 0)) {
-      // seq must advance by one from the first entry
-      if (BigInt(e.seq) !== BigInt(entries[0] && typeof entries[0].seq === "string" && SEQ.test(entries[0].seq) ? entries[0].seq : "0") + BigInt(i)) errors.push(at + ": seq gap");
-    } else if (i === 0 && e.seq !== "0" && e.prev !== GENESIS_HASH) {
-      // continuation segments are allowed only if linked; handled by prev check
+    else if (e.seq !== String(i)) {
+      // seq is a string integer that starts at "0" and equals its index (standalone AZConsequence / 4dmap parity).
+      errors.push(at + ": seq must be " + JSON.stringify(String(i)));
     }
     if (!validUtc(e.recorded_at) || !String(e.recorded_at).endsWith("Z") && !String(e.recorded_at).endsWith("+00:00")) errors.push(at + ": recorded_at");
     const w = e.temporal_window;

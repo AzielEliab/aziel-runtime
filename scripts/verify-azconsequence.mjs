@@ -131,7 +131,7 @@ for (const [label, c] of blockedCases) {
   honest(r, "blocked " + label);
 }
 const legacy = await run("verify_export", { case: HVAC, personal: false, public_info: true });
-ok(legacy.exported === false && legacy.reason === "PERSONAL_OR_NON_PUBLIC_BLOCKED", "wrapper-level personal/public_info do not open the gate");
+ok(legacy.ok === false && legacy.code === "AZC-UNKNOWN-FIELD" && legacy.exported !== true && legacy.entry === undefined, "wrapper-level personal/public_info are not wrapper fields and fail closed (unknown field)");
 
 // Export envelope matches 4dmap#18.
 const e1 = await run("verify_export", { case: PUBLIC, recorded_at: "2026-12-24T15:00:00Z" });
@@ -307,5 +307,102 @@ ok(mine >= 0 && mine < suite.length - 1, "verify-azconsequence.mjs runs before v
   ok(gv.ok === true && gv.pattern_chain_check.head === gh, "4DMap golden vector entry verifies in runtime");
 }
 
+
+// aziel-runtime#429 Round 1 fixes: AuditBot P2-1, P2-2, P3-1, P3-2, P3-3.
+{
+  const { verifyPatternChain, verifyPatternLink } = await import("../src/engines/azconsequence/pattern-chain.js");
+  const { fraggateCall } = await import("../src/fraggate/door.js");
+  const { buildRegistry } = await import("../src/fraggate/registry.js");
+  const { PRODUCTS } = await import("../src/index.js");
+  const { memorySessionNamespace } = await import("../src/session-do.js");
+  const handler = (await import("../src/index.js")).default.fetch;
+  const env = { SESSION: memorySessionNamespace({}) };
+  const REG = buildRegistry(PRODUCTS);
+  const inject = (obj, key, raw) => JSON.parse(JSON.stringify(obj).replace(/^\{/, "{" + JSON.stringify(key) + ":" + raw + ","));
+  const doorCode = (out) => [out && out.code, out && out.result && out.result.code, out && out.result && out.result.error].filter(Boolean).join("|");
+  const doorRefused = (out) => out && out.ok === false && /AZC-PROTOTYPE-POLLUTION/.test(doorCode(out)) && !(out.result && (out.result.valid === true || out.result.exported === true));
+
+  // P2-1 (a): wrapper-level "__proto__" on validate_case.
+  const wrapProto = inject({ case: HVAC }, "__proto__", '{"x":1}');
+  ok(Object.hasOwn(wrapProto, "__proto__"), "repro (a) carries an own __proto__ key");
+  const directA = await run("validate_case", wrapProto);
+  ok(directA.ok === false && directA.code === "AZC-PROTOTYPE-POLLUTION", "direct validate_case rejects wrapper __proto__");
+  const fgA = await fraggateCall({ slug: "azconsequence", op: "validate_case", payload: wrapProto }, REG, REG.bySlug, env);
+  ok(doorRefused(fgA), "fraggateCall validate_case rejects wrapper __proto__ (got " + doorCode(fgA) + ")");
+  const fgA2 = await fraggateCall(inject({ slug: "azconsequence", op: "validate_case", case: HVAC }, "__proto__", '{"x":1}'), REG, REG.bySlug, env);
+  ok(doorRefused(fgA2), "fraggateCall validate_case rejects top-level args __proto__ (got " + doorCode(fgA2) + ")");
+  const rawPost = async (text) => {
+    const res = await handler(new Request("https://aziel-runtime.example/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: text }), env);
+    return { status: res.status, body: await res.json() };
+  };
+  const httpA = await rawPost('{"slug":"azconsequence","op":"validate_case","payload":' + JSON.stringify(wrapProto).replace(/^\{/, '{"__proto__":{"x":1},') + "}");
+  ok(doorRefused(httpA.body), "POST /v1/fraggate/call validate_case rejects wrapper __proto__ (got " + doorCode(httpA.body) + ")");
+  const httpA2 = await rawPost('{"slug":"azconsequence","op":"validate_case","__proto__":{"x":1},"payload":{"case":' + JSON.stringify(HVAC) + "}}");
+  ok(doorRefused(httpA2.body), "POST /v1/fraggate/call validate_case rejects top-level __proto__ (got " + doorCode(httpA2.body) + ")");
+
+  // P2-1 (b): "__proto__" inside visibility on verify_export.
+  const visProto = JSON.parse(JSON.stringify({ case: PUBLIC, recorded_at: "2026-12-24T15:00:00Z" }).replace('"visibility":{', '"visibility":{"__proto__":{"a":1},'));
+  ok(Object.hasOwn(visProto.case.visibility, "__proto__"), "repro (b) carries an own __proto__ key inside visibility");
+  const fgB = await fraggateCall({ slug: "azconsequence", op: "verify_export", payload: visProto }, REG, REG.bySlug, env);
+  ok(doorRefused(fgB), "fraggateCall verify_export rejects __proto__ inside visibility (got " + doorCode(fgB) + ")");
+  const httpB = await rawPost('{"slug":"azconsequence","op":"verify_export","payload":' + JSON.stringify(visProto) + "}");
+  ok(doorRefused(httpB.body), "POST /v1/fraggate/call verify_export rejects __proto__ inside visibility (got " + doorCode(httpB.body) + ")");
+  const httpB2 = await rawPost('{"slug":"azconsequence","op":"verify_export","payload":' + JSON.stringify({ case: HVAC, visibility: {} }).replace('"visibility":{}', '"visibility":{"__proto__":{"personal":false,"public_info":true}}') + "}");
+  ok(doorRefused(httpB2.body), "POST /v1/fraggate/call verify_export rejects wrapper visibility __proto__ (got " + doorCode(httpB2.body) + ")");
+
+  // P2-1 (c): in-process non-plain prototype case object.
+  const npCase = Object.assign(Object.create({ inherited: 1 }), HVAC);
+  const fgC = await fraggateCall({ slug: "azconsequence", op: "validate_case", payload: { case: npCase } }, REG, REG.bySlug, env);
+  ok(doorRefused(fgC), "fraggateCall validate_case rejects non-plain prototype case (got " + doorCode(fgC) + ")");
+  const fgC2 = await fraggateCall({ slug: "azconsequence", op: "validate_case", payload: Object.assign(Object.create({ inherited: 1 }), { case: HVAC }) }, REG, REG.bySlug, env);
+  ok(doorRefused(fgC2), "fraggateCall validate_case rejects non-plain prototype payload (got " + doorCode(fgC2) + ")");
+  for (const key of ["constructor", "prototype"]) {
+    const fgK = await fraggateCall({ slug: "azconsequence", op: "validate_case", payload: inject({ case: HVAC }, key, "1") }, REG, REG.bySlug, env);
+    ok(doorRefused(fgK), "fraggateCall validate_case rejects reserved key " + key);
+  }
+  const fgNull = await fraggateCall({ slug: "azconsequence", op: "validate_case", payload: { case: Object.assign(Object.create(null), HVAC) } }, REG, REG.bySlug, env);
+  ok(fgNull.ok === true && fgNull.result && fgNull.result.valid === true, "fraggateCall still accepts a null-prototype case");
+  const fgOk = await fraggateCall({ slug: "azconsequence", op: "validate_case", payload: { case: HVAC } }, REG, REG.bySlug, env);
+  ok(fgOk.ok === true && fgOk.result && fgOk.result.valid === true, "fraggateCall validate_case still validates the HVAC case");
+  const httpOk = await rawPost(JSON.stringify({ slug: "azconsequence", op: "verify_export", payload: { case: PUBLIC, recorded_at: "2026-12-24T15:00:00Z" } }));
+  ok(httpOk.body.ok === true && httpOk.body.result && httpOk.body.result.exported === true, "POST /v1/fraggate/call verify_export still exports the public case");
+  ok(Object.prototype.x === undefined && ({}).a === undefined && Object.prototype.inherited === undefined, "Object.prototype stays clean after door repros");
+
+  // P2-2: unhashed promotion-claiming keys must carry 4dmap's exact values.
+  const honestPlane = { ...en, plane: "C", baseline: false, promoted_to_plane_a: false };
+  ok((await verifyPatternChain([honestPlane])).ok === true, "plane C / baseline false / promoted_to_plane_a false accepted");
+  for (const [k, v] of [["plane", "A"], ["plane", "c"], ["plane", null], ["baseline", true], ["baseline", "false"], ["promoted_to_plane_a", true], ["promoted_to_plane_a", "yes"]]) {
+    const bad = { ...en, [k]: v };
+    const d = await verifyPatternChain([bad]);
+    ok(d.ok === false && d.valid === false, "pattern entry with " + k + "=" + JSON.stringify(v) + " rejected");
+    const viaOp = await run("verify_export", { pattern_chain: [bad] });
+    ok(viaOp.ok === false && viaOp.code === "AZC-TAMPER-DETECTED", "verify_export rejects pattern entry with " + k + "=" + JSON.stringify(v));
+    ok((await verifyPatternLink(bad)).ok === false, "verifyPatternLink rejects " + k + "=" + JSON.stringify(v));
+  }
+
+  // P3-1: seq must equal String(i), starting at "0".
+  const seq5 = { ...en, seq: "5" };
+  seq5.h = await computeEntryHash(seq5);
+  ok((await verifyPatternChain([seq5])).ok === false, "genesis entry with seq \"5\" rejected");
+  ok((await run("verify_export", { pattern_chain: [seq5] })).ok === false, "verify_export rejects genesis entry with seq \"5\"");
+  const second5 = { ...e2.entry, seq: "2" };
+  second5.h = await computeEntryHash(second5);
+  ok((await verifyPatternChain([en, second5])).ok === false, "second entry with seq \"2\" rejected");
+  ok((await verifyPatternChain([en, e2.entry])).ok === true, "seq \"0\", \"1\" chain still verifies");
+
+  // P3-2: empty pattern chain rejected.
+  const emptyDirect = await verifyPatternChain([]);
+  ok(emptyDirect.ok === false && emptyDirect.valid === false, "empty pattern_chain [] rejected directly");
+  const emptyOp = await run("verify_export", { pattern_chain: [] });
+  ok(emptyOp.ok === false && emptyOp.code === "AZC-TAMPER-DETECTED", "verify_export rejects empty pattern_chain []");
+
+  // P3-3: unread wrapper personal / public_info removed from the allowlist.
+  for (const extra of [{ personal: true }, { public_info: true }, { personal: false, public_info: true }]) {
+    const r = await run("verify_export", { case: PUBLIC, recorded_at: "2026-12-24T15:00:00Z", ...extra });
+    ok(r.ok === false && r.code === "AZC-UNKNOWN-FIELD" && r.exported !== true, "wrapper " + JSON.stringify(extra) + " fails closed as unknown field");
+    const v = await run("validate_case", { case: HVAC, ...extra });
+    ok(v.ok === false && v.code === "AZC-UNKNOWN-FIELD", "validate_case wrapper " + JSON.stringify(extra) + " fails closed as unknown field");
+  }
+}
 
 console.log("verify-azconsequence: " + checks + " checks passed");
