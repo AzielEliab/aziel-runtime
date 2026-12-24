@@ -30,7 +30,7 @@ assert.equal(list.kernel_repo_url, "https://github.com/AzielEliab/fraggate");
 // and with the aznet skill line (tools/list is 37; fraggate_preview is the read-only dry run).
 // and with the 4dmap digest and op list (4DM-LAYER-CONTRACT-1.0 port from AzielEliab/4dmap #15 added layers_catalog, layers_epoch, layer_validate, viewer_config, additive; counts unchanged).
 // and with the 4dmap digest and op list (History Lock, Pattern Mesh, HA-01..HA-13, 4DM-RECEIPT-V1, 4DM-CROSS-LATTICE-V1; additive; counts unchanged).
-assert.equal(list.registry_digest, "bcf965098f2fd6dd47b3dc7430fa0f18e9fc3334b315a945059c6ac66de88d4c");
+assert.equal(list.registry_digest, "63c04a66cbc0d61e2c5cff19ded750e5a7b42ab910444ba588ee02ac78b6dafa");
 assert.equal(list.stub_op_count, 363);
 assert.equal(list.live_count, 42);
 n += 5;

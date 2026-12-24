@@ -672,14 +672,13 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     const dry = src.dry_run;
     if (dry === true || dry === 1 || dry === "1" || dry === "true") payload = { ...payload, dry_run: true };
   }
-  // 4DMAP-PLOT-PERSIST-1.0: library_pin persists only with a top-level confirm=true on every door.
-  if (target.entry.slug === "4dmap" && resolved.op === "library_pin" && payload && typeof payload === "object" && !Array.isArray(payload)) {
-    const yes = (v) => v === true || v === 1 || v === "1" || v === "true";
-    payload = { ...payload, persist_confirmed: yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
-  }
+  // 4DMAP-PLOT-PERSIST-1.0 / History Lock: persist_confirmed comes only from the
+  // top-level FragGate confirm flag. Caller-supplied payload.confirm and
+  // payload.persist_confirmed are stripped so they cannot authorize a write.
   if (target.entry.slug === "4dmap" && payload && typeof payload === "object" && !Array.isArray(payload)) {
     const yes = (v) => v === true || v === 1 || v === "1" || v === "true";
-    payload = { ...payload, persist_confirmed: payload.persist_confirmed === true || yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
+    const { confirm: _confirm, persist_confirmed: _persist, ...rest } = payload;
+    payload = { ...rest, persist_confirmed: yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
   }
   // LATTICE-LEARN-1.0: a top-level dry_run rides into lattice-learn so a preview never moves the cursor.
   if (target.entry.slug === MEMORY_SLUG && /^lattice[-_]learn$/.test(String(resolved.op)) && payload && typeof payload === "object" && !Array.isArray(payload)) {

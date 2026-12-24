@@ -22,8 +22,11 @@ function refuse(code, message) {
   return { ok: false, refused: true, code, message };
 }
 
+const CASE_CAP = 32;
+const RUN_CAP = 32;
+
 function requireConfirm(payload, op) {
-  if (payload && (payload.persist_confirmed === true || payload.confirm === true || payload.dry_run === true)) return null;
+  if (payload && (payload.persist_confirmed === true || payload.dry_run === true)) return null;
   return refuse("MCP-CONFIRM-REQUIRED", `${op} appends an isolate receipt. Retry with confirm=true.`);
 }
 
@@ -170,13 +173,21 @@ export function auditEarthCompare(payload = {}) {
 
 export function auditModelRun(payload = {}) {
   const models = payload.models || ["M-YE-6000", "M-DT"];
+  const evidence = Array.isArray(payload.evidence) ? payload.evidence : [];
+  let verdict = "INCONCLUSIVE";
+  if (!evidence.length) verdict = "NOT_TESTABLE";
+  else if (payload.holdout_leak === true) verdict = "INCONCLUSIVE";
+  else if (payload.both_fail === true) verdict = "BOTH_INADEQUATE";
+  else if (payload.sparse === true) verdict = "INCONCLUSIVE";
   return {
     ok: true,
     op: "audit.model.run",
     engine: "HA-10",
     models,
     same_manifest: true,
-    verdict: payload.verdict || "INCONCLUSIVE",
+    evidence_n: evidence.length,
+    verdict,
+    caller_verdict_ignored: payload.verdict != null,
     preferred_result: false,
     invented_confidence: false,
   };
@@ -184,9 +195,13 @@ export function auditModelRun(payload = {}) {
 
 export async function auditReceiptVerify(payload = {}) {
   const { verifyReceipt } = await import("./receipt-v1.js");
-  if (payload.receipt) return { ok: true, op: "audit.receipt.verify", ...(await verifyReceipt(payload.receipt)) };
+  if (payload.receipt) {
+    const checked = await verifyReceipt(payload.receipt);
+    return { op: "audit.receipt.verify", ...checked };
+  }
   const { goldenReceipt } = await import("./receipt-v1.js");
-  return { ok: true, op: "audit.receipt.verify", golden: await goldenReceipt() };
+  const golden = await goldenReceipt();
+  return { ok: golden.receipt_match === true, op: "audit.receipt.verify", golden };
 }
 
 export function atlasCatalog(payload = {}) {
@@ -213,6 +228,7 @@ export function traceCase(payload = {}) {
   const gate = requireConfirm(payload, "trace.case");
   if (gate && payload.dry_run !== true) return gate;
   if (payload.dry_run === true) return { ok: true, dry_run: true, mutated: false };
+  if (cases.size >= CASE_CAP) return refuse("4DM-CAP", "trace case cap reached");
   const case_id = String(payload.case_id || `case-${cases.size + 1}`);
   const row = {
     case_id,
@@ -229,6 +245,7 @@ export function traceCase(payload = {}) {
 export function traceRun(payload = {}) {
   const gate = requireConfirm(payload, "trace.run");
   if (gate && payload.dry_run !== true) return gate;
+  if (runs.size >= RUN_CAP) return refuse("4DM-CAP", "trace run cap reached");
   if (payload.speed_kmh != null && payload.hours != null) {
     const bound = Number(payload.speed_kmh) * Number(payload.hours);
     const run = { run_id: `run-${runs.size + 1}`, feasible_km: bound, point: null, interpretation: "outer envelope, not a pin" };

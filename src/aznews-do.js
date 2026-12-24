@@ -159,23 +159,49 @@ export class AzNewsStore {
         }
         if (op === "map_cross_import") {
           const { openBatch } = await import("./engines/4dmap/aznews-live.js");
-          const { verifyCrossChain } = await import("./engines/4dmap/cross-lattice.js");
+          const { verifyCrossChain, unwrapCrossPoint, hashCrossLattice, CROSS_GENESIS } = await import("./engines/4dmap/cross-lattice.js");
           const payload = body.payload || {};
-          if (payload.confirm !== true && payload.persist_confirmed !== true) {
+          if (payload.persist_confirmed !== true) {
             return { ok: false, refused: true, code: "MCP-CONFIRM-REQUIRED", message: "Importing a cross-lattice bundle needs confirm=true. Nothing was stored." };
           }
           const bundle = payload.bundle || payload;
-          const verified = await verifyCrossChain(bundle);
+          const points = Array.isArray(bundle) ? bundle : bundle && Array.isArray(bundle.points) ? bundle.points : null;
+          if (!points) return { ok: false, refused: true, code: "4DM-CROSS-IMPORT", message: "points must be an array. Nothing was stored." };
+          const verified = await verifyCrossChain(points);
           if (!verified.match) return { ok: false, refused: true, code: "4DM-CROSS-VERIFY", message: "bundle failed verification" };
+          const total = await repo.count();
+          const rows = total ? await repo.rowRange(1, total) : [];
+          const stored = rows.filter((r) => r.kind === "cross_lattice").map((r) => r.doc && r.doc.h).filter(Boolean);
+          if (stored.length) {
+            const incoming = [];
+            for (const point of points) {
+              const checked = await hashCrossLattice(unwrapCrossPoint(point).coreSrc);
+              incoming.push(checked.h);
+            }
+            const prefix = incoming.slice(0, stored.length);
+            if (incoming.length < stored.length || prefix.some((h, i) => h !== stored[i])) {
+              return { ok: false, refused: true, code: "4DM-CROSS-ROLLBACK", message: "import would roll back or mismatch the stored cross-lattice prefix. Nothing was stored." };
+            }
+            if (incoming.length === stored.length) {
+              return { ok: true, imported: 0, idempotent: true, tip: stored[stored.length - 1] };
+            }
+          } else if (points.length && String((points[0].core || points[0]).prev_cross || "") !== CROSS_GENESIS) {
+            return { ok: false, refused: true, code: "4DM-CROSS-FORK", message: "empty store import must start at genesis. Nothing was stored." };
+          }
           const batch = await openBatch(repo);
           const { appendCrossLatticeRow } = await import("./engines/4dmap/cross-lattice-store.js");
           const imported = [];
-          for (const point of (bundle.points || bundle)) {
-            const core = point.core || point;
-            imported.push(await appendCrossLatticeRow(repo, batch, core));
+          for (const point of points) {
+            const core = unwrapCrossPoint(point).coreSrc;
+            const hashed = await hashCrossLattice(core);
+            if (stored.includes(hashed.h)) {
+              imported.push({ h: hashed.h, idempotent: true });
+              continue;
+            }
+            imported.push(await appendCrossLatticeRow(repo, batch, { ...core, prev_cross: core.prev_cross }));
           }
           await batch.commit();
-          return { ok: true, imported: imported.length, points: imported };
+          return { ok: true, imported: imported.filter((row) => !row.idempotent).length, points: imported };
         }
         if (op === "map_read") {
           const { mapRead } = await import("./engines/4dmap/map-store.js");

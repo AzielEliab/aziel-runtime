@@ -92,12 +92,40 @@ export async function mintReceipt({ payload, ...rest }) {
   return hashReceipt({ ...rest, payload_hash });
 }
 
+const RECEIPT_KEYS = new Set([...CORE_KEYS, "h", "payload", "core", "spec"]);
+
 export async function verifyReceipt(receipt) {
-  const src = receipt && typeof receipt === "object" ? receipt : {};
+  const src = receipt && typeof receipt === "object" && !Array.isArray(receipt) ? receipt : null;
+  if (!src) return { ok: false, match: false, code: "4DM-RECEIPT-VERIFY", message: "receipt must be an object", spec: RECEIPT_SPEC };
+  const extra = Object.keys(src).filter((key) => !RECEIPT_KEYS.has(key));
+  if (extra.length) {
+    return { ok: false, match: false, code: "4DM-RECEIPT-EXTRA", message: `unexpected receipt keys: ${extra.join(",")}`, spec: RECEIPT_SPEC };
+  }
+  const body = src.core && typeof src.core === "object" ? { ...src.core, h: src.h, payload: src.payload } : src;
+  if (src.payload == null) {
+    return { ok: false, match: false, code: "4DM-RECEIPT-PAYLOAD", message: "receipt payload missing", spec: RECEIPT_SPEC };
+  }
+  let recomputedPayload;
+  try {
+    recomputedPayload = await payloadHash(src.payload);
+  } catch (err) {
+    return { ok: false, match: false, code: err.code || "4DM-RECEIPT-PAYLOAD", message: err.message || String(err), spec: RECEIPT_SPEC };
+  }
+  const wantPayload = String(body.payload_hash || src.payload_hash || "").toLowerCase();
+  if (recomputedPayload !== wantPayload) {
+    return { ok: false, match: false, code: "4DM-RECEIPT-PAYLOAD", message: "payload hash mismatch", payload_hash: wantPayload, recomputed_payload_hash: recomputedPayload, spec: RECEIPT_SPEC };
+  }
   const want = String(src.h || "").toLowerCase();
-  const hashed = await hashReceipt(src);
-  const match = isHex64(want) && want === hashed.h;
-  return { ok: match, match, h: hashed.h, recomputed: hashed.h, core: hashed.core, spec: RECEIPT_SPEC };
+  if (!isHex64(want)) {
+    return { ok: false, match: false, code: "4DM-RECEIPT-HASH", message: "receipt hash missing", spec: RECEIPT_SPEC };
+  }
+  try {
+    const hashed = await hashReceipt(body);
+    const match = want === hashed.h;
+    return { ok: match, match, h: hashed.h, recomputed: hashed.h, core: hashed.core, payload_hash: recomputedPayload, spec: RECEIPT_SPEC };
+  } catch (err) {
+    return { ok: false, match: false, code: err.code || "4DM-RECEIPT-VERIFY", message: err.message || String(err), spec: RECEIPT_SPEC };
+  }
 }
 
 export async function goldenReceipt() {

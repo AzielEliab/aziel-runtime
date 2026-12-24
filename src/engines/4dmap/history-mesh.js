@@ -113,14 +113,46 @@ async function appendRail(rail, kind, payload, actor_ref = "runtime") {
     recorded_at: nowZ(),
     seq: String(state.seq[rail]),
   });
-  const row = { ...minted, payload };
+  const row = { ...minted, payload: structuredClone(payload) };
   state.rails[rail].push(row);
   return row;
 }
 
+const SOURCE_CAP = 128;
+const EVENT_CAP = 128;
+const SPEC_CAP = 64;
+const JOB_CAP = 64;
+const LAYER_IDS = new Set(LAYER_REGISTRY.map((row) => row.id));
+const META_IDS = new Set(META_PATTERNS.map((row) => row.id));
+
 function requireConfirm(payload, op) {
-  if (payload && (payload.persist_confirmed === true || payload.confirm === true || payload.dry_run === true)) return null;
+  if (payload && (payload.persist_confirmed === true || payload.dry_run === true)) return null;
   return refuse("MCP-CONFIRM-REQUIRED", `${op} is a History Lock / Pattern Mesh write. Retry with confirm=true. Nothing was appended.`);
+}
+
+function railHashes() {
+  const hashes = new Set();
+  for (const rail of Object.values(state.rails)) {
+    for (const row of rail) hashes.add(row.h);
+  }
+  return hashes;
+}
+
+async function verifyStoredRails() {
+  const { verifyReceipt } = await import("./receipt-v1.js");
+  const tips = {};
+  let match = true;
+  for (const rail of ["evidence", "derivation", "control"]) {
+    let prev = GENESIS_PREV;
+    for (const row of state.rails[rail]) {
+      const checked = await verifyReceipt(row);
+      const linked = row.core && row.core.prev === prev;
+      if (!checked.match || !linked) match = false;
+      prev = row.h;
+    }
+    tips[rail] = state.rails[rail].length ? state.rails[rail][state.rails[rail].length - 1].h : GENESIS_PREV;
+  }
+  return { match, tips };
 }
 
 export async function historySourceStage(payload = {}) {
@@ -131,6 +163,14 @@ export async function historySourceStage(payload = {}) {
   if (!source_id) return refuse("4DM-HISTORY-SOURCE", "history_source_stage needs source_id");
   if (!/^[a-f0-9]{64}$/.test(bytes_hash)) return refuse("4DM-HISTORY-HASH", "raw bytes must be hashed before parse");
   if (payload.dry_run === true) return { ok: true, dry_run: true, mutated: false, source_id, bytes_hash };
+  const prior = state.sources.get(source_id);
+  if (prior && prior.admission_state === "refused") {
+    return refuse("4DM-HISTORY-REFUSED", "a refused source stays refused; re-stage does not reset admission_state");
+  }
+  if (prior && prior.admission_state === "admitted") {
+    return refuse("4DM-HISTORY-ADMITTED", "an admitted source stays admitted; re-stage does not open a second genesis");
+  }
+  if (!prior && state.sources.size >= SOURCE_CAP) return refuse("4DM-CAP", "history source cap reached");
   const candidate = {
     source_id,
     bytes_hash,
@@ -150,10 +190,13 @@ export async function historyAdmit(payload = {}) {
   const source = state.sources.get(String(payload.source_id || payload.candidate_id || ""));
   if (!source) return refuse("4DM-HISTORY-MISSING", "unknown candidate");
   if (!payload.selector) return refuse("4DM-HISTORY-SELECTOR", "admission needs an exact evidence selector");
-  if (source.rights_status !== "approved" && payload.rights_status !== "approved") {
-    return refuse("4DM-HISTORY-RIGHTS", "rights must be approved before admission");
+  if (source.admission_state === "refused") return refuse("4DM-HISTORY-REFUSED", "a refused candidate cannot be admitted");
+  if (source.admission_state === "admitted") return refuse("4DM-HISTORY-ADMITTED", "candidate is already admitted; 4DMap does not duplicate events");
+  if (source.rights_status !== "approved") {
+    return refuse("4DM-HISTORY-RIGHTS", "rights must be approved on the stored candidate before admission");
   }
   if (payload.dry_run === true) return { ok: true, dry_run: true, mutated: false };
+  if (state.events.length >= EVENT_CAP) return refuse("4DM-CAP", "history event cap reached");
   source.admission_state = "admitted";
   source.selector = String(payload.selector);
   const event = {
@@ -202,6 +245,7 @@ export async function historyRetract(payload = {}) {
   if (gate && payload.dry_run !== true) return gate;
   const target = String(payload.target_hash || payload.receipt || "");
   if (!target) return refuse("4DM-HISTORY-TARGET", "retract needs target_hash");
+  if (!railHashes().has(target)) return refuse("4DM-HISTORY-MISSING", "retract target hash is not in the history store");
   if (payload.dry_run === true) return { ok: true, dry_run: true, mutated: false };
   const receipt = await appendRail("control", "RETRACT", { target_hash: target, reason: payload.reason || "retract" });
   return { ok: true, op: "history_retract", receipt: receipt.h, prior_kept: true };
@@ -212,6 +256,7 @@ export async function historyCorrect(payload = {}) {
   if (gate && payload.dry_run !== true) return gate;
   const target = String(payload.target_hash || payload.receipt || "");
   if (!target) return refuse("4DM-HISTORY-TARGET", "correct needs target_hash");
+  if (!railHashes().has(target)) return refuse("4DM-HISTORY-MISSING", "correct target hash is not in the history store");
   if (payload.dry_run === true) return { ok: true, dry_run: true, mutated: false };
   const receipt = await appendRail("evidence", "CORRECT", { target_hash: target, replacement_ref: payload.replacement_ref || null, reason: payload.reason || "correct" });
   return { ok: true, op: "history_correct", receipt: receipt.h, prior_kept: true };
@@ -244,10 +289,16 @@ export async function meshPatternRegister(payload = {}) {
   if (gate && payload.dry_run !== true) return gate;
   const spec = payload.spec && typeof payload.spec === "object" ? payload.spec : payload;
   const inputs = Array.isArray(spec.input_layer_ids) ? spec.input_layer_ids : [];
+  const operation_id = String(spec.operation_id || spec.meta_id || "MP-01");
   if (spec.cycle === true) return refuse("4DM-MESH-CYCLE", "pattern registration refuses a dependency cycle");
+  for (const id of inputs) {
+    if (!LAYER_IDS.has(String(id))) return refuse("4DM-MESH-LAYER", `unknown layer_id ${id}`);
+  }
+  if (!META_IDS.has(operation_id)) return refuse("4DM-MESH-META", `unknown meta-pattern ${operation_id}`);
   if (payload.dry_run === true) return { ok: true, dry_run: true, mutated: false };
-  const spec_hash = await payloadHash({ input_layer_ids: inputs, operation_id: spec.operation_id || spec.meta_id || "MP-01", window: spec.window || null });
-  state.specs.set(spec_hash, { spec_hash, input_layer_ids: inputs, operation_id: spec.operation_id || spec.meta_id || "MP-01" });
+  if (state.specs.size >= SPEC_CAP) return refuse("4DM-CAP", "pattern spec cap reached");
+  const spec_hash = await payloadHash({ input_layer_ids: inputs, operation_id, window: spec.window || null });
+  state.specs.set(spec_hash, { spec_hash, input_layer_ids: inputs, operation_id });
   const receipt = await appendRail("derivation", "SPEC", { spec_hash });
   return { ok: true, op: "mesh_pattern_register", spec_hash, receipt: receipt.h };
 }
@@ -285,6 +336,7 @@ export async function meshPatternRun(payload = {}) {
   const spec = state.specs.get(spec_hash);
   if (!spec) return refuse("4DM-MESH-SPEC", "unknown spec_hash");
   if (payload.dry_run === true) return { ok: true, dry_run: true, mutated: false };
+  if (state.jobs.size >= JOB_CAP) return refuse("4DM-CAP", "pattern job cap reached");
   let result;
   if (payload.fixture === "P01") result = { result: countSum([2, 3]) };
   else if (payload.fixture === "P02") result = rateOf(8, payload.exposure == null ? 100 : payload.exposure);
@@ -324,14 +376,22 @@ export async function meshCheckpoint(payload = {}) {
 }
 
 export async function meshVerify(payload = {}) {
-  const tips = payload.tips || {};
-  const actual = {
-    evidence: state.rails.evidence.length ? state.rails.evidence[state.rails.evidence.length - 1].h : GENESIS_PREV,
-    derivation: state.rails.derivation.length ? state.rails.derivation[state.rails.derivation.length - 1].h : GENESIS_PREV,
-    control: state.rails.control.length ? state.rails.control[state.rails.control.length - 1].h : GENESIS_PREV,
-  };
-  const match = (!tips.evidence || tips.evidence === actual.evidence) && (!tips.derivation || tips.derivation === actual.derivation) && (!tips.control || tips.control === actual.control);
-  return { ok: match, match, op: "mesh_verify", tips: actual, layers: LAYER_REGISTRY.length, meta_patterns: META_PATTERNS.length };
+  const verified = await verifyStoredRails();
+  const tips = payload.tips && typeof payload.tips === "object" ? payload.tips : null;
+  if (!tips || !tips.evidence || !tips.derivation || !tips.control) {
+    return {
+      ok: verified.match,
+      match: verified.match,
+      op: "mesh_verify",
+      tips: verified.tips,
+      rails_verified: verified.match,
+      layers: LAYER_REGISTRY.length,
+      meta_patterns: META_PATTERNS.length,
+      note: "Stored rails were re-verified. Vacuous match without rail verification is refused.",
+    };
+  }
+  const match = verified.match && tips.evidence === verified.tips.evidence && tips.derivation === verified.tips.derivation && tips.control === verified.tips.control;
+  return { ok: match, match, op: "mesh_verify", tips: verified.tips, rails_verified: verified.match, layers: LAYER_REGISTRY.length, meta_patterns: META_PATTERNS.length };
 }
 
 export async function meshExport() {

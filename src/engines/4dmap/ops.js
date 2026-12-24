@@ -230,18 +230,20 @@ export async function runFourdmap(op, payload, _scratch, env) {
       } else if (ran === "library_pin" && out && out.ok) {
         out.persisted = { ok: false, stored: false, reason: dry ? "dry_run: nothing was stored." : "The 4dmap-v1 store is not bound in this isolate; the pin lives in this instance only." };
       }
-      if (ran === "library_pin" && out && out.ok && out.card && !dry) {
+      if (ran === "library_pin" && out && out.ok && out.card && !dry && confirmed) {
         const persisted = out.persisted && out.persisted.ok ? out.persisted : {};
         out.cross_lattice = await noteRuntimeCrossPoint({
           source_surface: "runtime",
           source_chain: persisted.document_hash || persisted.seq ? "azrt-dual-lattice-1.0" : "4dm-card-legacy",
-          source_seq: String(persisted.seq || 1),
+          source_seq: String(persisted.seq || ""),
           card_h: out.card.h || out.h || null,
           receipt_h: null,
           document_hash: persisted.document_hash || (out.persisted && out.persisted.lattice && out.persisted.lattice.document_hash) || null,
           runtime_primary: persisted.primary || (persisted.lattice && persisted.lattice.primary) || null,
           runtime_secondary: persisted.secondary || (persisted.lattice && persisted.lattice.secondary) || null,
         });
+      } else if (ran === "library_pin" && out && out.ok) {
+        out.cross_lattice = { appended: false, reason: dry ? "dry_run: nothing was appended." : "cross-lattice append needs persist_confirmed from top-level confirm=true." };
       }
       if (env && env.AZNEWS && ran === "plot" && out && out.ok) {
         const { mapCall } = await import("../../aznews-do.js");
@@ -249,18 +251,20 @@ export async function runFourdmap(op, payload, _scratch, env) {
         out.persisted_pins = stored && stored.ok ? stored.pins : [];
         out.persisted_store = stored && stored.ok ? { spec: "4DMAP-PLOT-PERSIST-1.0", count: (stored.pins || []).length, lattice_live: stored.lattice_live } : stored;
       }
-      if (ran === "plot" && out && out.ok && !dry) {
+      if (ran === "plot" && out && out.ok && !dry && confirmed) {
         const first = Array.isArray(out.pins) && out.pins[0] ? out.pins[0] : null;
         out.cross_lattice = await noteRuntimeCrossPoint({
           source_surface: "runtime",
           source_chain: "4dm-card-legacy",
-          source_seq: String((out.n || (out.pins && out.pins.length) || 1)),
+          source_seq: "",
           card_h: first && first.h ? first.h : null,
           receipt_h: null,
           document_hash: null,
           runtime_primary: null,
           runtime_secondary: null,
         });
+      } else if (ran === "plot" && out && out.ok) {
+        out.cross_lattice = { appended: false, reason: dry ? "dry_run: nothing was appended." : "cross-lattice append needs persist_confirmed from top-level confirm=true." };
       }
       return latticeEnvelope(ran, out);
     } catch (err) {

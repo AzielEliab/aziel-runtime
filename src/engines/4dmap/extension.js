@@ -9,6 +9,7 @@ import {
   exportCrossLattice,
   goldenCrossLattice,
   importCrossLattice,
+  standaloneGoldenCrossLattice,
   recordedAtNow,
   resetCrossLatticeStore,
   verifyCrossChain,
@@ -133,7 +134,7 @@ export async function noteRuntimeCrossPoint(fields = {}) {
   return appendCrossLattice({
     source_surface: fields.source_surface || "runtime",
     source_chain: fields.source_chain || "azrt-dual-lattice-1.0",
-    source_seq: String(fields.source_seq || "1"),
+    source_seq: fields.source_seq ? String(fields.source_seq) : "",
     card_h: fields.card_h || null,
     receipt_h: fields.receipt_h || null,
     document_hash: fields.document_hash || null,
@@ -151,28 +152,44 @@ export async function runExtensionOp(op, payload = {}) {
     return { ok: true, op, ...minted };
   }
   if (op === "receipt_v1_verify") {
-    if (src.golden === true) return { ok: true, op, ...(await goldenReceipt()) };
-    return { op, ...(await verifyReceipt(src.receipt || src)) };
+    if (src.receipt) return { op, ...(await verifyReceipt(src.receipt)) };
+    if (src.golden === true && src.h == null && src.payload == null) {
+      const golden = await goldenReceipt();
+      return { ok: golden.receipt_match === true && golden.payload_match === true, op, ...golden };
+    }
+    return { op, ...(await verifyReceipt(src)) };
   }
   if (op === "cross_lattice_append") {
-    if (!(src.persist_confirmed === true || src.confirm === true || src.dry_run === true)) {
+    if (!(src.persist_confirmed === true || src.dry_run === true)) {
       return { ok: false, refused: true, code: "MCP-CONFIRM-REQUIRED", message: "cross_lattice_append needs confirm=true." };
     }
     if (src.dry_run === true) return { ok: true, dry_run: true, mutated: false, op };
-    return { ok: true, op, ...(await noteRuntimeCrossPoint(src)) };
+    try {
+      return { ok: true, op, ...(await noteRuntimeCrossPoint(src)) };
+    } catch (err) {
+      return { ok: false, refused: true, op, code: err.code || "4DM-CROSS-APPEND", message: err.message || String(err) };
+    }
   }
   if (op === "cross_lattice_verify") {
-    if (src.golden === true) return { ok: true, op, ...(await goldenCrossLattice()) };
+    if (src.golden === true && !src.bundle && !src.points && !src.point && src.h == null) {
+      const runtime = await goldenCrossLattice();
+      const standalone = await standaloneGoldenCrossLattice();
+      return { ok: standalone.match === true, op, runtime, standalone };
+    }
     if (src.bundle || src.points) return { op, ...(await verifyCrossChain(src.bundle || src)) };
     return { op, ...(await verifyCrossLattice(src.point || src)) };
   }
-  if (op === "cross_lattice_export") return { ok: true, op, ...(await exportCrossLattice()), golden: await goldenCrossLattice() };
+  if (op === "cross_lattice_export") return { ok: true, op, ...(await exportCrossLattice()), golden: await goldenCrossLattice(), standalone: await standaloneGoldenCrossLattice() };
   if (op === "cross_lattice_import") {
-    if (!(src.persist_confirmed === true || src.confirm === true || src.dry_run === true)) {
+    if (!(src.persist_confirmed === true || src.dry_run === true)) {
       return { ok: false, refused: true, code: "MCP-CONFIRM-REQUIRED", message: "cross_lattice_import needs confirm=true. FragGate remains the only door." };
     }
     if (src.dry_run === true) return { ok: true, dry_run: true, mutated: false, op };
-    return { op, ...(await importCrossLattice(src.bundle || src, { allow_fork: src.allow_fork === true })) };
+    try {
+      return { op, ...(await importCrossLattice(src.bundle || src, { allow_fork: src.allow_fork === true })) };
+    } catch (err) {
+      return { ok: false, refused: true, op, code: err.code || "4DM-CROSS-IMPORT", message: err.message || String(err) };
+    }
   }
   if (op === "cross_lattice_tip") {
     const exported = await exportCrossLattice();
