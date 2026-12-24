@@ -251,7 +251,8 @@ assert.equal(D.loadViewerPreference(null), "auto");
 const NEW_OPS = ["layers_catalog", "layers_epoch", "layer_validate", "viewer_config"];
 const OLD_OPS = ["health", "skill", "pin", "span", "stack", "gap", "fork", "walk", "lens", "class", "cohort", "absence", "cap", "join", "list", "example", "card_new", "card_pin", "card_span", "card_join", "card_walk", "card_list", "verify_hash", "frame_status", "axis_describe", "walk_trace", "card_export", "card_import", "verify_chain", "neighbor_cite", "memory_cite", "memory_observe", "library_pin", "plot", "possibility", "pattern_recall", "lattice_tip", "poison_refuse", "news_status", "news_pin", "news_open", "news_ingest", "news_sources", "news_weather", "news_black_swan", "news_feed", "news_item", "news_sky", "news_pins", "news_pin_open", "news_receipts", "news_verify", "news_globe"];
 for (const op of OLD_OPS) ok(FOURDMAP_OPS.includes(op), "existing op kept: " + op);
-assert.equal(FOURDMAP_OPS.length, OLD_OPS.length + NEW_OPS.length);
+assert.ok(FOURDMAP_OPS.length >= OLD_OPS.length + NEW_OPS.length);
+for (const op of OLD_OPS) ok(FOURDMAP_OPS.includes(op), "existing op kept after later additive ops: " + op);
 const registry = buildRegistry(PRODUCTS);
 for (const op of NEW_OPS) {
   ok(FOURDMAP_OPS.includes(op), "FOURDMAP_OPS has " + op);

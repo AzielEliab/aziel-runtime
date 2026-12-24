@@ -150,6 +150,59 @@ export class AzNewsStore {
           const { mapPlot } = await import("./engines/4dmap/map-store.js");
           return mapPlot(repo, body.payload || {});
         }
+        if (op === "map_cross_export") {
+          const repoNow = repo;
+          const total = await repoNow.count();
+          const rows = total ? await repoNow.rowRange(1, total) : [];
+          const points = rows.filter((r) => r.kind === "cross_lattice").map((r) => ({ seq: r.seq, h: r.doc && r.doc.h, core: r.doc && r.doc.core, lattice: r.lattice }));
+          return { ok: true, spec: "4DM-CROSS-LATTICE-V1", n: points.length, points, tip: points.length ? points[points.length - 1].h : "0".repeat(64) };
+        }
+        if (op === "map_cross_import") {
+          const { openBatch } = await import("./engines/4dmap/aznews-live.js");
+          const { verifyCrossChain, unwrapCrossPoint, hashCrossLattice, CROSS_GENESIS } = await import("./engines/4dmap/cross-lattice.js");
+          const payload = body.payload || {};
+          if (payload.persist_confirmed !== true) {
+            return { ok: false, refused: true, code: "MCP-CONFIRM-REQUIRED", message: "Importing a cross-lattice bundle needs confirm=true. Nothing was stored." };
+          }
+          const bundle = payload.bundle || payload;
+          const points = Array.isArray(bundle) ? bundle : bundle && Array.isArray(bundle.points) ? bundle.points : null;
+          if (!points) return { ok: false, refused: true, code: "4DM-CROSS-IMPORT", message: "points must be an array. Nothing was stored." };
+          const verified = await verifyCrossChain(points);
+          if (!verified.match) return { ok: false, refused: true, code: "4DM-CROSS-VERIFY", message: "bundle failed verification" };
+          const total = await repo.count();
+          const rows = total ? await repo.rowRange(1, total) : [];
+          const stored = rows.filter((r) => r.kind === "cross_lattice").map((r) => r.doc && r.doc.h).filter(Boolean);
+          if (stored.length) {
+            const incoming = [];
+            for (const point of points) {
+              const checked = await hashCrossLattice(unwrapCrossPoint(point).coreSrc);
+              incoming.push(checked.h);
+            }
+            const prefix = incoming.slice(0, stored.length);
+            if (incoming.length < stored.length || prefix.some((h, i) => h !== stored[i])) {
+              return { ok: false, refused: true, code: "4DM-CROSS-ROLLBACK", message: "import would roll back or mismatch the stored cross-lattice prefix. Nothing was stored." };
+            }
+            if (incoming.length === stored.length) {
+              return { ok: true, imported: 0, idempotent: true, tip: stored[stored.length - 1] };
+            }
+          } else if (points.length && String((points[0].core || points[0]).prev_cross || "") !== CROSS_GENESIS) {
+            return { ok: false, refused: true, code: "4DM-CROSS-FORK", message: "empty store import must start at genesis. Nothing was stored." };
+          }
+          const batch = await openBatch(repo);
+          const { appendCrossLatticeRow } = await import("./engines/4dmap/cross-lattice-store.js");
+          const imported = [];
+          for (const point of points) {
+            const core = unwrapCrossPoint(point).coreSrc;
+            const hashed = await hashCrossLattice(core);
+            if (stored.includes(hashed.h)) {
+              imported.push({ h: hashed.h, idempotent: true });
+              continue;
+            }
+            imported.push(await appendCrossLatticeRow(repo, batch, { ...core, prev_cross: core.prev_cross }));
+          }
+          await batch.commit();
+          return { ok: true, imported: imported.filter((row) => !row.idempotent).length, points: imported };
+        }
         if (op === "map_read") {
           const { mapRead } = await import("./engines/4dmap/map-store.js");
           return mapRead(repo, body.payload || {});
@@ -185,7 +238,7 @@ function mapStubOf(ns) {
 
 /** Call the 4DMap store. Only map_tick, map_read and tether_push {chain:"4dmap"} are sent to it. Never throws. */
 export async function mapCall(env, op, payload = {}, extra = {}) {
-  if (!["map_tick", "map_read", "map_link", "map_plot", "tether_push", "ledger", "checkpoints", "rows"].includes(op)) return { ok: false, code: "4DMAP-STORE-OP", message: "Unknown 4DMap store op." };
+  if (!["map_tick", "map_read", "map_link", "map_plot", "map_cross_export", "map_cross_import", "tether_push", "ledger", "checkpoints", "rows"].includes(op)) return { ok: false, code: "4DMAP-STORE-OP", message: "Unknown 4DMap store op." };
   if (op === "tether_push") payload = { chain: "4dmap" };
   const stub = mapStubOf(env && env.AZNEWS);
   if (!stub) return { ok: false, code: "4DMAP-STORE-UNBOUND", message: "The store Durable Object is not bound in this isolate." };

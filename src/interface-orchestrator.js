@@ -103,7 +103,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 const SHELL = /[;&|$`<>(){}]/;
 const VIDEO = /^\/dev\/video[0-9]{1,3}$/;
 const SLUG_RE = /^[a-z0-9-]{1,64}$/;
-const OP_RE = /^[a-z0-9_-]{1,80}$/;
+const OP_RE = /^[a-z0-9_.-]{1,80}$/;
 
 const SECRET_KEY = /^(key|keys|secret|secrets|token|password|passphrase|passcode|passwd|pwd|private_key|argv|env|authorization|api_key|session_key|call_key|credential|credentials|bearer)$/i;
 
