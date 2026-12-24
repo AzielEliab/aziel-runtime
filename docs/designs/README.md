@@ -13,6 +13,10 @@ LIVE fabric on this Worker (not Softwares-tab): CL-WP-0.4, AP-WP-0.2, SG-WP-0.1,
 
 **AZRT-DELEGATED-SID-1.0** ([`AZRT-DELEGATED-SID-1.0.md`](AZRT-DELEGATED-SID-1.0.md)) is RIB-078: delegated MCP tokens carry `sid`, receipts stamp a session-binding digest, and a revoked `sid` refuses `SESSION_REVOKED`. Not LIVE. No new MCP tool.
 
+**AZRT-LOG-CAPS-1.0** ([`AZRT-LOG-CAPS-1.0.md`](AZRT-LOG-CAPS-1.0.md)) is RIB-061: remaining quota and cooldowns rebuild from the sealed session log. Not LIVE. AZRT-ANCHOR-COVERAGE-1.0 already uses the label RIB-061 for a dead-man; that module is unchanged.
+
+**AZRT-HARNESS-CONTROLS-1.0** ([`AZRT-HARNESS-CONTROLS-1.0.md`](AZRT-HARNESS-CONTROLS-1.0.md)) is RIB-062: high-impact writes need a harness-side check. A skip refuses `CONTROL-BYPASSED`. Not LIVE. AZRT-ANCHOR-COVERAGE-1.0 already uses the label RIB-062 for kill-to-page; that module is unchanged.
+
 **AZRT-GROUP-D-RECEIPTS-1.0** ([`AZRT-GROUP-D-RECEIPTS-1.0.md`](AZRT-GROUP-D-RECEIPTS-1.0.md)) is RIB-048 through RIB-051 on the session receipt chain: witnessed build attestation checked before exec, a sealed second-mint refusal, a runtime writer fence and stop, and harness-only receipt seals. Not live. Receipts are hash-linked and sealed, not signed. Cap-7 is not ICANN. Paid satellite stays HELD. No new MCP tool.
 
 **AZRT-X-REPLY-POLICY-1.0** ([`AZRT-X-REPLY-POLICY-1.0.md`](AZRT-X-REPLY-POLICY-1.0.md)) is the Nov 6–19 reply plane on the existing session, MCP, and ChainLock paths: caller attribution inside tool-call and refused receipts, deterministic pre-action hooks with an append-only decision chain, write-ahead rate and cooldown journals, fail-closed MCP policy refresh, pinned runtime MCP / peer manifests, and a guardian that refuses audit-clearing writes. DRAFT. Receipts are hash-linked and sealed, not signed. Cap-7 is not ICANN. Paid satellite stays HELD. Remain-OFF stays refused. No new MCP tool.

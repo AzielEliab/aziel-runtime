@@ -455,3 +455,17 @@ A delegated token may carry `session_id` (`sid`). The MCP door stamps `session_b
 Addendum 2026-12-22 (RIB-059 / RIB-078 review). The HTTP session door stamps `skill_revision` and `effective_scopes_hash` from the live session policy, including a mid-session `allow_slugs` or `skill_revision` change. Delegated token `scopes` fold into `effective_scopes_hash`. The revoked-`sid` registry persists to a bound durable store; logout returns `sealed: true` only after that persist. An unbound or unreadable store fails closed. Concurrent logouts serialize so `seq` and `prev_hash` stay unique. Refusal idempotency includes `session_binding_digest` and `agent_id` when present, so two revoked `sid`s in the same minute do not replay each other's receipt.
 
 Addendum 2026-12-22, second review (RIB-059 / RIB-078). The authz snapshot resolves the session only from the URL-bound session id. Body `session_id` and tool `args.id` / `args.session_id` cannot stamp another session's `skill_revision`. Revocations persist with compare-and-swap on the stored tip; a conflict retries and conflict exhaustion fails closed. The revoked set is rebuilt from the verified log. A damaged stored registry fails closed. An env with no store clears a previously bound store.
+
+## 19. Log-rebuilt caps and cooldowns (AZRT-LOG-CAPS-1.0, RIB-061, not live)
+
+Source: RIB-061. Code: `src/log-caps.js`. Tests: `scripts/verify-rib-061-062.mjs`. Paper: [AZRT-LOG-CAPS-1.0](../designs/AZRT-LOG-CAPS-1.0.md).
+
+When a session configures `write_ahead_limit`, remaining quota and cooldowns are rebuilt from sealed `cap_journal` stamps on the receipt chain. A restart that drops memory cannot raise remaining quota above what the log shows. An unreadable or corrupted log refuses exec (`CAP-LOG-UNREADABLE` or `CAP-LOG-CORRUPT`). Sessions with no caps configured write no `cap_journal` and behave as before. AZRT-ANCHOR-COVERAGE-1.0 uses the label RIB-061 for an out-of-band dead-man; that module is unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+## 20. Non-bypassable harness controls (AZRT-HARNESS-CONTROLS-1.0, RIB-062, not live)
+
+Source: RIB-062. Code: `src/harness-controls.js`. Tests: `scripts/verify-rib-061-062.mjs`. Paper: [AZRT-HARNESS-CONTROLS-1.0](../designs/AZRT-HARNESS-CONTROLS-1.0.md).
+
+High-impact writes run a harness-side scan before exec. A skip (`--no-verify`, `no_verify`, or an env flag) refuses `CONTROL-BYPASSED` and seals a refusal receipt. A secret-bearing write cannot land solely because a client hook was bypassed. An honest clean scan still succeeds. Ordinary reads are unchanged. AZRT-ANCHOR-COVERAGE-1.0 uses the label RIB-062 for kill-to-page; that module is unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+Addendum 2026-12-22 (RIB-061 / RIB-062 review). Cap rebuild fails closed with `CAP-LOG-CORRUPT` when receipts are empty, the first receipt is not `open`, the tip hash does not match `head_hash`, or the sealed count disagrees. The sealed log is authoritative over `_limit_journal`; a disagreeing memory journal fails closed. Malformed `cap_journal` stamps fail closed. An accepted intent seals an `intent` receipt so an uncommitted slot survives restart. Skip detection also covers `no_verify` of `"1"` or `"yes"`, `NO_VERIFY`, `--no-verify` in `cmd` or `args`, and nested `options.no_verify` / `opts.no_verify`.

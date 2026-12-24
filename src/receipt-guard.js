@@ -771,6 +771,16 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   }
   const argElevation = selfSuppliedElevation(src);
   const argAllowed = argElevation ? await elevationAllowed(argElevation, request, runtimeEnv) : false;
+  // RIB-062: harness-side check for high-impact MCP writes. Skip flags refuse CONTROL-BYPASSED.
+  const { harnessPreExecCheck } = await import("./harness-controls.js");
+  const harnessGate = harnessPreExecCheck({
+    args: src,
+    env: runtimeEnv,
+    name,
+    slug: src.slug || src.name,
+    op: src.op,
+    payload: src.payload != null ? src.payload : src,
+  });
   const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
   const { scopeMutantSkips } = await import("./production.js");
   if (!drift && !(argElevation && (argElevation.unreadable || !argAllowed))) {
@@ -793,6 +803,8 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   }
   if (delegated.ok === false) {
     out = { status: delegated.status || 403, text: JSON.stringify(delegated.envelope, null, 2), envelope: { ...delegated.envelope } };
+  } else if (harnessGate && harnessGate.ok === false) {
+    out = { status: harnessGate.status || 403, text: JSON.stringify(harnessGate, null, 2), envelope: { ...harnessGate, ok: false } };
   } else if (drift) {
     out = { status: 409, text: JSON.stringify(drift, null, 2), envelope: { ...drift } };
   } else if (argElevation && argElevation.unreadable) {
@@ -877,7 +889,7 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   let code = refusalCodeOf(env, out);
   // RIB-078: SESSION_REVOKED and DELEGATED_TOKEN_MISSING_SID use underscores, which refusalCodeOf
   // does not treat as a stable code. Seal those refusals anyway.
-  if (!code && env && (env.code === "SESSION_REVOKED" || env.code === "DELEGATED_TOKEN_MISSING_SID" || env.code === "DELEGATED_TOKEN_INVALID")) {
+  if (!code && env && (env.code === "SESSION_REVOKED" || env.code === "DELEGATED_TOKEN_MISSING_SID" || env.code === "DELEGATED_TOKEN_INVALID" || env.code === "CONTROL-BYPASSED" || env.code === "SECRET-SCAN-REFUSED" || env.code === "CAP-LOG-UNREADABLE" || env.code === "CAP-LOG-CORRUPT")) {
     code = env.code;
   }
   // RIB-018 addendum: an op that refuses inside an accepted door envelope (e.g. memory lattice-learn
