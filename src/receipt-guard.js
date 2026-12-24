@@ -65,9 +65,20 @@ export async function expectSpecOf(raw) {
   const bad = (message) => ({ ok: false, code: "EXPECT-SPEC-INVALID", spec: EXPECT_SPEC, message, executed: false });
   if (typeof raw !== "object" || Array.isArray(raw)) return bad("expect must be an object { spec, verdict_criteria }.");
   if (raw.spec == null || raw.verdict_criteria == null) return bad("expect needs both spec (expected state) and verdict_criteria.");
+  if (raw.checkpoints !== undefined || (raw.spec && typeof raw.spec === "object" && raw.spec.checkpoints !== undefined)) {
+    const { checkpointDeclError } = await import("./trajectory.js");
+    if (raw.checkpoints !== undefined) {
+      const decl = checkpointDeclError(raw.checkpoints);
+      if (decl) return bad(decl);
+    }
+    if (raw.spec && typeof raw.spec === "object" && raw.spec.checkpoints !== undefined) {
+      const nested = checkpointDeclError(raw.spec.checkpoints);
+      if (nested) return bad(nested);
+    }
+  }
   let text;
   try {
-    text = canonicalize({ spec: raw.spec, verdict_criteria: raw.verdict_criteria, ...(raw.world_version != null ? { world_version: raw.world_version } : {}) });
+    text = canonicalize({ spec: raw.spec, verdict_criteria: raw.verdict_criteria, ...(raw.world_version != null ? { world_version: raw.world_version } : {}), ...(Array.isArray(raw.checkpoints) ? { checkpoints: raw.checkpoints } : {}) });
   } catch {
     return bad("expect must be plain JSON.");
   }
@@ -315,7 +326,7 @@ export async function sealRefusal(store, { code, tool, slug, op, args, goal, pri
   // (RIB-018 goal links need one row per goal), so MCP_SEAL_CAP_PER_MIN is the hard per-isolate bound.
   const keyParts = trustedNames
     ? { code, tool, slug, op, digest, goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket }
-    : { code, tool, slug: b.slug || "other", op: b.op || "other", goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket, v: boundTool ? 3 : 2, ...(boundTool ? { requested_tool_sha256: boundTool.requested_tool_sha256 } : {}) };
+    : { code, tool, slug: b.slug || "other", op: b.op || "other", goal: goal ? goal.key : null, prior: prior ? prior.h : null, m: minuteBucket, v: boundTool ? 3 : 2, ...(boundTool ? { requested_tool_sha256: boundTool.requested_tool_sha256 } : {}), ...(extras && extras.session_binding_digest ? { session_binding_digest: extras.session_binding_digest } : {}), ...(extras && extras.agent_id ? { agent_id: extras.agent_id } : {}) };
   const input = {
     c: REFUSAL_CHAIN,
     k: "refusal",
@@ -693,7 +704,7 @@ async function installPlainEnvelope(out, obs, name) {
 /**
  * Wrap one MCP tools/call. call() runs the existing door unchanged.
  */
-export async function guardToolCall({ store, request, name, args, schemaHash, call, runtimeEnv = null }) {
+export async function guardToolCall({ store, request, name, args, schemaHash, call, runtimeEnv = null, boundSessionId = null }) {
   const src = args && typeof args === "object" ? args : {};
   const goal = badGoalId(src) ? null : await goalKeyOf(src, request);
   const context = await contextOf(src);
@@ -711,6 +722,45 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   let out;
   let scopeDecision = null;
   let inputCheck = null;
+  // RIB-078: delegated tokens are checked at the MCP door before execution.
+  const { checkDelegatedCall, runWithDelegatedBinding } = await import("./delegated-sid.js");
+  const delegated = await checkDelegatedCall({ request, env: runtimeEnv });
+  // RIB-059: snapshot the authorization in force for this call (ids + hashes only).
+  const { snapshotAuthz, runWithAuthzSnapshot } = await import("./authz-snapshot.js");
+  const { effectiveScope } = await import("./tool-scope.js");
+  const who = effectiveScope(request, runtimeEnv);
+  let liveSession = null;
+  // URL-bound / authenticated session only. Caller args.id and args.session_id are untrusted.
+  const sessionId = typeof boundSessionId === "string" && boundSessionId ? boundSessionId : null;
+  if (sessionId && runtimeEnv && runtimeEnv.SESSION) {
+    try {
+      const ns = runtimeEnv.SESSION;
+      const stub = typeof ns.getByName === "function" ? ns.getByName(String(sessionId)) : ns.get(ns.idFromName(String(sessionId)));
+      if (stub && typeof stub.load === "function") liveSession = await stub.load();
+      else if (stub && typeof stub.fetch === "function") {
+        const loaded = await stub.fetch(new Request("https://session.internal/load"));
+        if (loaded && loaded.ok) {
+          const body = await loaded.json();
+          liveSession = body && (body.session || body);
+        }
+      }
+    } catch {
+      liveSession = null;
+    }
+  }
+  const authzSnap = await snapshotAuthz({
+    session: liveSession,
+    request,
+    env: runtimeEnv,
+    decision: delegated.ok === false ? "deny" : "allow",
+    extra: {
+      tool_scope: who && who.scope,
+      caller_scope: who && who.scope,
+      skill_revision: (liveSession && liveSession.policy && liveSession.policy.skill_revision)
+        || (delegated.binding && delegated.binding.skill_revision),
+      delegated_scopes: delegated.binding && delegated.binding.scopes,
+    },
+  });
   if (!drift) {
     try {
       inputCheck = await obs.validateToolInvocation({ name, args: src, phase: "input" });
@@ -732,6 +782,16 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   }
   const argElevation = selfSuppliedElevation(src);
   const argAllowed = argElevation ? await elevationAllowed(argElevation, request, runtimeEnv) : false;
+  // RIB-062: harness-side check for high-impact MCP writes. Skip flags refuse CONTROL-BYPASSED.
+  const { harnessPreExecCheck } = await import("./harness-controls.js");
+  const harnessGate = harnessPreExecCheck({
+    args: src,
+    env: runtimeEnv,
+    name,
+    slug: src.slug || src.name,
+    op: src.op,
+    payload: src.payload != null ? src.payload : src,
+  });
   const { assessCall, scopeRefuseEnvelope } = await import("./tool-scope.js");
   const { scopeMutantSkips } = await import("./production.js");
   if (!drift && !(argElevation && (argElevation.unreadable || !argAllowed))) {
@@ -752,7 +812,11 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
       });
     }
   }
-  if (drift) {
+  if (delegated.ok === false) {
+    out = { status: delegated.status || 403, text: JSON.stringify(delegated.envelope, null, 2), envelope: { ...delegated.envelope } };
+  } else if (harnessGate && harnessGate.ok === false) {
+    out = { status: harnessGate.status || 403, text: JSON.stringify(harnessGate, null, 2), envelope: { ...harnessGate, ok: false } };
+  } else if (drift) {
     out = { status: 409, text: JSON.stringify(drift, null, 2), envelope: { ...drift } };
   } else if (argElevation && argElevation.unreadable) {
     const body = unreadAbort(obs, "input", false);
@@ -772,7 +836,7 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   } else if (inputCheck && inputCheck.ok === false) {
       out = { status: inputCheck.status || 400, text: JSON.stringify(inputCheck), envelope: inputCheck };
     } else {
-      const invoke = () => runWithCallMeta(meta, () => call());
+      const invoke = () => runWithCallMeta(meta, () => runWithAuthzSnapshot(authzSnap, () => runWithDelegatedBinding(delegated.binding, () => call())));
       const { runScreened } = await import("./x-reply-policy.js");
       out = policyScreen.engaged ? await runScreened(invoke) : await invoke();
       if (policyScreen.engaged && policyScreen.attribution) attachToResult(out, "attribution", policyScreen.attribution);
@@ -834,6 +898,11 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
   // touch and tool_error still run below.
   const previewOnly = String(name || "") === "fraggate_preview";
   let code = refusalCodeOf(env, out);
+  // RIB-078: SESSION_REVOKED and DELEGATED_TOKEN_MISSING_SID use underscores, which refusalCodeOf
+  // does not treat as a stable code. Seal those refusals anyway.
+  if (!code && env && (env.code === "SESSION_REVOKED" || env.code === "DELEGATED_TOKEN_MISSING_SID" || env.code === "DELEGATED_TOKEN_INVALID" || env.code === "CONTROL-BYPASSED" || env.code === "SECRET-SCAN-REFUSED" || env.code === "CAP-LOG-UNREADABLE" || env.code === "CAP-LOG-CORRUPT")) {
+    code = env.code;
+  }
   // RIB-018 addendum: an op that refuses inside an accepted door envelope (e.g. memory lattice-learn
   // LATTICE-LEARN-BAD-CHAIN: envelope FG-OK, result ok:false, fail_closed / written:false) is a refusal too.
   const inner = !code ? innerOpRefusal(env) : null;
@@ -848,7 +917,10 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
     const requestedTool = scopeDecision && typeof scopeDecision.requested_tool === "string" && scopeDecision.requested_tool
       ? scopeDecision.requested_tool
       : (env && typeof env.requested_tool === "string" ? env.requested_tool : null);
-    const receipt = alreadySealed || await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...scopeExtra, ...(requestedTool ? { requested_tool: requestedTool } : {}), ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
+    const { authzReceiptFields } = await import("./authz-snapshot.js");
+    const { delegatedReceiptFields } = await import("./delegated-sid.js");
+    const denySnap = { ...authzSnap, authz_decision: "deny" };
+    const receipt = alreadySealed || await sealRefusal(store, { code, tool: name, slug, op, args: src, goal, prior, context, schemaHash, env: runtimeEnv, extra: { ...scopeExtra, ...authzReceiptFields(denySnap), ...delegatedReceiptFields(delegated.binding), ...(delegated.envelope && delegated.envelope.session_binding_digest ? { session_binding_digest: delegated.envelope.session_binding_digest } : {}), ...(requestedTool ? { requested_tool: requestedTool } : {}), ...(inner ? { kind: "refusal", door: "op", ...(await boundedReason(inner.reason, src)) } : {}), ...(policyAttr || {}) } });
     if (receipt && receipt.requested_tool_sha256) {
       attachToResult(out, "requested_tool_sha256", receipt.requested_tool_sha256);
     }
@@ -899,6 +971,15 @@ export async function guardToolCall({ store, request, name, args, schemaHash, ca
     attachToResult(out, "risk_tier", scopeStamp.risk_tier);
     attachToResult(out, "cost_incurring", scopeStamp.cost_incurring);
   }
+  // RIB-059 / RIB-078: hashes and ids only. Raw tokens never attach.
+  const { authzReceiptFields } = await import("./authz-snapshot.js");
+  const { delegatedReceiptFields } = await import("./delegated-sid.js");
+  const stampedAuthz = authzReceiptFields({
+    ...authzSnap,
+    authz_decision: (envelopeOf(out) && envelopeOf(out).ok === false) || (out && Number(out.status) >= 400) ? "deny" : "allow",
+  });
+  for (const [k, v] of Object.entries(stampedAuthz)) attachToResult(out, k, v);
+  for (const [k, v] of Object.entries(delegatedReceiptFields(delegated.binding))) attachToResult(out, k, v);
   return out;
 }
 
