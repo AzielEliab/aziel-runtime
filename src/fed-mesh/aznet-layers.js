@@ -237,7 +237,7 @@ export function aznetLayerCite() {
     radio_phy: false,
     get_never_enables: true,
     softwares_frozen: true,
-    softwares_count: 43,
+    softwares_count: 44,
     doi: null,
     cid: null,
     L2: l2Cap7Stamp(),

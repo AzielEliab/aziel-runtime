@@ -29,7 +29,7 @@ const VECTOR_PUBLIC = "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ";
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 assert.equal(PUBLIC_MCP_TOOLS.includes("handle"), false);
 const guide = await readFile(new URL("../src/guide-reason.js", import.meta.url), "utf8");
-assert.match(guide, /SUITE_SOFTWARE_COUNT = 43/);
+assert.match(guide, /SUITE_SOFTWARE_COUNT = 44/);
 
 const localSrc = await readFile(new URL("../src/fed-mesh/local-handle.js", import.meta.url), "utf8");
 const cliSrc = await readFile(new URL("../cli/aziel-runtime.mjs", import.meta.url), "utf8");

@@ -36,7 +36,7 @@ import {
 
 export const GUIDE_SPEC = "GUIDE-REASON-1.2";
 export const EPISTEMIC_ORDER = Object.freeze(["lamb_lens", "corpus", "library", "other_source", "triad"]);
-export const SUITE_SOFTWARE_COUNT = 43;
+export const SUITE_SOFTWARE_COUNT = 44;
 
 export const GUIDE_STARTERS = Object.freeze(
   COMMAND_PROMPTS.filter((row) => row.starter).map((row) => ({

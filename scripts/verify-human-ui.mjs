@@ -228,7 +228,7 @@ assert.match(sitemap, /\/workspace</);
 assert.match(sitemap, /\/download</);
 
 const softwareJson = await (await get("/v1/software")).json();
-assert.equal(softwareJson.count, 43, "GET /v1/software count stays 43");
+assert.equal(softwareJson.count, 44, "GET /v1/software count stays 44");
 const softwareHtml = await (
   await get("/v1/software", { accept: "text/html" })
 ).text();

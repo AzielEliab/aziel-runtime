@@ -150,6 +150,11 @@ export const SOFTWARE_COPY = Object.freeze({
     description:
       "Use AZConsequence to score caller-declared scenarios for an observed consequence under stated assumptions. It exists to keep model-conditional weights separate from causal verdicts.",
   },
+  azcontinuum: {
+    one_line: "Verify scope-isolated evidence events and wrap native Runtime hashes without rewriting them.",
+    description:
+      "Use AZContinuum to check azc.event.v1 receipts, keep private evidence private by default, and export a read-only 4DMap projection. It exists so provenance stays separate from truth.",
+  },
   zkattest: {
     one_line: "Attest a statement with a hash commitment that keeps the witness private.",
     description:

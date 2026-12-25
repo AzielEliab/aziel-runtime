@@ -1,5 +1,5 @@
 /**
- * CMD-PROMPT-1.0 — help lists every command prompt; softwares lists all 42.
+ * CMD-PROMPT-1.0 — help lists every command prompt; softwares lists all 43.
  * Softwares desk chrome stays. GET /v1/software stays the catalog.
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
@@ -33,10 +33,10 @@ const rows = softwareCommandRows();
 const domainSlugs = UI_DOMAINS.flatMap((domain) => domain.softwares);
 
 assert.equal(COMMAND_PROMPT_SPEC, "CMD-PROMPT-1.0");
-assert.equal(SUITE_SOFTWARE_COUNT, 43);
-assert.equal(catalog.length, 43);
-assert.equal(rows.length, 43);
-assert.equal(domainSlugs.length, 43);
+assert.equal(SUITE_SOFTWARE_COUNT, 44);
+assert.equal(catalog.length, 44);
+assert.equal(rows.length, 44);
+assert.equal(domainSlugs.length, 44);
 assert.deepEqual(rows.map((row) => row.slug).sort(), domainSlugs.slice().sort());
 assert.deepEqual(rows.map((row) => row.slug).sort(), [...catalogSlugs].sort());
 assert.equal(rows.some((row) => row.slug === "jeeves" || row.slug === "ask-jeeves" || row.slug === "trades-runtime"), false);
@@ -65,7 +65,7 @@ assert.equal(helpRoute.dispatch, false);
 assert.equal(helpRoute.slug, null);
 assert.equal(helpRoute.invented, false);
 assert.equal(helpRoute.suite_command, "help");
-assert.equal(helpRoute.catalog_count, 43);
+assert.equal(helpRoute.catalog_count, 44);
 assert.equal(helpRoute.command_prompts.length, COMMAND_PROMPTS.length);
 for (const prompt of COMMAND_PROMPTS) {
   assert.match(helpRoute.display.summary, new RegExp(`(?:^|\\n)${prompt.command}(?: \\(| —)`));
@@ -84,7 +84,7 @@ assert.equal(softRoute.dispatch, false);
 assert.equal(softRoute.slug, null);
 assert.equal(softRoute.invented, false);
 assert.equal(softRoute.suite_command, "softwares");
-assert.equal(softRoute.softwares.length, 43);
+assert.equal(softRoute.softwares.length, 44);
 assert.equal(softRoute.ask_jeeves_is_software, false);
 for (const row of softRoute.softwares) {
   assert.equal(catalogSlugs.has(row.slug), true);
@@ -130,7 +130,7 @@ assert.equal(run.suite_command, "run");
 assert.match(run.display.summary, /fraggate/i);
 
 const jeeves = await askJeevesHelp({ q: "help" }, {});
-assert.equal(jeeves.software_count, 43);
+assert.equal(jeeves.software_count, 44);
 assert.equal(jeeves.software_tab, false);
 assert.equal(jeeves.suite_command, "help");
 assert.equal(jeeves.command_prompts.length, COMMAND_PROMPTS.length);
@@ -138,9 +138,9 @@ assert.equal(jeeves.invented, false);
 for (const prompt of COMMAND_PROMPTS) assert.match(jeeves.answer, new RegExp(prompt.command));
 
 const listed = await askJeevesHelp({ q: "softwares" }, {});
-assert.equal(listed.software_count, 43);
+assert.equal(listed.software_count, 44);
 assert.equal(listed.software_tab, false);
-assert.equal(listed.softwares.length, 43);
+assert.equal(listed.softwares.length, 44);
 assert.equal(listed.invented, false);
 for (const row of rows) assert.match(listed.answer, new RegExp(row.slug));
 
@@ -151,8 +151,8 @@ assert.match(tabs.answer, /Library/);
 resetInterfaceLedger();
 const guided = await orchestrate({ call: "learner_guide", q: "softwares" });
 assert.equal(guided.status, 200);
-assert.equal(guided.body.software_count, 43);
-assert.equal(guided.body.softwares.length, 43);
+assert.equal(guided.body.software_count, 44);
+assert.equal(guided.body.softwares.length, 44);
 assert.equal(guided.body.dispatched_fraggate, false);
 
 resetInterfaceLedger();
@@ -165,12 +165,12 @@ assert.equal(asked.body.executed, false);
 
 const softwareRes = await get("/v1/software");
 const software = await softwareRes.json();
-assert.equal(software.count, 43);
+assert.equal(software.count, 44);
 assert.equal(software.command_prompts, undefined);
 assert.equal(software.suite_command, undefined);
 assert.equal(software.first_call, undefined);
 assert.equal(software.software.some((card) => card.first_call || card.command_prompts), false);
-assert.equal(software.software.length, 43);
+assert.equal(software.software.length, 44);
 const library = software.software.find((card) => card.slug === "aziel-corpus");
 assert.equal(library.name, "Aziel Digital Library");
 assert.equal(library.suite_help.software_tab, false);
@@ -181,8 +181,8 @@ assert.equal(software.software.some((card) => card.command_prompts || card.suite
 
 const mirrorRes = await get("/v1/fraggate/software");
 const mirror = await mirrorRes.json();
-assert.equal(mirror.count, 43);
-assert.equal(mirror.software.length, 43);
+assert.equal(mirror.count, 44);
+assert.equal(mirror.software.length, 44);
 assert.equal(mirror.command_prompts, undefined);
 assert.equal(mirror.suite_command, undefined);
 assert.equal(mirror.software.filter((card) => card.suite_help).map((card) => card.slug).join(","), "aziel-corpus");
@@ -214,4 +214,4 @@ assert.match(fold, /class="dash-card/);
 assert.match(fold, /class="dash-run"/);
 assert.doesNotMatch(fold, /suite-commands|command-prompts/);
 
-console.log("ok command prompts: help lists the set, softwares lists 42, routes stay, desk frozen");
+console.log("ok command prompts: help lists the set, softwares lists 43, routes stay, desk frozen");

@@ -506,6 +506,20 @@ export const LIVE_OPS = {
     "report_preview",
     "verify_export",
   ],
+  azcontinuum: [
+    "health",
+    "skill",
+    "verify_event",
+    "verify_refusal",
+    "verify_golden",
+    "verify_native",
+    "wrap_native",
+    "scope_check",
+    "preview_release",
+    "project_4dmap",
+    "verify_snapshot",
+    "verify_checkpoint",
+  ],
 };
 
 /**
@@ -722,6 +736,20 @@ export const STUB_OPS = {
     "baseline_promotion",
     "llm_call",
     "fetch_source",
+  ],
+  azcontinuum: [
+    "federation",
+    "sync_exchange",
+    "shared_export",
+    "shared_append",
+    "telemetry",
+    "collect_user_data",
+    "background_telemetry",
+    "history_lock",
+    "merkle_proof",
+    "aggregation",
+    "geospec",
+    "pattern_recalculate",
   ],
 };
 

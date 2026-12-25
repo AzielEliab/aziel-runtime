@@ -44,7 +44,7 @@ export const ARK_DOWNLOAD = "https://ark-download-tracker.vibelock.workers.dev/d
 export const ARK_ONE_LINE = SOFTWARE_COPY.ark.one_line;
 
 /** In-runtime placements — no separate product Worker (same as hub software_names). */
-const IN_RUNTIME_SLUGS = Object.freeze(["zkattest", "mmconsensus", "toolbench", "azvpn", "azconsequence"]);
+const IN_RUNTIME_SLUGS = Object.freeze(["zkattest", "mmconsensus", "toolbench", "azvpn", "azconsequence", "azcontinuum"]);
 
 /** Exact public Softwares names. Do not invent display names. */
 export const SOFTWARE_FAQ_NAMES = Object.freeze({
@@ -74,6 +74,7 @@ export const SOFTWARE_FAQ_NAMES = Object.freeze({
   zsolver: "ZionPattern Solver",
   zkattest: "ZKAttest",
   azconsequence: "AZConsequence",
+  azcontinuum: "AZContinuum",
   decisiongate: "DecisionGATE",
   chronolock: "ChronoLock",
   codelock: "CodeLock",

@@ -9,7 +9,7 @@
     "aziel-runtime": {
       "lockstep": true,
       "contract_schema": "AZ-LOCKSTEP-1.0",
-      "contract_sha256": "838c102976c7f0c4cc7c3822030a58efffdc7be03529c057e4050947e0769e5e",
+      "contract_sha256": "6ef817789954bb850231bc378638a9a902980e8a00b49b5f3724941e8e7970fa",
       "tokens_sha256": "0515818b4de04a624c15d9e603ebdf20e1217a57115957ce434ab93ad88e2786",
       "css_sha256": "496be77f2dd44d295d8ef33936c977a2c9d68237b4d1086abae0c854a80f13ff",
       "hints_sha256": "31d107ef0b113a5e5807128558a46a1d40afcc0da424e9ec34c6d94ddc12d679",
@@ -18,7 +18,7 @@
     "azinterface": {
       "lockstep": true,
       "contract_schema": "AZ-LOCKSTEP-1.0",
-      "contract_sha256": "838c102976c7f0c4cc7c3822030a58efffdc7be03529c057e4050947e0769e5e",
+      "contract_sha256": "6ef817789954bb850231bc378638a9a902980e8a00b49b5f3724941e8e7970fa",
       "tokens_sha256": "0515818b4de04a624c15d9e603ebdf20e1217a57115957ce434ab93ad88e2786",
       "css_sha256": "496be77f2dd44d295d8ef33936c977a2c9d68237b4d1086abae0c854a80f13ff",
       "hints_sha256": "31d107ef0b113a5e5807128558a46a1d40afcc0da424e9ec34c6d94ddc12d679",
@@ -27,7 +27,7 @@
     "azos": {
       "lockstep": true,
       "contract_schema": "AZ-LOCKSTEP-1.0",
-      "contract_sha256": "838c102976c7f0c4cc7c3822030a58efffdc7be03529c057e4050947e0769e5e",
+      "contract_sha256": "6ef817789954bb850231bc378638a9a902980e8a00b49b5f3724941e8e7970fa",
       "tokens_sha256": "0515818b4de04a624c15d9e603ebdf20e1217a57115957ce434ab93ad88e2786",
       "css_sha256": "496be77f2dd44d295d8ef33936c977a2c9d68237b4d1086abae0c854a80f13ff",
       "hints_sha256": "31d107ef0b113a5e5807128558a46a1d40afcc0da424e9ec34c6d94ddc12d679",
@@ -45,7 +45,7 @@
     "AZ-LOCKSTEP-1.0": {
       "id": "AZ-LOCKSTEP-1.0",
       "artifact": "contract/lockstep.json",
-      "pin": "838c102976c7f0c4cc7c3822030a58efffdc7be03529c057e4050947e0769e5e",
+      "pin": "6ef817789954bb850231bc378638a9a902980e8a00b49b5f3724941e8e7970fa",
       "tokens_sha256": "0515818b4de04a624c15d9e603ebdf20e1217a57115957ce434ab93ad88e2786",
       "css_sha256": "496be77f2dd44d295d8ef33936c977a2c9d68237b4d1086abae0c854a80f13ff",
       "hints_sha256": "31d107ef0b113a5e5807128558a46a1d40afcc0da424e9ec34c6d94ddc12d679"
