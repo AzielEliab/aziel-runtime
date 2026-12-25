@@ -1263,6 +1263,7 @@ const PRODUCTS_RAW = [
       { op: "trace.diff", method: "POST", summary: "HA-12 compare prior and new regions. Prior runs stay." },
       { op: "trace.receipt", method: "POST", summary: "HA-12 export a generalized trace receipt." },
       { op: "trace.depth", method: "POST", summary: "HA-13 DepthTrace synthetic depth. Unknown stays unknown." },
+      { op: "audit_engine", method: "POST", summary: "HA-14..HA-23 4DM-EXPANSION-1.0 synthetic MOCK calculators and ABSENT submetric catalog. Read-only. No baseline A admission." },
     ],
     example: { label: "inspect-1" },
     banner:

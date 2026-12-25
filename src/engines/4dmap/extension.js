@@ -1,6 +1,6 @@
 /**
  * FragGate dispatcher for History Lock, Pattern Mesh, Audit, ChronoAtlas,
- * Lost Trace, DepthTrace, 4DM-RECEIPT-V1, and 4DM-CROSS-LATTICE-V1.
+ * Lost Trace, DepthTrace, HA-14..HA-23 expansion, 4DM-RECEIPT-V1, and 4DM-CROSS-LATTICE-V1.
  * Author: Aziel Eliab.
  */
 import { goldenReceipt, hashReceipt, verifyReceipt } from "./receipt-v1.js";
@@ -56,6 +56,7 @@ import {
   traceReplay,
   traceRun,
 } from "./audit-trace.js";
+import { auditEngineOp } from "./expansion.js";
 
 export const EXTENSION_OPS = Object.freeze([
   "receipt_v1_hash",
@@ -100,6 +101,7 @@ export const EXTENSION_OPS = Object.freeze([
   "trace.diff",
   "trace.receipt",
   "trace.depth",
+  "audit_engine",
 ]);
 
 export const EXTENSION_WRITE_OPS = Object.freeze([
@@ -230,5 +232,6 @@ export async function runExtensionOp(op, payload = {}) {
   if (op === "trace.diff") return traceDiff(src);
   if (op === "trace.receipt") return traceReceipt(src);
   if (op === "trace.depth") return traceDepth(src);
+  if (op === "audit_engine") return auditEngineOp(src);
   return { unsupported: true };
 }
