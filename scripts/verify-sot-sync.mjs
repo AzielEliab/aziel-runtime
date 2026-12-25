@@ -3,6 +3,7 @@
  * Unreachable outlets keep last-known inventory. Softwares stay 42.
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { BUILD_GIT_SHA } from "../src/build-meta.js";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
@@ -95,7 +96,7 @@ function post(path, body) {
   return jsonReq(path, {
     method: "POST",
     headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0", accept: "application/json" },
-    body: JSON.stringify(body || {}),
+    body: JSON.stringify(withHttpConfirm(path, body || {})),
   });
 }
 

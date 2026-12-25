@@ -48,6 +48,7 @@ const SKIP_MINT = new Set([
   "/sitemap-index.xml",
   "/llms.txt",
   "/ai.txt",
+  "/security-controls",
   "/cite.json",
   "/person.jsonld",
   "/who-is",

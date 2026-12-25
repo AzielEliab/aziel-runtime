@@ -242,10 +242,14 @@ export function llmsWhatThisIsBlock(calling = null) {
   const discoveryLead = rotated
     ? GLAMA_DISCOVERY_LEAD.replace(/\bAziel Runtime\b/g, calling.calling_name)
     : GLAMA_DISCOVERY_LEAD;
+  const llmsLead = discoveryLead.replace(
+    "Every call can leave a receipt.",
+    "Refused MCP, FragGate, session-exec, and resume-anchor calls seal hash-linked receipts on the refusals chain. Read-only permitted calls emit no receipt. Auth 401/400/503 token errors are counted in a count-only per-minute rollup.",
+  );
   return [
     "## What this is",
     "",
-    discoveryLead,
+    llmsLead,
     "",
     abstract,
     "",

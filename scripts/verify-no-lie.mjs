@@ -2,6 +2,7 @@
  * NO-LIE-NO-REWRITE-1.0: receipts still hash; copies not all on one tunnel;
  * no rewrite key; never lie to survive. Author: Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { NAMED_STUBS } from "../src/fraggate/registry.js";
@@ -179,7 +180,7 @@ async function postJson(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
-      body: JSON.stringify(body || {}),
+      body: JSON.stringify(withHttpConfirm(path, body || {})),
     }),
     {},
   );

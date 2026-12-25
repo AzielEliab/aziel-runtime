@@ -4,6 +4,7 @@
  * non-publish broadcast, MCP mesh_* tools, FragGate slug=mesh.
  * Not a login mesh. Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { workerClaimsRadioHardware } from "../src/mesh-channel-plane.js";
@@ -107,7 +108,7 @@ async function postJson(env, path, body) {
   return jsonReq(env, path, {
     method: "POST",
     headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
-    body: JSON.stringify(body || {}),
+    body: JSON.stringify(withHttpConfirm(path, body || {})),
   });
 }
 

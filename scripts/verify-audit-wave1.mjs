@@ -5,6 +5,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  * SPDX-License-Identifier: Apache-2.0
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -303,7 +304,7 @@ const ok = (label) => { passed++; };
   const origin = "https://aziel-runtime.example";
   for (const body of [{ slug: "constructor", op: "health" }, { slug: "__proto__", op: "health" }, { name: "constructor/health" }, { slug: "toString", op: "health" }]) {
     const res = await handler(
-      new Request(origin + "/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      new Request(origin + "/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(withHttpConfirm("/v1/fraggate/call", body)) }),
       {},
     );
     assert.equal(res.status, 400, "AUD-047 HTTP " + JSON.stringify(body) + " must be 400");
@@ -385,7 +386,7 @@ const ok = (label) => { passed++; };
       new Request("https://aziel-runtime.example/v1/fraggate/call", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ slug: "forgereceipts", op: "receipt", note: "failclosed", ...args }),
+        body: JSON.stringify({ slug: "forgereceipts", op: "receipt", note: "failclosed", confirm: true, ...args }),
       }),
       e,
       { waitUntil() {}, passThroughOnException() {} },

@@ -263,7 +263,7 @@ assert.equal(JSON.stringify(await rg.sealRefusal(new MemoryStore(), { code: "FG-
 
 // 13) lattice door: an op refusal inside an accepted FragGate envelope is sealed too (same sealRefusal).
 doors._resetRefusalMemo();
-r = await get("/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ slug: "memory", op: "lattice-learn", payload: { chain: "nope" }, dry_run: true }) });
+r = await get("/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ slug: "memory", op: "lattice-learn", payload: { chain: "nope" }, confirm: true }) });
 b = await r.json();
 assert.equal(b.code, "FG-OK"); assert.equal(b.result.ok, false); assert.equal(b.result.code, "LATTICE-LEARN-BAD-CHAIN");
 assert.equal(b.refusal_receipt.sealed, true); assert.equal(b.refusal_receipt.code, "LATTICE-LEARN-BAD-CHAIN"); assert.equal(b.refusal_receipt.kind, "refusal");

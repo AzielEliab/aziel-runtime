@@ -3,6 +3,7 @@
  * Detach does not seal a session or leave the mesh.
  * Softwares count stays 42. Author: Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { memorySessionNamespace } from "../src/session-do.js";
@@ -22,7 +23,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", authorization: "Bearer local-operator-token" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );

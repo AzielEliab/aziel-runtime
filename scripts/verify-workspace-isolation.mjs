@@ -3,6 +3,7 @@
  * HTTP + MCP. confirm:true is not authentication.
  * Author: Aziel Eliab.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { resetAzhubStore } from "../src/engines/azhub/engine.js";
 import { resetAzinterfaceStore } from "../src/engines/azinterface/engine.js";
@@ -35,7 +36,7 @@ async function fraggate(env, body, headers = {}) {
     new Request(origin + "/v1/fraggate/call", {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm("/v1/fraggate/call", body)),
     }),
     env,
   );

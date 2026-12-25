@@ -1,4 +1,5 @@
 // USER-SIGNIN-ARK-1.0 §4-§9: credential firewall + ark account_* ops through FragGate.
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 const handler = (await import("../src/index.js")).default.fetch;
 const { arkFirewall, arkKeysFor, arkCredsFor, arkDeriveFor, isArkAccountCall, scrubCredentialKeys } = await import("../src/account/firewall.js");
@@ -16,7 +17,7 @@ const kv = mkKv();
 const env = { ARK_ACCOUNTS: "on", ARK_PLAINTEXT_DOOR: "deprecated-on", USES: kv }; // legacy hosted sections exercise the deprecated door
 let ip = 1; // kept for sections that name a bucket; every request also gets a fresh address (flake fix:
 let ipc = 0; //  runtime-wide per-IP limiters on /v1/fraggate/call and /mcp can no longer trip mid-test)
-const post = (path, body, e = env) => { ipc++; return handler(new Request("https://x" + path, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "cf-connecting-ip": `10.${ip % 250}.${Math.floor(ipc / 250) % 250}.${ipc % 250}` }, body: JSON.stringify(body) }), e, { waitUntil() {} }); };
+const post = (path, body, e = env) => { ipc++; return handler(new Request("https://x" + path, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "cf-connecting-ip": `10.${ip % 250}.${Math.floor(ipc / 250) % 250}.${ipc % 250}` }, body: JSON.stringify(withHttpConfirm(path, body)) }), e, { waitUntil() {} }); };
 const call = async (body, e) => (await (await post("/v1/fraggate/call", { slug: "ark", ...body }, e)).json());
 const leaks = (s) => s.includes(U) || s.includes(P) || s.includes(P2);
 

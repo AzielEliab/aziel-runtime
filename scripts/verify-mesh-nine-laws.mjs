@@ -3,6 +3,7 @@
  * machine fields on GET /v1/mesh (+ status) and a published refuse path
  * for each violation. Not a new MCP tool. Author: Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -58,7 +59,7 @@ async function postJson(path, body) {
   return jsonReq(path, {
     method: "POST",
     headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
-    body: JSON.stringify(body || {}),
+    body: JSON.stringify(withHttpConfirm(path, body || {})),
   });
 }
 

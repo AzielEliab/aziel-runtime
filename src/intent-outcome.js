@@ -37,7 +37,7 @@ export const BINDING_MISMATCH = "BINDING-MISMATCH";
 export const OUTCOMES = Object.freeze(["ok", "failed", "sent_no_ack"]);
 /** In-memory cap. A full log refuses the next row and does not dispatch. */
 export const INTENT_OUTCOME_CAP = 64;
-/** HTTP memory writes that dispatch without the MCP confirm gate. recall is a read and stays off this chain. */
+/** HTTP memory writes. observe/resolve/calibrate require confirm:true, matching MCP. recall is a read and stays off this chain. rebuild-index stays operator-only. */
 export const MEMORY_HTTP_WRITES = Object.freeze({
   observe: "memory_observe",
   resolve: "memory_resolve",
@@ -329,7 +329,7 @@ export function isSideEffectingCall(tool, args, { resolveOp, admitWithoutConfirm
   if (!isMutatingMcpTool(name) && !httpWrite) return false;
   const src = args && typeof args === "object" && !Array.isArray(args) ? args : {};
   if (isTruthyFlag(src.dry_run)) return false;
-  if (!admitWithoutConfirm && !httpWrite && !isTruthyFlag(src.confirm)) return false;
+  if (!admitWithoutConfirm && !isTruthyFlag(src.confirm)) return false;
   if (name === "fraggate_call") {
     const slug = String(src.slug || src.name || src.product || "");
     const access = fraggateOpAccess(src.op, resolveOp ? (op) => resolveOp(slug, op) : null);
