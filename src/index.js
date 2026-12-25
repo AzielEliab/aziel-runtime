@@ -1447,6 +1447,26 @@ const PRODUCTS_RAW = [
     banner:
       "AZConsequence (AZC-1.0-draft): bounded retrospective scenario scoring. Scores are MODEL_CONDITIONAL_UNCALIBRATED and the causal conclusion is ABSTAINED. Receipts are hash-linked, sealed, and tamper-evident. 4DMap pattern-chain export is fail-closed to non-personal public info and never promotes a baseline. In-runtime placement (no invented product Worker). FragGate only. Not deployed. Author Aziel Eliab.",
   },
+  {
+    slug: "azcontinuum",
+    name: "AZContinuum",
+    github: "https://github.com/AzielEliab/aziel-runtime",
+    ops: [
+      { op: "verify_event", method: "POST", summary: "Verify an azc.event.v1 envelope against a pinned public key. Unknown schema, tool, key, or signature refuses closed." },
+      { op: "verify_refusal", method: "POST", summary: "Verify an azc.refusal.v1 receipt. Extra keys and success-shaped refusals fail closed." },
+      { op: "verify_golden", method: "POST", summary: "Reproduce the standalone AZContinuum v0.1 golden vector. RFC 8032 test key 1, not a production identity." },
+      { op: "verify_native", method: "POST", summary: "Verify a Runtime session receipt or 4DM-CARD with its native hash. Does not rewrite the native digest." },
+      { op: "wrap_native", method: "POST", summary: "Wrap a verified native digest in a private AZC payload. Signing keys are refused. Writes nothing." },
+      { op: "scope_check", method: "POST", summary: "Enforce private default, refuse shared as TARGET, and require explicit consent plus zero private refs for public projection." },
+      { op: "preview_release", method: "POST", summary: "Preview the exact public field set. Writes nothing. Private event ids are refused." },
+      { op: "project_4dmap", method: "POST", summary: "Export a read-only 4DMap projection of verified public events. Cannot mutate signed inputs." },
+      { op: "verify_snapshot", method: "POST", summary: "Verify an azc.snapshot.v1 public snapshot, set root, and optional checkpoint." },
+      { op: "verify_checkpoint", method: "POST", summary: "Verify an azc.checkpoint.v1 flat set commitment. Not a Merkle proof." },
+    ],
+    example: { op: "verify_golden" },
+    banner:
+      "AZContinuum (v0.1.0): scope-isolated evidence-graph adapter. Verifies azc.event.v1 and azc.refusal.v1, wraps native Runtime hashes without rewriting them, and exports a read-only 4DMap projection. Private is the default. Shared scope, federation, telemetry, and user-data collection stay refused. Runtime receipts stay hash-linked. In-runtime placement (no invented product Worker). FragGate only. Not deployed. Author Aziel Eliab.",
+  },
 ];
 
 
@@ -3193,7 +3213,7 @@ function staticPaths(origin, env = {}) {
       get: {
         operationId: "software_catalog",
         summary:
-          "First call: Softwares catalog. Pick a slug, then POST /v1/fraggate/call. library_lookup searches library papers and cites. FragGate stays the single exec door. Authoritative live software catalog for hubs and clients. Every product including AZChat LIVE+bound. EmbryoLock is live-with-local-destructive-boundary (worker_home embryolock-download-tracker). Whitestone is a live Worker-only placement (FragGate status none; Case Mode is a product feature; https://whitestone.vibelock.workers.dev/). Sort: Plain A–Z → Gate A–Z → Lock A–Z (Clock ≠ Lock). Sibling software under one FragGate door. Softwares-tab count includes placements (azinterface / decisiongate / forgereceipts / azcoherence / zkattest / mmconsensus / toolbench / azvpn / azconsequence / whitestone); isolation domain software_count is 33 (domains_are_doors:false). website_designs names mesh-resident azcorpus + azlibrary (downloadable to nodes; azlibrary upload is API token only). Hubs (azieleliab.com, azielcorpuslibrary.net, godlock.uk) fetch this on each Software-tab request. Default application/json. Accept: text/html returns a crawl HTML shell (unique title/description + JSON-LD) without changing the Worker homepage UI.",
+          "First call: Softwares catalog. Pick a slug, then POST /v1/fraggate/call. library_lookup searches library papers and cites. FragGate stays the single exec door. Authoritative live software catalog for hubs and clients. Every product including AZChat LIVE+bound. EmbryoLock is live-with-local-destructive-boundary (worker_home embryolock-download-tracker). Whitestone is a live Worker-only placement (FragGate status none; Case Mode is a product feature; https://whitestone.vibelock.workers.dev/). Sort: Plain A–Z → Gate A–Z → Lock A–Z (Clock ≠ Lock). Sibling software under one FragGate door. Softwares-tab count includes placements (azinterface / decisiongate / forgereceipts / azcoherence / zkattest / mmconsensus / toolbench / azvpn / azconsequence / azcontinuum / whitestone); isolation domain software_count is 33 (domains_are_doors:false). website_designs names mesh-resident azcorpus + azlibrary (downloadable to nodes; azlibrary upload is API token only). Hubs (azieleliab.com, azielcorpuslibrary.net, godlock.uk) fetch this on each Software-tab request. Default application/json. Accept: text/html returns a crawl HTML shell (unique title/description + JSON-LD) without changing the Worker homepage UI.",
         tags: ["software"],
         responses: { "200": { description: "Sorted software[] plus count_note, isolation_software_count, tab_placement_slugs, domains (domains_are_doors:false), website_designs (azcorpus + azlibrary)" } },
       },

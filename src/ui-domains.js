@@ -44,7 +44,7 @@ export const UI_DOMAINS = Object.freeze([
   {
     id: "receipts",
     label: "Receipts",
-    softwares: ["forgereceipts", "temporallock", "zkattest"],
+    softwares: ["forgereceipts", "temporallock", "zkattest", "azcontinuum"],
   },
   {
     id: "ai",

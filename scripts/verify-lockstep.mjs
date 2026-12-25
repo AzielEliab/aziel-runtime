@@ -40,7 +40,7 @@ ok((await hashOf(snap.contract)) === snap.contract_sha256, "snapshot contract ha
 
 // 2. locks unchanged. QNM named flags and Cap-7 active use are true. ICANN locks stay false.
 const c = buildLockstepContract(PRODUCTS);
-assert.deepEqual(c.locks, { softwares: 42, mcp_tools: 37, stub_op_count: 372, software_count: 33, health_count: 41 }); n++;
+assert.deepEqual(c.locks, { softwares: 43, mcp_tools: 37, stub_op_count: 384, software_count: 33, health_count: 42 }); n++;
 ok(c.runtime.version === "2.0.0-rc1", "version");
 const namedLive = new Set([
   "mesh_node_live",
@@ -82,7 +82,7 @@ v = await verifyLockstep({ leg: "t", pinned, fetchDoc: async () => null, local }
 ok(v.state === "absent", "absent: null");
 v = await verifyLockstep({ leg: "t", pinned, fetchDoc: () => new Promise(() => {}), local, timeoutMs: 50 });
 ok(v.state === "absent", "absent: timeout");
-const moved = structuredClone(served); moved.contract.locks.softwares = 43; moved.contract_sha256 = await hashOf(moved.contract);
+const moved = structuredClone(served); moved.contract.locks.softwares = 44; moved.contract_sha256 = await hashOf(moved.contract);
 v = await verifyLockstep({ leg: "t", pinned, fetchDoc: async () => moved, local });
 ok(v.state === "drift" && v.code === LOCKSTEP_CODES.drift, "drift: runtime contract moved");
 const forged = structuredClone(served); forged.contract.flags.alt_internet_live = false;

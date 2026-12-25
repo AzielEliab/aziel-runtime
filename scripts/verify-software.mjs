@@ -168,28 +168,28 @@ assert.ok(!catalog.software.some((s) => s.slug === "anon-broadcast"), "anon-broa
 assert.ok(!catalog.software.some((s) => s.slug === "trades-runtime"), "trades-runtime is cite-only, not a Softwares-tab card");
 assert.ok(catalog.sister_products.products.some((p) => p.slug === "trades-runtime" && p.engine === false && p.fraggate_call === false));
 assert.match(catalog.count_note, /trades-runtime/);
-assert.equal(catalog.count, 43);
+assert.equal(catalog.count, 44);
 assert.equal(catalog.count_definitions.canonical, "softwares_tab_placements");
 assert.equal(catalog.count_definitions.equate, false);
 assert.equal(catalog.count_definitions.do_not_add, true);
-assert.equal(catalog.count_definitions.softwares_tab_placements, 43);
+assert.equal(catalog.count_definitions.softwares_tab_placements, 44);
 assert.equal(catalog.count_definitions.isolation_software_count, 33);
-assert.equal(catalog.count_definitions.tab_placement_count, 10);
-assert.equal(catalog.count_definitions.live_count, 42);
-assert.equal(catalog.count_definitions.health_count, 42);
-assert.equal(catalog.count_definitions.live_engines, 41);
+assert.equal(catalog.count_definitions.tab_placement_count, 11);
+assert.equal(catalog.count_definitions.live_count, 43);
+assert.equal(catalog.count_definitions.health_count, 43);
+assert.equal(catalog.count_definitions.live_engines, 42);
 assert.equal(catalog.count_definitions.health_count_is_softwares_count, false);
 assert.equal(catalog.count_definitions.health_count_is_live_count, false);
 assert.deepEqual(catalog.count_definitions.local_only_slugs, ["veillock"]);
 assert.deepEqual(catalog.count_definitions.worker_only_placements, ["whitestone"]);
 assert.equal(catalog.count_definitions.label_matches_tab, true);
 assert.equal(catalog.live_count, catalog.count_definitions.live_count);
-assert.match(catalog.count_note, /softwares_tab_placements 43/);
-assert.match(catalog.count_note, /live_engines 41/);
+assert.match(catalog.count_note, /softwares_tab_placements 44/);
+assert.match(catalog.count_note, /live_engines 42/);
 assert.match(catalog.count_note, /41 live advisory engines/);
 assert.match(catalog.count_definitions.summary, /Do not add them/);
 const droppedMeterKeys = ["donation", "memory", "semantic_bridge", "social_status", "stats"];
-const noMeterSlugs = ["azconsequence", "azvpn", "mmconsensus", "toolbench", "zkattest"];
+const noMeterSlugs = ["azconsequence", "azcontinuum", "azvpn", "mmconsensus", "toolbench", "zkattest"];
 assert.equal(catalog.softwares_meters.spec, "SOFTWARES-METER-1.0");
 assert.equal(catalog.softwares_meters.product_stats_template_is_probe_license, false);
 assert.equal(catalog.stats.product_stats_template_is_probe_license, false);
@@ -217,8 +217,8 @@ assert.match(catalog.softwares_meters.rule, /Vibelock download-trackers only/);
 assert.equal(catalog.catalog_sets.equate, false);
 assert.equal(catalog.catalog_sets.intentional_split, true);
 assert.equal(catalog.catalog_sets.same_count_not_same_set, true);
-assert.equal(catalog.catalog_sets.softwares_count, 43);
-assert.equal(catalog.catalog_sets.fraggate_product_count, 44);
+assert.equal(catalog.catalog_sets.softwares_count, 44);
+assert.equal(catalog.catalog_sets.fraggate_product_count, 45);
 assert.equal(catalog.catalog_sets.software_nodes_fanout_count, PRODUCTS.length);
 assert.equal(catalog.catalog_sets.fraggate_allowlist_count, catalog.catalog_sets.softwares_count);
 assert.deepEqual(catalog.catalog_sets.softwares_not_on_allowlist, ["veillock", "whitestone"]);
@@ -342,8 +342,8 @@ assert.match(body.deploy_lag_note, /does not claim the Worker is on git HEAD/);
 assert.equal(body.updated_at, "2026-09-30");
 assert.ok(body.software.every((s) => s.updated_at === "2026-09-30"));
 assert.match(body.update_check, /\/v1\/update\/check\?slug=\{slug\}&version=\{installed\}$/);
-assert.equal(body.count, 43);
-assert.equal(body.softwares_meters.count + body.softwares_meters.no_front_door_meter.length, 43);
+assert.equal(body.count, 44);
+assert.equal(body.softwares_meters.count + body.softwares_meters.no_front_door_meter.length, 44);
 const softwareHtml = await handler(
   new Request(origin + "/v1/software", { headers: { Accept: "text/html" } }),
   {},
@@ -420,12 +420,13 @@ assert.deepEqual(body.tab_placement_slugs, [
   "toolbench",
   "azvpn",
   "azconsequence",
+  "azcontinuum",
   "whitestone",
 ]);
 assert.match(body.count_note, /placements/);
 assert.match(body.count_note, /software_count is 33/);
 assert.equal(body.count_definitions.label_matches_tab, true);
-assert.equal(body.count_definitions.live_engines, 41);
+assert.equal(body.count_definitions.live_engines, 42);
 {
   const softwareHtml = await handler(
     new Request(origin + "/v1/software", { headers: { Accept: "text/html" } }),
@@ -434,8 +435,8 @@ assert.equal(body.count_definitions.live_engines, 41);
   assert.equal(softwareHtml.headers.get("content-type").includes("text/html"), true);
   const softwareHtmlText = await softwareHtml.text();
   assert.match(softwareHtmlText, /id="software-count-definitions"/);
-  assert.match(softwareHtmlText, /softwares_tab_placements 43/);
-  assert.match(softwareHtmlText, /live_engines 41/);
+  assert.match(softwareHtmlText, /softwares_tab_placements 44/);
+  assert.match(softwareHtmlText, /live_engines 42/);
 }
 assert.equal(body.domains.software_count, 33);
 assert.equal(body.domains.domains_are_doors, false);
@@ -746,7 +747,7 @@ const whiteCard = body.software.find((s) => s.slug === "whitestone");
 assert.equal(whiteCard.public_door, false);
 assert.equal(whiteCard.open_live_door, false);
 assert.match(whiteCard.door_label, /FragGate status none/);
-assert.equal(body.count, 43);
+assert.equal(body.count, 44);
 let softwareNodesRows = 0;
 for (const card of body.software) {
   assert.equal(card.mesh_membership, "on", card.slug);
@@ -806,7 +807,7 @@ for (const card of body.software) {
   assert.equal(card.suite_mesh_is_separate, undefined, card.slug);
   if (card.software_nodes_row === true) softwareNodesRows += 1;
 }
-assert.equal(softwareNodesRows, 42);
+assert.equal(softwareNodesRows, 43);
 assert.equal(whiteCard.software_nodes_row, false);
 const mailCard = body.software.find((s) => s.slug === "azmail");
 assert.equal(mailCard.mail_ring_default, "off");
@@ -971,7 +972,7 @@ const boundEnv = {
   GIT_SHA: BUILD_GIT_SHA,
 };
 const boundSoftware = await (await get("/v1/software", boundEnv)).json();
-assert.equal(boundSoftware.count, 43);
+assert.equal(boundSoftware.count, 44);
 assert.equal(boundSoftware.git_sha, BUILD_GIT_SHA);
 assert.equal(boundSoftware.git_sha_source, "deploy_var");
 assert.equal(boundSoftware.git_sha_tracks_deployed_tip, true);
@@ -988,7 +989,7 @@ assert.match(boundLlms, /^version_id_source: cf_version_metadata$/m);
 assert.doesNotMatch(boundLlms, new RegExp(staleVersion));
 const boundCite = await (await get("/cite.json", boundEnv)).json();
 assert.equal(boundCite.suite_tip.version_id, liveVersion);
-assert.equal(boundCite.suite_tip.softwares_count, 43);
+assert.equal(boundCite.suite_tip.softwares_count, 44);
 assert.equal(boundCite.suite_tip.version_id_source, "cf_version_metadata");
 
 const openapi = await (await get("/openapi.json")).json();
@@ -1023,13 +1024,13 @@ assert.match(goneBody.hint, /\/v1\/software/);
 
 const health = await (await get("/v1/health")).json();
 assert.match(health.update_check, /slug=\{slug\}/);
-assert.equal(health.count, 42);
+assert.equal(health.count, 43);
 assert.equal(health.count_label, "in_process_catalog_products");
 assert.equal(health.count_is_softwares_count, false);
 assert.equal(health.count_is_live_count, false);
-assert.equal(health.softwares_count, 43);
-assert.equal(health.live_count, 42);
-assert.equal(health.live_engines, 41);
+assert.equal(health.softwares_count, 44);
+assert.equal(health.live_count, 43);
+assert.equal(health.live_engines, 42);
 assert.equal(health.count_definitions.canonical, "softwares_tab_placements");
 const mcpCard = await (await get("/mcp")).json();
 assert.match(mcpCard.update_check, /slug=\{slug\}/);
@@ -1068,7 +1069,7 @@ function scanStale(dir) {
 }
 scanStale(scanRoot);
 assert.deepEqual(staleHits, [], `stale MirageGrid unclaimed claim\n${staleHits.join("\n")}`);
-assert.equal(body.count, 43);
+assert.equal(body.count, 44);
 
 console.log(
   `ok software catalog: ${body.software.length} entries, sort ${SOFTWARE_SORT_LAW}, update check foldlock 0.7.0→0.8.0`,

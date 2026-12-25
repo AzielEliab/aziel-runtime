@@ -46,6 +46,7 @@ import { MMCONSENSUS_OPS, run as runMmconsensus } from "./mmconsensus.js";
 import { TOOLBENCH_OPS, run as runToolbench } from "./toolbench.js";
 import { AZVPN_OPS, run as runAzvpn } from "./azvpn.js";
 import { AZCONSEQUENCE_OPS, run as runAzconsequence } from "./azconsequence.js";
+import { AZCONTINUUM_OPS, run as runAzcontinuum } from "./azcontinuum.js";
 
 /** Ops that cannot run as pure JS here (bindings / media / live store). Per-op proxy_fallback. */
 const PROXY_OPS = {
@@ -99,6 +100,7 @@ export const ENGINE_RUNNERS = {
   toolbench: { ops: TOOLBENCH_OPS, run: runToolbench, source: "ToolBench TOOLBENCH-0.1 synthetic FragGate refuse playground (self-test ≠ third-party lab; not )", module: "src/engines/toolbench.js" },
   azvpn: { ops: AZVPN_OPS, run: runAzvpn, source: "AZVPN AZVPN-CONCENTRATOR-1.0 automatic HTTPS/WS concentrator (WireGuard/OpenVPN SLOT; FragGate only; auto_use true)", module: "src/engines/azvpn.js" },
   azconsequence: { ops: AZCONSEQUENCE_OPS, run: runAzconsequence, source: "AZConsequence AZC-1.0-draft bounded scenario scoring kernel (model-conditional, causal verdict ABSTAINED; hash-linked receipts; FragGate only)", module: "src/engines/azconsequence.js" },
+  azcontinuum: { ops: AZCONTINUUM_OPS, run: runAzcontinuum, source: "AZContinuum v0.1 evidence-graph adapter (azc.event.v1 verify, native hash wrap, scope isolation, read-only 4DMap projection; FragGate only; not an execution door)", module: "src/engines/azcontinuum.js" },
 };
 
 export { ENGINE_ARTIFACTS, embeddedDigest, isTrueEngineSlug, trueEngineSlugs };

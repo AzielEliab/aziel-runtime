@@ -37,18 +37,18 @@ async function call(slug, op, payload) {
   return response.json();
 }
 
-assert.equal(SUITE_SOFTWARE_COUNT, 43);
-assert.equal(PRODUCTS.length, 42);
+assert.equal(SUITE_SOFTWARE_COUNT, 44);
+assert.equal(PRODUCTS.length, 43);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 assert.equal(PRODUCTS.some((row) => row.slug === "alt-internet" || row.slug === "d2d"), false);
 
 const health = await get("/v1/health");
 assert.equal(health.status, 200);
-assert.equal(health.body.count, 42);
+assert.equal(health.body.count, 43);
 
 const software = await get("/v1/software");
-assert.equal(software.body.count, 43);
-assert.equal(software.body.live_count, 42);
+assert.equal(software.body.count, 44);
+assert.equal(software.body.live_count, 43);
 
 const fact = currentAltInternetFact();
 assert.equal(fact.mesh_node_live, true);

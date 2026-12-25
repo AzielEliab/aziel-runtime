@@ -616,6 +616,29 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
       });
     }
   }
+  // AZContinuum: same raw-door scan. AZPIPE folding drops own "__proto__" keys
+  // and flattens non-plain prototypes before the engine verifier can see them.
+  if (target.entry.slug === "azcontinuum") {
+    const { scanValue, CanonicalError } = await import("../engines/azcontinuum/canon.js");
+    let pollution = null;
+    try {
+      scanValue(src, "$args");
+      if (src.payload !== undefined) scanValue(src.payload, "$payload");
+    } catch (err) {
+      if (!(err instanceof CanonicalError)) throw err;
+      pollution = err;
+    }
+    if (pollution) {
+      return refuse({
+        code: pollution.code,
+        name: target.entry.name,
+        slug: target.entry.slug,
+        op: target.op,
+        message: "AZContinuum door refused the payload before AZPIPE: " + pollution.message,
+        extra: { fail_closed: true, executed: false, status: 400 },
+      });
+    }
+  }
   let rawPayload = src.payload !== undefined ? src.payload : payloadWithoutMeta(src);
   // RIB-076: a payload-level coverage declaration is stamped on the receipt, not forwarded to the engine.
   if (rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload) && "scope_coverage" in rawPayload) {

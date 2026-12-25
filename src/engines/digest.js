@@ -54,6 +54,7 @@ export const ENGINE_ARTIFACTS = {
   toolbench: ["toolbench/engine.js"],
   azvpn: ["azvpn/engine.js"],
   azconsequence: ["azconsequence/core.js", "azconsequence/lattice.js", "azconsequence/ops.js", "azconsequence/pattern-chain.js", "azconsequence/strict.js"],
+  azcontinuum: ["azcontinuum/canon.js", "azcontinuum/golden.js", "azcontinuum/hashing.js", "azcontinuum/native.js", "azcontinuum/ops.js", "azcontinuum/schema.js"],
 };
 
 /**
@@ -103,6 +104,7 @@ export const ENGINE_DIGESTS = {
   "toolbench": "888385a251997a21f07368d71eff0bb56ed5f68871a6f84900ab62f28c8da33c",
   "azvpn": "0141a07eec6efd2975537b320666271a9447b082afffb993d7304ea9bc2b217b",
   "azconsequence": "43e5223b2fdbe030d7deeccbcc239c9a0158d4b3a7edfa097a09634d19ca91ae",
+  "azcontinuum": "80e58e4397161f8f8e807b76f975796eb2b6b12d1b09d6cb5c290be49e157af2",
 };
 
 export function trueEngineSlugs() {

@@ -24,7 +24,7 @@ export const WORKER_CALLS = Object.freeze(["worker_intake", "worker_plan", "work
 export const LEARNER_CALLS = Object.freeze(["learner_learn", "learner_recall"]);
 export const LEARNER_GUIDE_CALL = "learner_guide";
 
-const TASK_CAP = 64;
+const TASK_CAP = 80;
 const NOTE_CAP = 64;
 const FORBIDDEN = /\b(merge|deploy|wrangler|git\s+push|npm\s+publish)\b/i;
 const PIN_RE = /^[a-zA-Z0-9._-]{1,80}$/;

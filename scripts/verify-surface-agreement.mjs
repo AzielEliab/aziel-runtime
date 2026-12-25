@@ -100,9 +100,9 @@ if (net.result.carry) {
 assert.equal(smtp.ok, false);
 assert.equal(smtp.code, "FG-STUB");
 assert.equal(smtp.result, null);
-assert.equal(registry.stub_op_count, 372);
-assert.equal(door.body.stub_op_count, 372);
-assert.equal(SURFACE_HONESTY.stub_op_count, 372);
+assert.equal(registry.stub_op_count, 384);
+assert.equal(door.body.stub_op_count, 384);
+assert.equal(SURFACE_HONESTY.stub_op_count, 384);
 
 assert.equal(mesh.body.d2d_carriers.status, "NOT-READY");
 assert.equal(mesh.body.d2d_carriers.mesh_node_live, true);
@@ -110,8 +110,8 @@ assert.equal(mesh.body.d2d_carriers.packet_path_live, true);
 assert.equal(mesh.body.d2d_carriers.alt_internet_live, true);
 assert.equal(mesh.body.d2d_carriers.warn5, "STANDS-until-demonstrated");
 
-assert.equal(software.body.count, 43);
-assert.equal(software.body.live_count, 42);
+assert.equal(software.body.count, 44);
+assert.equal(software.body.live_count, 43);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 const bySlug = Object.fromEntries(software.body.software.map((row) => [row.slug, row]));
 assert.equal(bySlug.veillock.status, "local_only");

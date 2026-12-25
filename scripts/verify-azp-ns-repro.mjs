@@ -82,7 +82,7 @@ const MESH_WARNS = [
 ];
 
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
-assert.equal(softwareCatalog("https://aziel-runtime.example", PRODUCTS).count, 43);
+assert.equal(softwareCatalog("https://aziel-runtime.example", PRODUCTS).count, 44);
 assert.equal(CLAIM_LIMITS.anonymous, false);
 assert.equal(CLAIM_LIMITS.unkillable, false);
 assert.equal(CLAIM_LIMITS.live_multi_provider, false);

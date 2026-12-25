@@ -16,7 +16,7 @@ export const SURFACE_HONESTY = Object.freeze({
   whitestone_worker_only: true,
   whitestone_public_door: false,
   smtp_send: "FG-STUB",
-  stub_op_count: 372,
+  stub_op_count: 384,
   booted: false,
   installed: false,
   os_yet: false,
@@ -27,8 +27,8 @@ export const SURFACE_HONESTY = Object.freeze({
   l3: "SLOT",
   kernel_udp: "SLOT",
   tun_tap: "SLOT",
-  health_count: 41,
-  softwares: 42,
+  health_count: 42,
+  softwares: 43,
   mcp_tools: 37,
 });
 

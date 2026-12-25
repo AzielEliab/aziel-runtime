@@ -487,3 +487,13 @@ Addendum 2026-12-22 (RIB-063 / RIB-077 review). `expectSpecOf` refuses a present
 Addendum 2026-12-22, second review (RIB-063 / RIB-077). A sync receipt seals its pre-publish `anchor_status: "anchor_pending"` inside the hash. After publish, a hash-linked `anchor_result` receipt records `target_hash`, `anchor_status`, and `anchored_hash`. verify requires that result for every `sync_external` receipt. Editing a sealed pending receipt fails `hash_mismatch`. `expectSpecOf` also validates `checkpoints` nested under `expect.spec.checkpoints`.
 
 Addendum 2026-12-22, third review (RIB-063 / RIB-077). A sync-tier receipt needs two free receipt slots before it is sealed or published: the target row and the following `anchor_result`. With one slot left, exec fails `receipt_cap` and the chain is unchanged. If both top-level `checkpoints` and nested `spec.checkpoints` are present, both are validated. Nested `checkpoints: null` fails at open and at verify.
+
+## 21. AZContinuum evidence envelope (azc.event.v1, not live)
+
+Source: AZContinuum Master Design 1.0 and standalone v0.1.0. Code: `src/engines/azcontinuum/`. Tests: `scripts/verify-azcontinuum.mjs`. FragGate slug `azcontinuum`. This adapter does not create a new execution door and does not rewrite Runtime session receipts.
+
+Runtime session receipts remain `aziel-runtime.receipt` and stay hash-linked under Runtime `canonicalize(object without hash)`. They are not signed. AZContinuum may wrap a verified native digest; it never replaces `hash` with an AZC `event_id`.
+
+Event schema `azc.event.v1`. Envelope fields: `core`, `id`, `sig`. Core fields (11): `schema`, `node`, `scope`, `seq`, `prev`, `refs`, `software`, `kind`, `commitment`, `projection`, `consent`. Checkpoint schema `azc.checkpoint.v1`. Snapshot schema `azc.snapshot.v1`. Refusal schema `azc.refusal.v1` fields: `schema`, `ok`, `refused`, `code`, `message`.
+
+`node = SHA-256(raw Ed25519 public key)`. `event_id = SHA-256(AZC-EVENT-ID-V1 || 0x00 || canonical core)`. Signatures are verified only against an explicitly pinned public key. Private is the default. Shared scope is TARGET and refused. Public projection requires explicit consent and zero private refs. 4DMap export is read-only. Federation, telemetry, and user-data collection stay refused. Receipts described here are hash-linked and sealed. Not LIVE.

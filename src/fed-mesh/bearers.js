@@ -1,7 +1,7 @@
 /**
  * FED-MESH-1.0 peer bearers. Layer L1. Opt-in. Does not replace L0.
  * L0 is the public path: Cloudflare Worker, FragGate, MCP/OpenAPI/Glama,
- * Softwares 42, the HTTPS relay, and the human UI.
+ * Softwares 43, the HTTPS relay, and the human UI.
  * L1 adds a configured direct/LAN URL and extra relays, and refuses NAT punch.
  * The product name is AZnet. AZnet does not replace the internet. No public ICANN DNS. No radio PHY.
  * Author: Aziel Eliab only.
@@ -91,14 +91,14 @@ export function layerStack() {
     not_a_second_internet: true,
     get_never_enables: true,
     softwares_frozen: true,
-    softwares_count: 43,
+    softwares_count: 44,
     L0: {
       id: "L0",
       role: "default",
       must_keep: true,
       replaces: false,
       opt_in: false,
-      path: "Cloudflare Worker, FragGate single door, MCP/OpenAPI/Glama, Softwares 42, HTTPS relay, human UI",
+      path: "Cloudflare Worker, FragGate single door, MCP/OpenAPI/Glama, Softwares 43, HTTPS relay, human UI",
       note: "Current public path. Unconfigured clients stay here. A direct URL and extra relays are not required.",
     },
     L1: {
@@ -209,7 +209,7 @@ export function survivalMethods(config = {}) {
       replaces_l0: false,
       probed: false,
       reachability_claimed: false,
-      note: "Cloudflare Worker edge. FragGate, MCP/OpenAPI/Glama, Softwares 42, the HTTPS relay, and the human UI. This is the default path.",
+      note: "Cloudflare Worker edge. FragGate, MCP/OpenAPI/Glama, Softwares 43, the HTTPS relay, and the human UI. This is the default path.",
     },
     {
       n: 2,
@@ -382,7 +382,7 @@ export function survivalMethods(config = {}) {
     not_a_second_internet: true,
     get_never_enables: true,
     softwares_frozen: true,
-    softwares_count: 43,
+    softwares_count: 44,
     no_fan: true,
     doi: null,
     cid: null,

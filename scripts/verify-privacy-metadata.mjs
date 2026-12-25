@@ -163,7 +163,7 @@ assert.equal(fixtureMeasure.n, 8);
 assert.equal(fixtureMeasure.samples.every((row) => row.bytes > 0 && row.seal_ms >= 0), true);
 
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
-assert.equal(softwareCatalog("https://aziel-runtime.example", PRODUCTS).count, 43);
+assert.equal(softwareCatalog("https://aziel-runtime.example", PRODUCTS).count, 44);
 
 const fields = [
   ...ENVELOPE_METADATA.map((row) => ({ ...row, class: "routing" })),

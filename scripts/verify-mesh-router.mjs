@@ -15,7 +15,7 @@ const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 const catalog = listSoftwareEntries(PRODUCTS, "https://aziel-runtime.example");
-assert.equal(catalog.length, 43);
+assert.equal(catalog.length, 44);
 assert.equal(catalog.length, SUITE_SOFTWARE_COUNT);
 assert.equal(catalog.some((card) => card.slug === "jeeves" || card.slug === "ask-jeeves"), false);
 assert.equal(catalog.filter((card) => card.suite_help && card.suite_help.software_tab === false).length >= 0, true);
@@ -29,7 +29,7 @@ assert.equal(health.slug, "foldlock");
 assert.equal(health.op, "health");
 assert.equal(health.dispatch, true);
 assert.equal(health.invented, false);
-assert.equal(health.catalog_count, 43);
+assert.equal(health.catalog_count, 44);
 assert.equal(health.lens.order.join(" → "), "Service → Clarity → Peace");
 assert.equal(health.display.action, "Run aziel runtime");
 assert.match(health.display.title, /FoldLock/);
@@ -188,7 +188,7 @@ assert.equal(routed.dispatch, false);
 assert.equal(mcpBody.result.structuredContent.display.action, "Run aziel runtime");
 assert.equal(mcpBody.result.content.some((part) => part.type === "image"), false);
 
-console.log("ok mesh router: foldlock/health, reviewed copy, Softwares 42, Ask Jeeves not a card");
+console.log("ok mesh router: foldlock/health, reviewed copy, Softwares 43, Ask Jeeves not a card");
 {
   const { workerClaimsRadioHardware, channelPlaneCite } = await import("../src/mesh-channel-plane.js");
   const plane = channelPlaneCite();

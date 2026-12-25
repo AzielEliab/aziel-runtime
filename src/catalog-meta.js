@@ -64,6 +64,8 @@ export const CATALOG_ALIASES = {
   "tool-bench": "toolbench",
   "az-consequence": "azconsequence",
   az_consequence: "azconsequence",
+  "az-continuum": "azcontinuum",
+  az_continuum: "azcontinuum",
   tool_bench: "toolbench",
   "white-stone": "whitestone",
   white_stone: "whitestone",
@@ -173,6 +175,7 @@ export const VERSIONS = {
   toolbench: "0.1.0",
   azvpn: "0.1.0",
   azconsequence: "0.1.0",
+  azcontinuum: "0.1.0",
   whitestone: "1.6.0",
 };
 
@@ -288,6 +291,7 @@ export const FIRST_TIME_DEPOSIT_SLUGS = [
   "toolbench",
   "azvpn",
   "azconsequence",
+  "azcontinuum",
   "whitestone",
 ];
 
