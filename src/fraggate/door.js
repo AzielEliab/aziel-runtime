@@ -26,7 +26,7 @@ import {
   workspaceRefuseEnvelope,
 } from "../workspace.js";
 import { arch, LOCKED_STRIP, pipeInbound, pipeOutbound, thinPipe } from "../azpipe.js";
-import { attachAttemptEnvelope, normalizeAttemptLink } from "../receipt-attempt.js";
+import { attachAttemptEnvelope, normalizeAttemptLink, recordAttemptReceipt, verifyParentAttempt } from "../receipt-attempt.js";
 import { MEMORY_SLUG, runMemoryOp } from "../memory.js";
 import { MESH_SLUG, runMeshOp } from "../mesh.js";
 import { arkFirewall, arkKeysFor } from "../account/firewall.js";
@@ -488,6 +488,17 @@ export async function refuseRuntimeGate(name, gate) {
 }
 
 export async function fraggateCall(args, registry, bySlug, env, request = null) {
+  // RIB-076: bind the caller's scope_coverage declaration for audit/check ops to this call's ledger rows.
+  const { runWithScopeCoverage, scopeCoverageFromArgs } = await import("../scope-coverage.js");
+  const declared = scopeCoverageFromArgs(args);
+  if (declared == null) return fraggateCallInner(args, registry, bySlug, env, request);
+  const a = args && typeof args === "object" ? args : {};
+  return runWithScopeCoverage(declared, { tool: "fraggate_call", op: a.op || a.verb || null }, () =>
+    fraggateCallInner(args, registry, bySlug, env, request),
+  );
+}
+
+async function fraggateCallInner(args, registry, bySlug, env, request = null) {
   // USER-SIGNIN-ARK-1.0 §4: the credential firewall runs before anything reads args.
   args = await arkFirewall(args);
   const { policyScreened, preExecScreen, runScreened } = await import("../x-reply-policy.js");
@@ -534,7 +545,26 @@ async function fraggateCallAfterScreen(args, registry, bySlug, env, request) {
       message: attempt.error,
     });
   }
+  const parentCheck = await verifyParentAttempt(attempt, env);
+  if (!parentCheck.ok) {
+    return refuse({
+      code: FG_GATE_REFUSE,
+      name: args && (args.name || args.slug || args.product) ? String(args.name || args.slug || args.product) : null,
+      slug: args && (args.slug || args.name || args.product) ? String(args.slug || args.name || args.product) : null,
+      op: args && args.op ? String(args.op) : null,
+      message: parentCheck.error,
+    });
+  }
   const envelope = await fraggateCallBody(args, registry, bySlug, env, request, attempt);
+  if (envelope && typeof envelope === "object") {
+    const ids = [
+      envelope.result && envelope.result.receipt && envelope.result.receipt.hash,
+      envelope.result && envelope.result.receipt && envelope.result.receipt.receipt_id,
+      envelope.forgereceipts && envelope.forgereceipts.hash,
+      envelope.receipt && envelope.receipt.hash,
+    ].filter(Boolean);
+    await recordAttemptReceipt(attempt.request_id, attempt.attempt_n, ids, env, { ok: envelope.ok !== false });
+  }
   return attachAttemptEnvelope(envelope, attempt);
 }
 
@@ -561,7 +591,37 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     });
   }
   env = attachWorkspace(env && typeof env === "object" ? env : {}, resolvedWorkspace.workspace);
-  const rawPayload = src.payload !== undefined ? src.payload : payloadWithoutMeta(src);
+  // AZConsequence (AuditBot aziel-runtime#429 P2-1): AZPIPE fld3Wire and payloadWithoutMeta rebuild
+  // objects with "out[k] = v", which drops an own "__proto__" key and flattens non-plain prototypes
+  // before the engine's strict scan can see them. Reject reserved keys (__proto__, constructor,
+  // prototype) and non-plain prototypes on the raw door input, fail-closed, before any folding.
+  if (target.entry.slug === "azconsequence") {
+    const { scanValue, StrictError } = await import("../engines/azconsequence/strict.js");
+    let pollution = null;
+    try {
+      scanValue(src, "$args");
+      if (src.payload !== undefined) scanValue(src.payload, "$payload");
+    } catch (err) {
+      if (!(err instanceof StrictError)) throw err;
+      pollution = err;
+    }
+    if (pollution) {
+      return refuse({
+        code: pollution.code,
+        name: target.entry.name,
+        slug: target.entry.slug,
+        op: target.op,
+        message: "AZConsequence door refused the payload before AZPIPE: " + pollution.message,
+        extra: { fail_closed: true, executed: false, status: 400 },
+      });
+    }
+  }
+  let rawPayload = src.payload !== undefined ? src.payload : payloadWithoutMeta(src);
+  // RIB-076: a payload-level coverage declaration is stamped on the receipt, not forwarded to the engine.
+  if (rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload) && "scope_coverage" in rawPayload) {
+    rawPayload = { ...rawPayload };
+    delete rawPayload.scope_coverage;
+  }
   // USER-SIGNIN-ARK-1.0: account ciphertext is opaque, strictly base64 and sha256-bound in ops.js. SweepGate
   // pattern checks (e.g. the "MZ" mark) hit random ciphertext ~1 in 30 appends, so the sweep sees a stand-in
   // for that one field; every other field is still swept. Non-base64 ct_b64 is swept as-is.
@@ -637,10 +697,19 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     const dry = src.dry_run;
     if (dry === true || dry === 1 || dry === "1" || dry === "true") payload = { ...payload, dry_run: true };
   }
-  // 4DMAP-PLOT-PERSIST-1.0: library_pin persists only with a top-level confirm=true on every door.
-  if (target.entry.slug === "4dmap" && resolved.op === "library_pin" && payload && typeof payload === "object" && !Array.isArray(payload)) {
+  // 4DMAP-PLOT-PERSIST-1.0 / History Lock: persist_confirmed comes only from the
+  // top-level FragGate confirm flag. Caller-supplied payload.confirm and
+  // payload.persist_confirmed are stripped so they cannot authorize a write.
+  // audit_engine is read-only; expansion.js exact() rejects unknown fields, so
+  // persist_confirmed (and dry_run) stay off that payload.
+  if (target.entry.slug === "4dmap" && payload && typeof payload === "object" && !Array.isArray(payload)) {
     const yes = (v) => v === true || v === 1 || v === "1" || v === "true";
-    payload = { ...payload, persist_confirmed: yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
+    const { confirm: _confirm, persist_confirmed: _persist, ...rest } = payload;
+    if (String(resolved.op) === "audit_engine") {
+      payload = rest;
+    } else {
+      payload = { ...rest, persist_confirmed: yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
+    }
   }
   // LATTICE-LEARN-1.0: a top-level dry_run rides into lattice-learn so a preview never moves the cursor.
   if (target.entry.slug === MEMORY_SLUG && /^lattice[-_]learn$/.test(String(resolved.op)) && payload && typeof payload === "object" && !Array.isArray(payload)) {
@@ -877,6 +946,8 @@ function payloadWithoutMeta(src) {
     "context_hash",
     "node_ids",
     "schema_hash",
+    // RIB-076: coverage declaration is stamped on the receipt, not forwarded to the engine.
+    "scope_coverage",
     ...WORKSPACE_SKIP_KEYS,
   ]);
   const out = {};
@@ -888,6 +959,14 @@ function payloadWithoutMeta(src) {
 }
 
 export async function namedDecisiongateCheck(args, env) {
+  // RIB-076: bind the caller's scope_coverage declaration to this check's ledger row.
+  const { runWithScopeCoverage, scopeCoverageFromArgs } = await import("../scope-coverage.js");
+  const declared = scopeCoverageFromArgs(args);
+  if (declared == null) return namedDecisiongateCheckInner(args, env);
+  return runWithScopeCoverage(declared, { tool: "decisiongate_check", op: "check" }, () => namedDecisiongateCheckInner(args, env));
+}
+
+async function namedDecisiongateCheckInner(args, env) {
   const payload = args && typeof args === "object" ? args : {};
   const out = await runNamedDoor({
     src: payload,
@@ -917,6 +996,14 @@ export async function namedDecisiongateCheck(args, env) {
 
 async function namedDecisiongateBody(payload, env) {
   const clean = stripServerMeta(payload);
+  // RIB-076: the coverage declaration is stamped on the ledger row, not sent to the engine.
+  if (clean && typeof clean === "object" && !Array.isArray(clean)) {
+    delete clean.scope_coverage;
+    if (clean.payload && typeof clean.payload === "object" && !Array.isArray(clean.payload) && "scope_coverage" in clean.payload) {
+      clean.payload = { ...clean.payload };
+      delete clean.payload.scope_coverage;
+    }
+  }
   const local = await executeLocal({
     slug: "decisiongate",
     op: "check",

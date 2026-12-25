@@ -4,6 +4,7 @@
  * plus BODY_TOO_DEEP and REQUEST_DEADLINE. Not a second door.
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { routePath } from "./route-path.js";
 
 export const MAX_BODY_BYTES = 256 * 1024;
@@ -158,7 +159,38 @@ export async function readCappedBytes(request, maxBytes = MAX_BODY_BYTES) {
   if (declared != null && declared > maxBytes) {
     return { ok: false, refuse: bodyTooLargeRefuse(declared, maxBytes), bytes: null };
   }
-  if (!request || typeof request.arrayBuffer !== "function") {
+  if (!request) {
+    return { ok: true, bytes: new Uint8Array(0).buffer, refuse: null };
+  }
+  // AUD-045: stream request.body and cancel immediately once accumulated bytes exceed maxBytes.
+  if (request.body && typeof request.body.getReader === "function") {
+    const reader = request.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          return { ok: false, refuse: bodyTooLargeRefuse(total, maxBytes), bytes: null };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, bytes: out.buffer, refuse: null };
+  }
+  if (typeof request.arrayBuffer !== "function") {
     return { ok: true, bytes: new Uint8Array(0).buffer, refuse: null };
   }
   const buf = await request.arrayBuffer();
@@ -188,19 +220,56 @@ export function parseJsonBytes(bytes) {
   }
 }
 
+const deadlineAls = new AsyncLocalStorage();
+
+export class DeadlineExceededError extends Error {
+  constructor(budgetMs) {
+    super("request deadline exceeded");
+    this.name = "DeadlineExceededError";
+    this.code = CODE_REQUEST_DEADLINE;
+    this.budget_ms = budgetMs;
+  }
+}
+
+export function currentDeadlineSignal() {
+  const store = deadlineAls.getStore();
+  return store ? store.signal : null;
+}
+
+export function assertWithinDeadline() {
+  const store = deadlineAls.getStore();
+  if (store && store.signal && store.signal.aborted) {
+    throw new DeadlineExceededError(store.budgetMs);
+  }
+}
+
 export async function withDeadline(work, budgetMs, onTimeout) {
   const budget = Number(budgetMs);
-  if (!Number.isFinite(budget) || budget <= 0) return work;
+  if (!Number.isFinite(budget) || budget <= 0) {
+    return typeof work === "function" ? work(null) : work;
+  }
+  const controller = new AbortController();
   let timer = null;
   const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve({ __deadline: true }), budget);
+    timer = setTimeout(() => {
+      controller.abort(new DeadlineExceededError(budget));
+      resolve({ __deadline: true });
+    }, budget);
   });
+  const workPromise =
+    typeof work === "function"
+      ? Promise.resolve().then(() => deadlineAls.run({ signal: controller.signal, budgetMs: budget }, () => work(controller.signal)))
+      : Promise.resolve(work);
   try {
     const raced = await Promise.race([
-      Promise.resolve(work).then((value) => ({ __deadline: false, value })),
+      workPromise.then((value) => ({ __deadline: false, value })),
       timeout,
     ]);
-    if (raced && raced.__deadline) return onTimeout();
+    if (raced && raced.__deadline) {
+      // Suppress post-timeout DeadlineExceededError rejections from fenced background work.
+      workPromise.catch(() => {});
+      return onTimeout();
+    }
     return raced.value;
   } finally {
     if (timer) clearTimeout(timer);

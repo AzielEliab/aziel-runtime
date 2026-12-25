@@ -45,7 +45,7 @@ export const ENGINE_ARTIFACTS = {
   azhub: ["azhub/engine.js"],
   azinterface: ["azinterface/engine.js"],
   "aziel-corpus": ["aziel-corpus/engine.js", "aziel-corpus/jeeves.js", "aziel-corpus/jeeves-eggs.js", "aziel-corpus/tip-pack.js"],
-  "4dmap": ["4dmap/aznews-feed.js", "4dmap/aznews-gazetteer.js", "4dmap/aznews-geo.js", "4dmap/aznews-live.js", "4dmap/aznews-outlets.js", "4dmap/aznews-pins.js", "4dmap/aznews-sky.js", "4dmap/aznews-source.js", "4dmap/aznews-weather.js", "4dmap/aznews.js", "4dmap/engine.js", "4dmap/lattice.js", "4dmap/ops.js", "4dmap/product-card.js"],
+  "4dmap": ["4dmap/audit-trace.js", "4dmap/aznews-feed.js", "4dmap/aznews-gazetteer.js", "4dmap/aznews-geo.js", "4dmap/aznews-live.js", "4dmap/aznews-outlets.js", "4dmap/aznews-pins.js", "4dmap/aznews-sky.js", "4dmap/aznews-source.js", "4dmap/aznews-weather.js", "4dmap/aznews.js", "4dmap/cross-lattice-store.js", "4dmap/cross-lattice.js", "4dmap/data-layers.js", "4dmap/engine.js", "4dmap/expansion.js", "4dmap/extension.js", "4dmap/history-mesh.js", "4dmap/jcs.js", "4dmap/lattice.js", "4dmap/ops.js", "4dmap/product-card.js", "4dmap/receipt-v1.js"],
   azcoherence: ["azcoherence/engine.js"],
   embryolock: ["embryolock/engine.js"],
   azchat: ["azchat/engine.js"],
@@ -53,6 +53,7 @@ export const ENGINE_ARTIFACTS = {
   mmconsensus: ["mmconsensus/engine.js"],
   toolbench: ["toolbench/engine.js"],
   azvpn: ["azvpn/engine.js"],
+  azconsequence: ["azconsequence/core.js", "azconsequence/lattice.js", "azconsequence/ops.js", "azconsequence/pattern-chain.js", "azconsequence/strict.js"],
 };
 
 /**
@@ -69,7 +70,7 @@ export const ENGINE_DIGESTS = {
   "forgereceipts": "c72efccfedd1411bef4ee8637f409c31580aaae46515ca64770648d4d01b99ed",
   "decisiongate": "4e86778de3d0d7795611a7b3d29d7c734fa808a03e1e22e93bc3b694910bf172",
   "zsolver": "8667a3d95f6063b77cb0ab0ff629192b6c5036d95762adb20f3c90f4b73a977f",
-  "azos": "ef0b63f59297d319091e0b1d8744e10bdbc5c4127749807212735c22866f922a",
+  "azos": "35f827266fcb2cdfb0ecf49e2a43d031ba81145a81c6302c5d22384059255993",
   "glossafilter": "4d876f57934277eb56119a8041f2787fee45121b87eeb9c1f054b1d05b8dd3e3",
   "miragegrid": "cea1854f20a807360d68c3b223343088abe09941ae77e406fd45ee4fe1d1126c",
   "staticclock": "40379698c649d5525c7cfb5c262de0e5b6f4856cbaf2b3d4116ff570c09ff913",
@@ -93,7 +94,7 @@ export const ENGINE_DIGESTS = {
   "azhub": "dc8848353c0db397b9b0503446ad8dcb14212162776b24278071559bd2e83d81",
   "azinterface": "7418c2bbf3c8fe4921f05f0e9f1aed2d2486f983d8feba985fe462018794972c",
   "aziel-corpus": "e122bae90a8426451861c11e39829f9ed000b0d0793a7e9260e6ee68c93c4ab8",
-  "4dmap": "c1b60357918a19296b6e119ece9800b3f6b0c43dfdf5756d6555cffdb6614e39",
+  "4dmap": "ee05f1b1ce5d2015f8de5f7e209092cd7bbe355f63ea2f196d4f48741287c45f",
   "azcoherence": "aea9b59bb3889183aca33b48806ec3b627c98d6c7e87ea4415c192d74c8507fe",
   "embryolock": "bc7f6119a4bf6910b5be50cabe19bf4a2e35ac60408b5713e94878bd4e0074f3",
   "azchat": "f751cdaa1a8dab2fcae7888368143dc86ca7aae5ad78a9d2d72ec6803588e005",
@@ -101,6 +102,7 @@ export const ENGINE_DIGESTS = {
   "mmconsensus": "9624f144b1eacfc11cf86fe45ed83acb6f65fa324629668510c55f1fcabe6fe7",
   "toolbench": "888385a251997a21f07368d71eff0bb56ed5f68871a6f84900ab62f28c8da33c",
   "azvpn": "0141a07eec6efd2975537b320666271a9447b082afffb993d7304ea9bc2b217b",
+  "azconsequence": "43e5223b2fdbe030d7deeccbcc239c9a0158d4b3a7edfa097a09634d19ca91ae",
 };
 
 export function trueEngineSlugs() {

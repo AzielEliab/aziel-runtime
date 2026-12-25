@@ -11,17 +11,17 @@ import { UI_SERVICE_WORKER_JS, refreshUiHolds } from "../src/ui-hold.js";
 const handler = (await import("../src/index.js")).default.fetch;
 const { meshScheduled } = await import("../src/index.js");
 const origin = "https://aziel-runtime.example";
-const env = { SESSION: memorySessionNamespace({}) };
+const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
 
 async function get(path) {
-  return handler(new Request(origin + path, { headers: { accept: "application/json" } }), env);
+  return handler(new Request(origin + path, { headers: { accept: "application/json", authorization: "Bearer local-operator-token" } }), env);
 }
 
 async function post(path, body) {
   return handler(
     new Request(origin + path, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
+      headers: { "content-type": "application/json", accept: "application/json", authorization: "Bearer local-operator-token" },
       body: JSON.stringify(body),
     }),
     env,
@@ -29,7 +29,7 @@ async function post(path, body) {
 }
 
 const software = await (await get("/v1/software")).json();
-assert.equal(software.count, 42, "Softwares count stays 42");
+assert.equal(software.count, 43, "Softwares count stays 43");
 
 const home = await (await handler(new Request(origin + "/"), env)).text();
 const workspace = await (await handler(new Request(origin + "/workspace"), env)).text();

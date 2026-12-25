@@ -417,12 +417,13 @@ setLocalServerIdentity(null);
 {
   const handler = (await import("../src/index.js")).default.fetch;
   const { memorySessionNamespace } = await import("../src/session-do.js");
-  const env = { SESSION: memorySessionNamespace({}) };
+  const sessionToken = "pin-session-token";
+  const env = { SESSION: memorySessionNamespace({}), RUNTIME_TOKEN: sessionToken };
   const origin = "https://rt.example";
-  const call = async (path, method, body, useEnv = env) => {
+  const call = async (path, method, body, useEnv = env, headers = {}) => {
     const res = await handler(new Request(origin + path, {
       method,
-      headers: body instanceof FormData ? {} : { "content-type": "application/json" },
+      headers: body instanceof FormData ? { ...headers } : { "content-type": "application/json", ...headers },
       body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
     }), useEnv);
     const text = await res.text();
@@ -441,21 +442,22 @@ setLocalServerIdentity(null);
   const operator = await call("/operator", "POST", form, {});
   check(() => assert.match(operator.text, /MCP-PIN-ABSENT/));
   check(() => assert.match(operator.text, /This step was refused/));
-  const opened = await call("/v1/session/open", "POST", {});
+  const sessionAuth = { authorization: "Bearer " + sessionToken };
+  const opened = await call("/v1/session/open", "POST", {}, env, sessionAuth);
   check(() => assert.equal(opened.status, 200));
   const id = opened.data.session.id;
-  const policy = await call(`/v1/session/${id}/policy`, "POST", { allow_slugs: ["peacelock"], allow_ops: ["health"] });
+  const policy = await call(`/v1/session/${id}/policy`, "POST", { allow_slugs: ["peacelock"], allow_ops: ["health"] }, env, sessionAuth);
   check(() => assert.equal(policy.status, 200));
-  const exec = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", server_id: "nope", confirm: true });
+  const exec = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", server_id: "nope", confirm: true }, env, sessionAuth);
   check(() => assert.equal(exec.status, 409));
   check(() => assert.equal(exec.data.code, "MCP-PIN-ABSENT"));
   check(() => assert.equal(exec.data.executed, false));
   check(() => assert.equal(exec.data.receipt.mcp_pin_receipt.hash, exec.data.mcp_pin_receipt.hash));
   check(() => assert.equal(exec.data.receipt.mcp_pin_receipt.code, "MCP-PIN-ABSENT"));
-  const camel = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcpServer: "nope", confirm: true });
+  const camel = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcpServer: "nope", confirm: true }, env, sessionAuth);
   check(() => assert.equal(camel.status, 409));
   check(() => assert.equal(camel.data.code, "MCP-PIN-ABSENT"));
-  const mismatch = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcp_server: "desk", server_id: "nope", confirm: true });
+  const mismatch = await call(`/v1/session/${id}/exec`, "POST", { slug: "peacelock", op: "health", mcp_server: "desk", server_id: "nope", confirm: true }, env, sessionAuth);
   check(() => assert.equal(mismatch.status, 409));
   check(() => assert.equal(mismatch.data.code, "MCP-PIN-MISMATCH"));
   check(() => assert.equal(compactPinReceipt(mismatch.data).hash, mismatch.data.mcp_pin_receipt.hash));
@@ -467,7 +469,7 @@ setLocalServerIdentity(null);
   anon.set("pinned_version", VER);
   anon.set("pinned_hash", HASH);
   const anonRepin = await call("/operator", "POST", anon, {});
-  check(() => assert.match(anonRepin.text, /token_required/));
+  check(() => assert.match(anonRepin.text, /token_not_configured/));
   check(() => assert.equal(mcpPinKeptReceipts().length, keptBeforeAuth));
   check(() => assert.equal(mcpServerRegistry().length, regBeforeAuth));
   const token = "rt_" + "e".repeat(24);
@@ -800,7 +802,8 @@ const sessionMutants = [
 
 async function sessionPin(mod) {
   const { memorySessionNamespace } = await import("../src/session-do.js");
-  const env = { SESSION: memorySessionNamespace({}) };
+  const token = "pin-session-token";
+  const env = { SESSION: memorySessionNamespace({}), RUNTIME_TOKEN: token };
   const json = (payload, status = 200, headers) => new Response(JSON.stringify(payload), {
     status,
     headers: { "content-type": "application/json", ...(headers || {}) },
@@ -817,7 +820,7 @@ async function sessionPin(mod) {
   const send = async (path, body) => {
     const res = await mod.handleSessionRequest(new Request("https://rt.example" + path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer " + token },
       body: JSON.stringify(body),
     }), env, deps);
     return { status: res.status, data: await res.json() };

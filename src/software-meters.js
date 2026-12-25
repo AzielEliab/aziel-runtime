@@ -15,7 +15,7 @@ export const SOFTWARES_METER_SPEC = "SOFTWARES-METER-1.0";
 export const SOFTWARES_METER_RULE = "Softwares meters stay on Vibelock download-trackers only.";
 
 /** FragGate engines hosted in this runtime. No download-tracker Worker. */
-export const NO_FRONT_DOOR_METER_SLUGS = Object.freeze(["azvpn", "mmconsensus", "toolbench", "zkattest"]);
+export const NO_FRONT_DOOR_METER_SLUGS = Object.freeze(["azvpn", "mmconsensus", "toolbench", "zkattest", "azconsequence"]);
 
 /**
  * The nine keys a probe treated as Softwares meters. Five are not products.

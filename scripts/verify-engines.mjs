@@ -14,7 +14,9 @@ import { verifyChainStrict } from "../src/session-core.js";
 
 const handler = (await import("../src/index.js")).default.fetch;
 const origin = "https://aziel-runtime.example";
+const OPERATOR = "engines-test-operator-token";
 const env = {
+  RUNTIME_TOKEN: OPERATOR,
   VIBELOCK: {
     fetch: async () =>
       new Response(JSON.stringify({ ok: true, mocked: true }), {
@@ -117,13 +119,14 @@ const PRIMARY = {
   },
   toolbench: { op: "run_case", payload: { id: "fg-halluc" } },
   azvpn: { op: "describe", payload: {} },
+  azconsequence: { op: "describe_domain", payload: {} },
 };
 
 async function jsonReq(path, method, body) {
   const res = await handler(
     new Request(origin + path, {
       method,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", Authorization: "Bearer " + OPERATOR },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
     env,
@@ -158,7 +161,7 @@ assert.ok(folded.b64);
 
 const catalogSlugs = PRODUCTS.map((p) => p.slug).sort();
 assert.deepEqual(trueEngineSlugs(), catalogSlugs);
-assert.equal(catalogSlugs.length, 41);
+assert.equal(catalogSlugs.length, 42);
 for (const slug of catalogSlugs) {
   assert.ok(PRIMARY[slug], `${slug} has a primary-op fixture`);
   const local = await executeLocal({ slug, op: PRIMARY[slug].op, payload: PRIMARY[slug].payload, ranIn: "aziel-runtime" });
@@ -334,7 +337,7 @@ assert.equal(azaiGuide.blend, false);
 assert.equal(azaiGuide.lamb_lens.join(","), "Service,Clarity,Peace");
 assert.equal(typeof azaiGuide.answer, "string");
 assert.ok(azaiGuide.answer.length > 0);
-assert.equal(azaiGuide.software_count, 42);
+assert.equal(azaiGuide.software_count, 43);
 assert.equal(azaiGuide.software_tab, false);
 assert.equal(azaiGuide.invented, false);
 

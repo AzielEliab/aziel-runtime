@@ -16,7 +16,7 @@ export const SURFACE_HONESTY = Object.freeze({
   whitestone_worker_only: true,
   whitestone_public_door: false,
   smtp_send: "FG-STUB",
-  stub_op_count: 363,
+  stub_op_count: 372,
   booted: false,
   installed: false,
   os_yet: false,

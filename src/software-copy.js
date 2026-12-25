@@ -145,6 +145,11 @@ export const SOFTWARE_COPY = Object.freeze({
     description:
       "Use ZionPattern Solver to work through the Zioncheck seed nodes. It exists as an assistive scorer with scores labeled up to 75%.",
   },
+  azconsequence: {
+    one_line: "Score competing explanations of an observed consequence, and abstain from naming a cause.",
+    description:
+      "Use AZConsequence to score caller-declared scenarios for an observed consequence under stated assumptions. It exists to keep model-conditional weights separate from causal verdicts.",
+  },
   zkattest: {
     one_line: "Attest a statement with a hash commitment that keeps the witness private.",
     description:

@@ -5,12 +5,13 @@
  */
 
 import { anchorRefNow } from "./anchor.js";
+import { anchorForProofExport, buildReceiptProof, parseSeq, proofExportAuth } from "./receipt-proof.js";
 import { contextOf, currentSchemaHash, expectSpecOf, guardToolCall, verdictOf } from "./receipt-guard.js";
 import { digestText, newSessionId, SESSION_ID_RE } from "./session-core.js";
 import { RUNTIME_VERSION } from "./runtime-api.js";
 import { executeLocal, proxyFallbackMeta } from "./engines/runner.js";
 import { attachExecDisplay } from "./display.js";
-import { confirmConsentHonesty, isTruthyFlag } from "./mcp-safeguard.js";
+import { confirmConsentHonesty, isExplicitConfirm, isTruthyFlag } from "./mcp-safeguard.js";
 import { meshQuestionOf, routeMesh } from "./mesh-router.js";
 import { listSoftwareEntries } from "./software-catalog.js";
 import { ledgerInfra } from "./auto-gate.js";
@@ -26,12 +27,13 @@ import {
   copyTokenHeaders,
   extractRuntimeToken,
   isSessionMutatePath,
-  rateLimitDecision,
+  operationAuthClass,
   rateLimitFailBody,
   rateLimitFailHeaders,
   scopeMutantSkips,
   sessionMutateAuth,
 } from "./production.js";
+import { privilegedRateLimitDecision } from "./rate-quota.js";
 import { attachWorkspace, sessionWorkspaceView } from "./workspace.js";
 import { routePath } from "./route-path.js";
 
@@ -128,10 +130,11 @@ async function scopeBlock(request, env, name, args, json) {
   return json(blocked.body, blocked.status);
 }
 
-function gateSessionMutate(request, env, json) {
+async function gateSessionMutate(request, env, json) {
   const url = new URL(request.url);
   const path = routePath(url.pathname);
-  if (!isSessionMutatePath(path, request.method)) return null;
+  if (operationAuthClass(path, request.method) !== "privileged") return null;
+  if (!path.startsWith("/v1/session/")) return null;
   const auth = sessionMutateAuth(request, env);
   const presented = extractRuntimeToken(request);
   const scopedDoor = scopedSessionTool(path);
@@ -144,7 +147,7 @@ function gateSessionMutate(request, env, json) {
     !scopeMutantSkips("session-auth");
   if (!auth.ok && !scopeInstead) {
     if (auth.body && auth.body.code === "token_required") {
-      const decision = rateLimitDecision(env, request, "anon_mutate");
+      const decision = await privilegedRateLimitDecision(env, request, "anon_mutate");
       if (!decision.ok) {
         return json(rateLimitFailBody(decision), 429, rateLimitFailHeaders(decision));
       }
@@ -152,9 +155,15 @@ function gateSessionMutate(request, env, json) {
     const authBody = auth.body && typeof auth.body === "object" ? { ...auth.body, ...confirmConsentHonesty() } : auth.body;
     return json(authBody, auth.status);
   }
-  const kind = path === "/v1/session/open" ? "open" : path.endsWith("/exec") ? "exec" : null;
+  const kind = isSessionMutatePath(path, request.method)
+    ? path === "/v1/session/open"
+      ? "open"
+      : path.endsWith("/exec")
+        ? "exec"
+        : null
+    : null;
   if (kind) {
-    const decision = rateLimitDecision(env, request, kind);
+    const decision = await privilegedRateLimitDecision(env, request, kind);
     if (!decision.ok) {
       return json(rateLimitFailBody(decision), 429, rateLimitFailHeaders(decision));
     }
@@ -178,7 +187,7 @@ export async function handleSessionRequest(request, env, deps) {
   const url = new URL(request.url);
   const path = routePath(url.pathname);
 
-  const gated = gateSessionMutate(request, env, json);
+  const gated = await gateSessionMutate(request, env, json);
   if (gated) return gated;
 
   if (path === "/v1/session/open" && request.method === "POST") {
@@ -230,7 +239,7 @@ export async function handleSessionRequest(request, env, deps) {
     return json(
       {
         error: "not a session route",
-        hint: "POST /v1/session/open  POST /v1/session/{id}/policy  POST /v1/session/{id}/exec  GET /v1/session/{id}/receipt  GET /v1/session/{id}/receipts  GET /v1/session/{id}/tip  POST /v1/session/{id}/tip  POST /v1/session/{id}/party  POST /v1/session/{id}/counterparty  POST /v1/session/{id}/verify  POST /v1/session/{id}/probe  POST /v1/session/{id}/aer  GET /v1/session/{id}/aer  POST /v1/session/{id}/change  POST /v1/session/{id}/audit  POST /v1/session/{id}/stale  POST /v1/session/{id}/revoke  POST /v1/session/{id}/stop  GET /v1/session/{id}/spec  POST /v1/session/{id}/pause  POST /v1/session/{id}/resume  POST /v1/session/{id}/close",
+        hint: "POST /v1/session/open  POST /v1/session/{id}/policy  POST /v1/session/{id}/exec  GET /v1/session/{id}/receipt  GET /v1/session/{id}/receipts  GET /v1/session/{id}/proof  GET /v1/session/{id}/tip  POST /v1/session/{id}/tip  POST /v1/session/{id}/party  POST /v1/session/{id}/counterparty  POST /v1/session/{id}/verify  POST /v1/session/{id}/probe  POST /v1/session/{id}/aer  GET /v1/session/{id}/aer  POST /v1/session/{id}/change  POST /v1/session/{id}/audit  POST /v1/session/{id}/stale  POST /v1/session/{id}/revoke  POST /v1/session/{id}/stop  GET /v1/session/{id}/spec  POST /v1/session/{id}/pause  POST /v1/session/{id}/resume  POST /v1/session/{id}/close",
       },
       404,
       extra ? extra(path) : {},
@@ -266,6 +275,44 @@ export async function handleSessionRequest(request, env, deps) {
   }
   if ((action === "receipt" || action === "receipts") && request.method === "GET") {
     return copyJson(await stubFetch(env, id, action, { method: "GET" }), json);
+  }
+  if (action === "proof" && request.method === "GET") {
+    const noStore = { "cache-control": "no-store" };
+    const auth = proofExportAuth(request, env);
+    if (!auth.ok) return json(auth.body, auth.status, noStore);
+    let body;
+    try {
+      const res = await stubFetch(env, id, "proof", { method: "GET" });
+      body = await res.json();
+      if (!res.ok) return json(body, res.status, noStore);
+    } catch {
+      return json({ ok: false, live: false, code: "PROOF-NOT-FOUND", error: "session proof could not be read" }, 404, noStore);
+    }
+    const seq = url.searchParams.get("seq");
+    const hash = url.searchParams.get("hash");
+    if (seq != null && seq !== "" && parseSeq(seq) == null) {
+      return json({ ok: false, live: false, code: "PROOF-BAD-QUERY", error: "seq must be a strict integer starting at 1" }, 400, noStore);
+    }
+    if (hash != null && hash !== "" && !/^[a-f0-9]{64}$/.test(hash)) {
+      return json({ ok: false, live: false, code: "PROOF-BAD-QUERY", error: "hash must be 64 hex characters" }, 400, noStore);
+    }
+    const { storeFor } = await import("./chainlock/store.js");
+    const store = env && (env.CHAINLOCK || env.__aziel_chainlock) ? storeFor(env) : null;
+    const covered = await anchorForProofExport(body, { store });
+    if (!covered.ok) return json({ ok: false, live: false, code: covered.code, error: covered.error }, covered.status, noStore);
+    const built = await buildReceiptProof({
+      receipts: body.receipts,
+      seq,
+      hash,
+      chain_id: id,
+      sealed: true,
+      anchor: covered.anchor,
+      tip: covered.tip,
+      witness: covered.witness,
+      witnessAuthority: "runtime",
+    });
+    if (!built.ok) return json({ ok: false, live: false, code: built.code, error: built.error }, built.status || 400, noStore);
+    return json({ ok: true, live: false, bundle: built.bundle }, 200, noStore);
   }
   if (action === "tip" && request.method === "GET") {
     return copyJson(await stubFetch(env, id, "tip", { method: "GET" }), json);
@@ -547,8 +594,9 @@ async function handleExec(request, env, id, { json, PRODUCTS, BY_SLUG, upstreamF
     name: "runtime_session_exec",
     args: {
       ...body,
-      session_id: typeof body.session_id === "string" && body.session_id ? body.session_id : id,
+      session_id: id,
     },
+    boundSessionId: id,
     schemaHash: currentSchemaHash(),
     runtimeEnv: env,
     call: () => finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, upstreamFetch }),
@@ -565,16 +613,24 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
   let slug = String(body.slug || body.product || "").trim().toLowerCase();
   let op = String(body.op || "").trim();
   let payload = body.payload !== undefined ? body.payload : {};
+  // RIB-076: the coverage declaration may sit at the top level or inside payload (RECEIPT-SCHEMA §18).
+  // Read it before payload is routed or digested, and strip it from payload so it is never forwarded to the engine.
+  const { scopeCoverageFromArgs } = await import("./scope-coverage.js");
+  const declaredCoverage = scopeCoverageFromArgs(body);
+  if (payload && typeof payload === "object" && !Array.isArray(payload) && "scope_coverage" in payload) {
+    payload = { ...payload };
+    delete payload.scope_coverage;
+  }
   const routeQuestion = meshQuestionOf(body);
   if (!slug && routeQuestion) {
     const decision = routeMesh({
       question: routeQuestion,
       catalog: listSoftwareEntries(PRODUCTS, ""),
-      confirm: isTruthyFlag(body.confirm),
+      confirm: isExplicitConfirm(body.confirm),
       dry_run: isTruthyFlag(body.dry_run),
       payload: payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null,
     });
-    const mayExec = decision.dispatch === true && isTruthyFlag(body.confirm) && !isTruthyFlag(body.dry_run);
+    const mayExec = decision.dispatch === true && isExplicitConfirm(body.confirm) && !isTruthyFlag(body.dry_run);
     if (!mayExec) {
       return json({ ...decision, executed: false, mutated: false }, decision.ok === false || decision.needs_confirm ? 400 : 200);
     }
@@ -805,6 +861,8 @@ async function finishSessionExec(request, env, id, body, { PRODUCTS, BY_SLUG, up
       ...contextFields(await contextOf(body)),
       ...server,
       ...(body && body.evidence && typeof body.evidence === "object" ? { evidence: body.evidence } : {}),
+      // RIB-076: the caller's coverage declaration. commitExec normalizes it and stamps audit/check ops only.
+      ...(declaredCoverage !== null && declaredCoverage !== undefined ? { scope_coverage: declaredCoverage } : {}),
     }),
   });
   const commitBody = await commitRes.json();

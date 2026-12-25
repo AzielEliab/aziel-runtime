@@ -15,7 +15,7 @@ const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 const catalog = listSoftwareEntries(PRODUCTS, "https://aziel-runtime.example");
-assert.equal(catalog.length, 42);
+assert.equal(catalog.length, 43);
 assert.equal(catalog.length, SUITE_SOFTWARE_COUNT);
 assert.equal(catalog.some((card) => card.slug === "jeeves" || card.slug === "ask-jeeves"), false);
 assert.equal(catalog.filter((card) => card.suite_help && card.suite_help.software_tab === false).length >= 0, true);
@@ -29,7 +29,7 @@ assert.equal(health.slug, "foldlock");
 assert.equal(health.op, "health");
 assert.equal(health.dispatch, true);
 assert.equal(health.invented, false);
-assert.equal(health.catalog_count, 42);
+assert.equal(health.catalog_count, 43);
 assert.equal(health.lens.order.join(" → "), "Service → Clarity → Peace");
 assert.equal(health.display.action, "Run aziel runtime");
 assert.match(health.display.title, /FoldLock/);

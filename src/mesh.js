@@ -92,6 +92,7 @@
  */
 
 import { MESH_NO_LIE_REWRITE_OPS, meshNoLieRefuse, noLieFrame, noLieHint } from "./no-lie.js";
+import { assertWithinDeadline } from "./request-limits.js";
 import { routePath } from "./route-path.js";
 import { qnsCiteField, qnsHint } from "./qns.js";
 import {
@@ -1286,6 +1287,7 @@ async function loadState(env) {
  * Fan-out and join used to put that key from a stale load and drop in-flight hub heartbeats.
  */
 async function saveState(env, state) {
+  assertWithinDeadline();
   const bound = meshKv(env);
   const bearers = normalizeBearers(state.bearers);
   const enabled = radiosOn(bearers);
@@ -1312,6 +1314,7 @@ async function saveState(env, state) {
  * Sibling hosts stay via per-host keys + newest last_seen. Generation bumps only when the viewer tuple changes.
  */
 async function sealSiteHost(env, record) {
+  assertWithinDeadline();
   const now = nowMs();
   const bound = meshKv(env);
   if (!bound) {

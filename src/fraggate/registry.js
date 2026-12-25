@@ -86,10 +86,15 @@ export const OP_ALIASES = {
   mesh: { ...MESH_OP_ALIASES },
 };
 
+function ownAliases(slug) {
+  return typeof slug === "string" && Object.hasOwn(OP_ALIASES, slug) ? OP_ALIASES[slug] : null;
+}
+
 export function resolveOpAlias(slug, op) {
   const requested = String(op || "").trim();
-  const mapped = (OP_ALIASES[slug] || {})[requested];
-  if (mapped) return { requested, op: mapped, aliased: true };
+  const table = ownAliases(slug);
+  const mapped = table && Object.hasOwn(table, requested) ? table[requested] : null;
+  if (typeof mapped === "string" && mapped) return { requested, op: mapped, aliased: true };
   return { requested, op: requested, aliased: false };
 }
 
@@ -392,6 +397,53 @@ export const LIVE_OPS = {
     "news_receipts",
     "news_verify",
     "news_globe",
+    "layers_catalog",
+    "layers_epoch",
+    "layer_validate",
+    "viewer_config",
+    "receipt_v1_hash",
+    "receipt_v1_verify",
+    "cross_lattice_append",
+    "cross_lattice_verify",
+    "cross_lattice_export",
+    "cross_lattice_import",
+    "cross_lattice_tip",
+    "history_source_stage",
+    "history_admit",
+    "history_refuse",
+    "history_event_list",
+    "history_retract",
+    "history_correct",
+    "mesh_layer_list",
+    "mesh_layer_status",
+    "mesh_pattern_register",
+    "mesh_pattern_run",
+    "mesh_job_status",
+    "mesh_pattern_inspect",
+    "mesh_checkpoint",
+    "mesh_verify",
+    "mesh_export",
+    "mesh_import",
+    "audit.chronology",
+    "audit.lineage",
+    "audit.consensus",
+    "audit.witness",
+    "audit.contradiction",
+    "audit.coverage",
+    "audit.causality",
+    "audit.adversarial",
+    "audit.earth.compare",
+    "audit.model.run",
+    "audit.receipt.verify",
+    "atlas.catalog",
+    "atlas.compare",
+    "trace.case",
+    "trace.run",
+    "trace.replay",
+    "trace.diff",
+    "trace.receipt",
+    "trace.depth",
+    "audit_engine",
     "frame",
     "axis",
     "trace",
@@ -443,6 +495,17 @@ export const LIVE_OPS = {
     "limitation",
     "cite",
     "limitations",
+  ],
+  azconsequence: [
+    "health",
+    "skill",
+    "describe_domain",
+    "validate_case",
+    "score_scenarios",
+    "trace_gaps",
+    "compare_models",
+    "report_preview",
+    "verify_export",
   ],
 };
 
@@ -650,6 +713,17 @@ export const STUB_OPS = {
   chronolock: ["scheduler", "targeting", "virality", "cron"],
   trajectorylock: ["certified", "shooter", "intent", "guilt", "store_media", "face"],
   spectrallock: ["spectrometer", "forensic", "invent_mark"],
+  azconsequence: [
+    "causal_verdict",
+    "truth_score",
+    "blame",
+    "guilt",
+    "intent_finding",
+    "personal_tracking",
+    "baseline_promotion",
+    "llm_call",
+    "fetch_source",
+  ],
 };
 
 const LIVE_SLUGS = new Set(Object.keys(LIVE_OPS));
@@ -673,16 +747,16 @@ function statusFor(slug) {
 
 function publicOps(slug, productOps) {
   if (!LIVE_SLUGS.has(slug)) return [];
-  const allow = new Set(LIVE_OPS[slug] || []);
+  const allow = new Set(Object.hasOwn(LIVE_OPS, slug) ? LIVE_OPS[slug] : []);
   const out = productOps.filter((op) => allow.has(op));
   const seen = new Set(out);
-  for (const alias of Object.keys(OP_ALIASES[slug] || {})) {
+  for (const alias of Object.keys(ownAliases(slug) || {})) {
     if (allow.has(alias) && !seen.has(alias)) {
       out.push(alias);
       seen.add(alias);
     }
   }
-  for (const op of LIVE_OPS[slug] || []) {
+  for (const op of Object.hasOwn(LIVE_OPS, slug) ? LIVE_OPS[slug] : []) {
     if (!seen.has(op)) {
       out.push(op);
       seen.add(op);
@@ -704,8 +778,8 @@ export function registryEntry(product) {
     status,
     ops: public_ops,
     catalog_ops: ops,
-    stub_ops: (STUB_OPS[slug] || []).slice(),
-    op_aliases: { ...(OP_ALIASES[slug] || {}) },
+    stub_ops: (Object.hasOwn(STUB_OPS, slug) ? STUB_OPS[slug] : []).slice(),
+    op_aliases: { ...(ownAliases(slug) || {}) },
     description:
       slug === "forgereceipts"
         ? product.description || product.oneLine || product.name
@@ -732,8 +806,10 @@ export function buildRegistry(products) {
     .map((p) => registryEntry(p))
     .concat(NAMED_STUBS.map(namedStubEntry))
     .concat([meshKernelEntry(), memoryKernelEntry()]);
-  const bySlug = Object.fromEntries(entries.map((e) => [e.slug, e]));
-  const byName = Object.fromEntries(entries.map((e) => [String(e.name).toLowerCase(), e]));
+  const bySlug = Object.create(null);
+  for (const e of entries) bySlug[e.slug] = e;
+  const byName = Object.create(null);
+  for (const e of entries) byName[String(e.name).toLowerCase()] = e;
   const live = entries.filter((e) => e.status === "live");
   const local_only = entries.filter((e) => e.status === "local_only");
   const stub = entries.filter((e) => e.status === "stub");
@@ -798,13 +874,13 @@ export function resolveRegistryName(raw, registry, bySlug) {
     .trim()
     .toLowerCase();
   if (!key) return null;
-  if (registry.bySlug[key]) return registry.bySlug[key];
-  if (registry.byName[key]) return registry.byName[key];
-  const aliased = CATALOG_ALIASES[key];
-  if (aliased && registry.bySlug[aliased]) return registry.bySlug[aliased];
+  if (registry.bySlug && Object.hasOwn(registry.bySlug, key)) return registry.bySlug[key];
+  if (registry.byName && Object.hasOwn(registry.byName, key)) return registry.byName[key];
+  const aliased = Object.hasOwn(CATALOG_ALIASES, key) ? CATALOG_ALIASES[key] : null;
+  if (aliased && registry.bySlug && Object.hasOwn(registry.bySlug, aliased)) return registry.bySlug[aliased];
   const stubAliased = NAMED_STUBS.find((s) => s.slug === key || String(s.name).toLowerCase() === key);
-  if (stubAliased && registry.bySlug[stubAliased.slug]) return registry.bySlug[stubAliased.slug];
-  if (bySlug && bySlug[key] && registry.bySlug[key]) return registry.bySlug[key];
+  if (stubAliased && registry.bySlug && Object.hasOwn(registry.bySlug, stubAliased.slug)) return registry.bySlug[stubAliased.slug];
+  if (bySlug && Object.hasOwn(bySlug, key) && registry.bySlug && Object.hasOwn(registry.bySlug, key)) return registry.bySlug[key];
   if (
     key === MESH_SLUG ||
     key === "node-mesh" ||
@@ -905,7 +981,7 @@ export function classifyCall(entry, op) {
   if (entry.status === "stub") {
     return { kind: "stub", status: "stub" };
   }
-  const stubs = STUB_OPS[entry.slug] || [];
+  const stubs = Object.hasOwn(STUB_OPS, entry.slug) ? STUB_OPS[entry.slug] : [];
   if (action && stubs.includes(action)) {
     return { kind: "stub", status: "stub" };
   }

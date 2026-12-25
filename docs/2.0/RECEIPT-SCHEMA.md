@@ -403,3 +403,87 @@ A side-effecting tool (`side_effecting: true`) stamps one `idempotency_key` on t
 Non-side-effecting tools do not write this chain. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not a new MCP tool. A hand merge with another branch that edits `src/fraggate/ledger.js`, `package.json` `test:suite`, or `src/build-bundle-digest.js` re-emits the bundle digest. `verifyChainStrict` does not walk this log.
 
 ---
+
+---
+
+## 17. Shared local memory write receipts (AZRT-SHARED-MEMORY-1.0, status off)
+
+Kind: `aziel-runtime.shared-memory`. Spec: `AZRT-SHARED-MEMORY-1.0`. Code: `src/shared-memory.js`. Tests: `scripts/verify-rib-067-memory.mjs`. Paper: [AZRT-SHARED-MEMORY-1.0](../designs/AZRT-SHARED-MEMORY-1.0.md).
+
+This is its own local file, `memory.jsonl`. It is not a session receipt, not a ForgeReceipts body, not a ChainLock stamp, and not a FragGate ledger row. `live` is false.
+
+Each row records `writer_agent_id`, `written_at`, `content_hash`, and `prev_hash`. `writer_agent_id` and `written_at` are caller-asserted. They are not authenticated. `written_at` is refused when the calendar day is impossible, the instant is the Unix epoch, or the instant is in the future. The row hash is SHA-256 of the canonical body. The log is hash-linked and tamper-evident. An update appends a row whose `supersedes` is `supersedes:<row hash>` of the previous row for that key. The prior row stays in the file. A read of the key returns every row and the agent id the caller asserted.
+
+verify detects a mid-chain edit, delete, or reorder. It does not detect tail truncation, an emptied file, or a full-chain rewrite unless the tip hash is anchored elsewhere.
+
+`.write.lock` is `pid` + `nonce` + start time. The pid is read again immediately before a rename, and the renamed token must be the dead one that was judged. A live holder is not renamed aside. Release removes the lock before it records the nonce, so a stealer does not see a released marker while that holder is still inside. A defunct pid is not a holder. A released nonce is not put back. After a restore link, the lock bytes are read again and the link is undone when they are still the displaced token and that owner has released. Publish claims `seq` N by linking a temp file, drops that claim if publish throws or rolls back, and renames the data file only when this writer's token still owns the lock and `prev_hash` and `seq` still match the tip (`MEM-TIP-CONFLICT` otherwise). Sixteen concurrent writers finish inside the wait. A longer queue can return `MEM-STORE-BUSY`. A trailing partial line is `MEM-TORN-TAIL` on verify; the next write drops it when the prefix verifies. A recycled pid, or the same number in another pid namespace, can be attributed to the wrong process. That limit stays open.
+
+RIB-067 on this log is the @sojoerner shared-memory receipt (2026-11-26). Section 10 also uses the label RIB-067 for the ack clock (@smperng). The two logs do not read each other.
+
+At write time, an id equal to this machine's account name is refused as `writer_agent_id` and is not copied into the row or the refusal. `verify` does not apply that refusal. Do not store secrets in shared memory. There is no size cap on the file, and each write rewrites the whole file. Cap-7 is not ICANN. Paid satellite stays HELD. Not a Softwares card. Not an MCP tool.
+
+## 18. Evaluated scope and target coverage (AZRT-SCOPE-COVERAGE-1.0, RIB-076, not live)
+
+Source post: @WahlSteve (https://x.com/WahlSteve/status/2133977010632347677). Code: `src/scope-coverage.js`. Tests: `scripts/verify-rib-076.mjs`.
+
+An audit or check call (`decisiongate_check`, `fraggate_call` with a `check` or `audit` op, or a session exec of a `check` or `audit` op) may declare `scope_coverage` at the top level or inside `payload`: `{ declared_scope, required_targets?, targets_checked?, targets_missing?, targets_skipped? }`. The runtime stamps a normalized copy into the hash-linked FragGate ledger row or session exec receipt:
+
+`{ spec, declared_scope, required_targets, targets_checked, targets_missing, targets_skipped, checked_count, coverage_status }`
+
+`checked_count` is the number of distinct `targets_checked`. A required target that was not checked is added to `targets_missing`. `coverage_status` is computed by the runtime; a caller value is ignored:
+
+- `vacuous`: a non-empty `declared_scope` or `required_targets` was declared and `checked_count` is 0.
+- `partial`: some targets were checked, but a required target is missing or a target was skipped.
+- `complete`: every required target was checked, and nothing is missing or skipped.
+
+`verifyLedger` and `verifyChainStrict` report `scope_coverage`. A passing row (`FG-OK`, not refused; a 2xx exec) whose coverage is `vacuous` is flagged `SCOPE-COVERAGE-VACUOUS`, and verify `ok` is false. A stamped `coverage_status`, `checked_count`, or list that does not recompute is `SCOPE-COVERAGE-MISMATCH`. Editing `targets_checked`, `targets_missing`, or `coverage_status` breaks the row hash. The declaration is not forwarded to the engine. A call that sends no `scope_coverage` writes no field, so older receipts keep their hashes and verify as before. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+RIB-076 review fixes (AuditBot, 2026-12-19). The stamp gains an optional `truncated: true`, present only when the declaration was cut: a target list (`required_targets`, `targets_checked`, `targets_missing`, `targets_skipped`) held more than 64 distinct targets, a target name was longer than 200 characters, `declared_scope` was longer than its cap, or the derived `targets_missing` list overflowed 64. A truncated stamp is `partial`, or `vacuous` when `checked_count` is 0, and is never `complete`. `checked_count` 0 is always `vacuous`, including an empty declaration such as `{}` or an empty `declared_scope`. `verifyLedger` and `verifyChainStrict` re-normalize every stamped field (`spec`, `declared_scope`, `required_targets`, `targets_checked`, `targets_missing`, `targets_skipped`, `checked_count`, `coverage_status`, `truncated`) and report `SCOPE-COVERAGE-MISMATCH` when any differs; a `truncated` value other than `true` is `SCOPE-COVERAGE-INVALID`. A session exec reads `scope_coverage` from the top level or from `payload`, and removes it from `payload` before the engine runs. Receipts are hash-linked, sealed, and tamper-evident.
+
+## 19. Per-call authorization snapshot (AZRT-AUTHZ-SNAPSHOT-1.0, RIB-059, not live)
+
+Source: RIB-059. Code: `src/authz-snapshot.js`. Tests: `scripts/verify-rib-059-078.mjs`. Paper: [AZRT-AUTHZ-SNAPSHOT-1.0](../designs/AZRT-AUTHZ-SNAPSHOT-1.0.md).
+
+A new exec or refused receipt carries `skill_revision`, `skill_hash`, `effective_scopes_hash`, and `authz_decision` (`allow` or `deny`) beside the existing `policy_hash`. The scopes hash is the canonical hash of the scopes in force at the call. Skill and scope bodies are not stored. A later call after a scope or skill-revision change carries the new hashes. Receipts that omit these fields keep their hashes and verify as before. AZRT-ANCHOR-COVERAGE-1.0 uses the label RIB-059 for a deadline watchdog; that module is unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+## 20. Delegated token session id (AZRT-DELEGATED-SID-1.0, RIB-078, not live)
+
+Source: RIB-078. Code: `src/delegated-sid.js`. Tests: `scripts/verify-rib-059-078.mjs`. Paper: [AZRT-DELEGATED-SID-1.0](../designs/AZRT-DELEGATED-SID-1.0.md).
+
+A delegated token may carry `session_id` (`sid`). The MCP door stamps `session_binding_digest` (and optional `agent_id`, `grantor_id`, `grant_snapshot_hash`) on the call receipt. The raw token is not stored. Back-channel logout records the `sid` on a hash-linked revocation log. The next MCP call with that `sid` refuses `SESSION_REVOKED` and seals a refusal receipt. Strict mode refuses a delegated token with no `sid` (`DELEGATED_TOKEN_MISSING_SID`). Callers that present no delegated token are unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+Addendum 2026-12-22 (RIB-059 / RIB-078 review). The HTTP session door stamps `skill_revision` and `effective_scopes_hash` from the live session policy, including a mid-session `allow_slugs` or `skill_revision` change. Delegated token `scopes` fold into `effective_scopes_hash`. The revoked-`sid` registry persists to a bound durable store; logout returns `sealed: true` only after that persist. An unbound or unreadable store fails closed. Concurrent logouts serialize so `seq` and `prev_hash` stay unique. Refusal idempotency includes `session_binding_digest` and `agent_id` when present, so two revoked `sid`s in the same minute do not replay each other's receipt.
+
+Addendum 2026-12-22, second review (RIB-059 / RIB-078). The authz snapshot resolves the session only from the URL-bound session id. Body `session_id` and tool `args.id` / `args.session_id` cannot stamp another session's `skill_revision`. Revocations persist with compare-and-swap on the stored tip; a conflict retries and conflict exhaustion fails closed. The revoked set is rebuilt from the verified log. A damaged stored registry fails closed. An env with no store clears a previously bound store.
+
+## 19. Log-rebuilt caps and cooldowns (AZRT-LOG-CAPS-1.0, RIB-061, not live)
+
+Source: RIB-061. Code: `src/log-caps.js`. Tests: `scripts/verify-rib-061-062.mjs`. Paper: [AZRT-LOG-CAPS-1.0](../designs/AZRT-LOG-CAPS-1.0.md).
+
+When a session configures `write_ahead_limit`, remaining quota and cooldowns are rebuilt from sealed `cap_journal` stamps on the receipt chain. A restart that drops memory cannot raise remaining quota above what the log shows. An unreadable or corrupted log refuses exec (`CAP-LOG-UNREADABLE` or `CAP-LOG-CORRUPT`). Sessions with no caps configured write no `cap_journal` and behave as before. AZRT-ANCHOR-COVERAGE-1.0 uses the label RIB-061 for an out-of-band dead-man; that module is unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+## 20. Non-bypassable harness controls (AZRT-HARNESS-CONTROLS-1.0, RIB-062, not live)
+
+Source: RIB-062. Code: `src/harness-controls.js`. Tests: `scripts/verify-rib-061-062.mjs`. Paper: [AZRT-HARNESS-CONTROLS-1.0](../designs/AZRT-HARNESS-CONTROLS-1.0.md).
+
+High-impact writes run a harness-side scan before exec. A skip (`--no-verify`, `no_verify`, or an env flag) refuses `CONTROL-BYPASSED` and seals a refusal receipt. A secret-bearing write cannot land solely because a client hook was bypassed. An honest clean scan still succeeds. Ordinary reads are unchanged. AZRT-ANCHOR-COVERAGE-1.0 uses the label RIB-062 for kill-to-page; that module is unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+Addendum 2026-12-22 (RIB-061 / RIB-062 review). Cap rebuild fails closed with `CAP-LOG-CORRUPT` when receipts are empty, the first receipt is not `open`, the tip hash does not match `head_hash`, or the sealed count disagrees. The sealed log is authoritative over `_limit_journal`; a disagreeing memory journal fails closed. Malformed `cap_journal` stamps fail closed. An accepted intent seals an `intent` receipt so an uncommitted slot survives restart. Skip detection also covers `no_verify` of `"1"` or `"yes"`, `NO_VERIFY`, `--no-verify` in `cmd` or `args`, and nested `options.no_verify` / `opts.no_verify`.
+
+## 19. Trajectory verdict (AZRT-TRAJECTORY-1.0, RIB-063, not live)
+
+Source: RIB-063. Code: `src/trajectory.js`. Tests: `scripts/verify-rib-063-077.mjs`. Paper: [AZRT-TRAJECTORY-1.0](../designs/AZRT-TRAJECTORY-1.0.md).
+
+An expected-state spec may declare `checkpoints`, a list of named policy checks. Each check seals a `checkpoint` receipt with `pass: true`. verify reports a closed run as clean only when the verdict passes and every required checkpoint is present. A missing checkpoint is `trajectory_fail`, never an implicit pass. Specs without checkpoints still verify. AZRT-ANCHOR-COVERAGE-1.0 uses the label RIB-063 for kill-to-page; that module is unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+## 20. Two-tier witness anchoring cadence (AZRT-ANCHOR-TIER-1.0, RIB-077, not live)
+
+Source: RIB-077. Code: `src/anchor-tier.js`. Tests: `scripts/verify-rib-063-077.mjs`. Paper: [AZRT-ANCHOR-TIER-1.0](../designs/AZRT-ANCHOR-TIER-1.0.md).
+
+When a session sets `anchor_cadence: true`, receipts carry `anchor_tier` and `anchor_status`. High-risk and refused calls use `sync_external` and attempt an external head publish before returning. Routine steps use `async_merkle_checkpoint` and batch into a Merkle root at close. verify flags `SYNC-ANCHOR-PENDING` and `MERKLE-CHECKPOINT-MISMATCH`. No paid provider is used. Sessions without `anchor_cadence` are unchanged. Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+
+Addendum 2026-12-22 (RIB-063 / RIB-077 review). `expectSpecOf` refuses a present `checkpoints` value that is not an array, contains a non-string, fails `^[A-Za-z0-9._:-]{1,80}$`, or repeats a name (`EXPECT-SPEC-INVALID`). verify reports `CHECKPOINT-DECL-INVALID` when a sealed declaration is invalid. Checkpoint passes count only on `event: "checkpoint"` with a top-level stamp. The open receipt is found by event, not by index. A sync anchor seals the receipt first, publishes that receipt's own `hash`, and records `anchored_hash`. A hanging publisher times out to `anchor_pending`. Non-hex Merkle leaves are rejected.
+
+Addendum 2026-12-22, second review (RIB-063 / RIB-077). A sync receipt seals its pre-publish `anchor_status: "anchor_pending"` inside the hash. After publish, a hash-linked `anchor_result` receipt records `target_hash`, `anchor_status`, and `anchored_hash`. verify requires that result for every `sync_external` receipt. Editing a sealed pending receipt fails `hash_mismatch`. `expectSpecOf` also validates `checkpoints` nested under `expect.spec.checkpoints`.
+
+Addendum 2026-12-22, third review (RIB-063 / RIB-077). A sync-tier receipt needs two free receipt slots before it is sealed or published: the target row and the following `anchor_result`. With one slot left, exec fails `receipt_cap` and the chain is unchanged. If both top-level `checkpoints` and nested `spec.checkpoints` are present, both are validated. Nested `checkpoints: null` fails at open and at verify.

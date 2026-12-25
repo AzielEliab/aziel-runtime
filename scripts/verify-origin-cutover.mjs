@@ -228,7 +228,7 @@ assert.equal(citeJson.shelves.published_surfaces, 5);
 assert.ok(citeJson.designs.papers.some((p) => p.id === ORIGIN_CUTOVER && p.kind === "law" && p.software_tab === false));
 
 const software = await (await get("/v1/software")).json();
-assert.equal(software.count, 42);
+assert.equal(software.count, 43);
 assert.ok(software.software.some((p) => p.slug === "aznet"));
 assert.ok(!software.software.some((p) => p.slug === "origin-cutover" || p.slug === "sidenet" || p.slug === "home-origin"));
 

@@ -170,6 +170,7 @@ assert.deepEqual(map.tab_placement_slugs, [
   "mmconsensus",
   "toolbench",
   "azvpn",
+  "azconsequence",
   "whitestone",
 ]);
 assert.equal(domainFields("whitestone").placement, "pro-se-advisor");

@@ -127,7 +127,8 @@ export function targetToolFor(slug, op) {
 export function catalogPairKnown(slug, op) {
   const s = String(slug || "").trim().toLowerCase();
   const raw = String(op || "").trim().toLowerCase();
-  const ops = [...(LIVE_OPS[s] || []), ...(STUB_OPS[s] || [])];
+  const own = (table, key) => (Object.hasOwn(table, key) && Array.isArray(table[key]) ? table[key] : []);
+  const ops = [...own(LIVE_OPS, s), ...own(STUB_OPS, s)];
   if (!ops.length) return false;
   const resolved = String(resolveOpAlias(s, raw).op || raw).trim().toLowerCase();
   return ops.includes(raw) || ops.includes(resolved);

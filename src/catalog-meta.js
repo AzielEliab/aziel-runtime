@@ -62,6 +62,8 @@ export const CATALOG_ALIASES = {
   "mm-consensus": "mmconsensus",
   mm_consensus: "mmconsensus",
   "tool-bench": "toolbench",
+  "az-consequence": "azconsequence",
+  az_consequence: "azconsequence",
   tool_bench: "toolbench",
   "white-stone": "whitestone",
   white_stone: "whitestone",
@@ -170,6 +172,7 @@ export const VERSIONS = {
   mmconsensus: "0.1.0",
   toolbench: "0.1.0",
   azvpn: "0.1.0",
+  azconsequence: "0.1.0",
   whitestone: "1.6.0",
 };
 
@@ -284,6 +287,7 @@ export const FIRST_TIME_DEPOSIT_SLUGS = [
   "mmconsensus",
   "toolbench",
   "azvpn",
+  "azconsequence",
   "whitestone",
 ];
 

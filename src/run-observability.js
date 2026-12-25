@@ -21,7 +21,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { canonicalize, sha256Hex } from "./session-core.js";
 
 export const OBS_SPEC = "AZRT-OBS-HYGIENE-1.0";
@@ -60,8 +60,16 @@ let toolSchemaMemo = null;
 let staticInventoryMemo = null;
 let logWrapInstalled = false;
 
+// AUD-032: per-process random 256-bit HMAC key (lazily initialized inside handler scope for Workers compat)
+// preserves same-process correlation while preventing offline dictionary reversal of low-entropy secrets.
+let redactSalt = null;
+function getRedactSalt() {
+  if (!redactSalt) redactSalt = randomBytes(32);
+  return redactSalt;
+}
+
 function sha16(text) {
-  return createHash("sha256").update(String(text)).digest("hex").slice(0, 16);
+  return createHmac("sha256", getRedactSalt()).update(String(text)).digest("hex").slice(0, 16);
 }
 
 function marker(cls, raw) {

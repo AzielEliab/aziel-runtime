@@ -197,9 +197,28 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     "harness_fingerprint",
     "harness_stored",
     "harness_label",
+    "scope_coverage",
+    "skill_revision",
+    "skill_hash",
+    "effective_scopes_hash",
+    "authz_decision",
+    "session_binding_digest",
+    "grantor_id",
+    "grant_snapshot_hash",
+    "cap_journal",
+    "checkpoint",
+    "anchor_tier",
+    "anchor_status",
+    "merkle_checkpoint",
+    "anchor_result",
   ]) {
     delete rest[key];
   }
+  // RIB-076: runtime-normalized coverage, stamped by commitExec on audit/check exec receipts only.
+  const scopeCoverage =
+    event === "exec" && extra && extra.scope_coverage && typeof extra.scope_coverage === "object" && !Array.isArray(extra.scope_coverage)
+      ? extra.scope_coverage
+      : null;
   for (const key of Object.keys(rest)) rest[key] = redactValue(rest[key]);
   const { stripCaseVariantExtras } = await import("./harness-fingerprint.js");
   stripCaseVariantExtras(rest);
@@ -217,7 +236,10 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     buildAttest = attest.view;
   }
   // R4 backstop: no non-close row may eat the close reserve (stale/revoke/pause/resume/refused included).
-  if (!CLOSE_EVENTS.includes(event) && roomLeft(session) <= 0) {
+  // RIB-077: a sync-tier receipt also seals a following anchor_result, so both slots must be free first.
+  const syncPair = await syncAnchorPairNeeded(session, event, payload);
+  const slotsNeeded = syncPair ? 2 : 1;
+  if (!CLOSE_EVENTS.includes(event) && roomLeft(session) < slotsNeeded) {
     const reserve = closeReserveFor(session);
     throw sessionError(409, "receipt_cap", `session receipt cap ${RECEIPT_CAP} reached (the last ${reserve} slots are reserved for close)`, { receipt_count: (session.receipts || []).length, receipt_cap: RECEIPT_CAP, close_reserve: reserve, written: false });
   }
@@ -258,6 +280,55 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
     ...epochFields,
     ...(buildAttest ? { build_attest: buildAttest } : {}),
   };
+  if (scopeCoverage) partial.scope_coverage = scopeCoverage;
+  // RIB-059 / RIB-078: runtime-stamped authorization snapshot and delegated session binding.
+  // Caller extras were stripped above. Old receipts without these fields keep their hashes.
+  if (event === "exec" || event === "refused") {
+    const { snapshotAuthz, authzReceiptFields, currentAuthzSnapshot } = await import("./authz-snapshot.js");
+    const pending = currentAuthzSnapshot();
+    const decision = event === "refused" ? "deny" : (pending && pending.authz_decision) || "allow";
+    const { currentDelegatedBinding, delegatedReceiptFields } = await import("./delegated-sid.js");
+    const binding = currentDelegatedBinding();
+    // Live session policy and skill_revision win over a door snapshot built without the session.
+    const snap = await snapshotAuthz({
+      session,
+      decision,
+      extra: {
+        tool_scope: pending && pending.tool_scope,
+        caller_scope: pending && pending.caller_scope,
+        skill_revision: (session && session.policy && session.policy.skill_revision) || (session && session.skill_revision) || (binding && binding.skill_revision) || (pending && pending.skill_revision),
+        delegated_scopes: binding && Array.isArray(binding.scopes) ? binding.scopes : pending && pending.delegated_scopes,
+      },
+    });
+    Object.assign(partial, authzReceiptFields(snap));
+    Object.assign(partial, delegatedReceiptFields(binding));
+  }
+  // RIB-061: cap journal is rebuilt from these sealed stamps after a restart.
+  if ((event === "exec" || event === "refused" || event === "intent") && extra && extra.cap_journal) {
+    partial.cap_journal = extra.cap_journal;
+  }
+  // RIB-063: sealed checkpoint pass. Caller extras were stripped; only the runtime stamp lands.
+  if (event === "checkpoint" && extra && extra.checkpoint && extra.checkpoint.pass === true && typeof extra.checkpoint.name === "string") {
+    partial.checkpoint = { name: extra.checkpoint.name, pass: true, spec: "AZRT-TRAJECTORY-1.0" };
+  }
+  // RIB-077: two-tier anchoring, only when the session opted in.
+  if (session && session.policy && session.policy.anchor_cadence === true) {
+    const { tierFor, publishSyncHead, TIER_SYNC, sessionMerkleCheckpoint } = await import("./anchor-tier.js");
+    const op = payload && payload.intent && payload.intent.op ? payload.intent.op : null;
+    const readOnly = op && /^(health|skill|doctor|list|status|verify)$/i.test(String(op));
+    const tier = event === "refused" || (event === "exec" && !readOnly) ? TIER_SYNC : tierFor({ event, refused: event === "refused" });
+    partial.anchor_tier = event === "anchor_result" ? "async_merkle_checkpoint" : event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
+    if (partial.anchor_tier === TIER_SYNC) {
+      // Fixed pre-publish state is inside the receipt hash. The outcome lands on a later anchor_result.
+      partial.anchor_status = "anchor_pending";
+    }
+    if (event === "anchor_result" && extra && extra.anchor_result && typeof extra.anchor_result === "object") {
+      partial.anchor_result = extra.anchor_result;
+    }
+    if (event === "close") {
+      partial.merkle_checkpoint = await sessionMerkleCheckpoint(session.receipts || []);
+    }
+  }
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
   // model_id on the fingerprint is the harness self-report, not this extra.
   const { attachHarnessFingerprint } = await import("./harness-fingerprint.js");
@@ -279,6 +350,24 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
   session.receipts.push(receipt);
   session.head_hash = receipt.hash;
   session.updated_at = nowIso;
+  // RIB-077: seal first, publish this receipt's own hash, then seal a hash-linked anchor_result.
+  if (receipt.anchor_tier === "sync_external" && event !== "anchor_result") {
+    const { publishSyncHead } = await import("./anchor-tier.js");
+    const published = await publishSyncHead(receipt.hash);
+    await appendReceipt(session, "anchor_result", {
+      target_hash: receipt.hash,
+      anchor_status: published.status,
+      anchored_hash: published.ok && published.anchored_hash === receipt.hash ? receipt.hash : null,
+      reason: published.reason || null,
+    }, nowIso, {
+      anchor_result: {
+        target_hash: receipt.hash,
+        anchor_status: published.status,
+        anchored_hash: published.ok && published.anchored_hash === receipt.hash ? receipt.hash : null,
+        reason: published.reason || null,
+      },
+    });
+  }
   return receipt;
 }
 
@@ -399,6 +488,27 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
   const { verifyIndependent } = await import("./independent-verify.js");
   const independent_verify = await verifyIndependent(receipts);
   for (const e of independent_verify.errors) errors.push({ seq: e.seq, error: e.code });
+  // RIB-076: a passing audit/check exec with vacuous coverage is flagged. Receipts without scope_coverage are skipped.
+  const { checkScopeCoverage } = await import("./scope-coverage.js");
+  const scope_coverage = checkScopeCoverage((receipts || []).filter(Boolean), { kind: "session" });
+  for (const e of scope_coverage.errors) errors.push({ seq: e.seq, error: e.error });
+  for (const f of scope_coverage.flags) errors.push({ seq: f.seq, error: f.flag });
+  // RIB-059: stamped authorization snapshots recompute; receipts without the fields are skipped.
+  const { checkAuthzSnapshot } = await import("./authz-snapshot.js");
+  const authz_snapshot = checkAuthzSnapshot((receipts || []).filter(Boolean));
+  for (const e of authz_snapshot.errors) errors.push({ seq: e.seq, error: e.error });
+  // RIB-078: session-binding digest shape; raw delegated tokens never appear.
+  const { checkDelegatedReceipts } = await import("./delegated-sid.js");
+  const delegated_sid = checkDelegatedReceipts((receipts || []).filter(Boolean));
+  for (const e of delegated_sid.errors) errors.push({ seq: e.seq, error: e.error });
+  // RIB-063: missing required checkpoints fail verify. Specs without checkpoints are skipped.
+  const { checkTrajectory } = await import("./trajectory.js");
+  const trajectory = checkTrajectory((receipts || []).filter(Boolean));
+  for (const e of trajectory.errors) errors.push({ seq: e.seq, error: e.error });
+  // RIB-077: unanchored sync_external receipts and a broken Merkle checkpoint fail verify.
+  const { checkAnchorTier } = await import("./anchor-tier.js");
+  const anchor_tier = await checkAnchorTier((receipts || []).filter(Boolean));
+  for (const e of anchor_tier.errors) errors.push({ seq: e.seq, error: e.error });
   const hashPresent = (receipts || []).length > 0 && (receipts || []).every((r) => r && typeof r.hash === "string");
   return {
     ok: errors.length === 0,
@@ -417,6 +527,12 @@ export async function verifyChainStrict(receipts, { trustedKeys = null } = {}) {
     model_provenance,
     harness_fingerprint,
     ...harness_summary,
+    scope_coverage_status: scope_coverage.status,
+    scope_coverage,
+    authz_snapshot,
+    delegated_sid,
+    trajectory,
+    anchor_tier,
     expect_spec,
     spec_stale,
     issuer_append,
@@ -530,6 +646,20 @@ export function mergePolicy(current, incoming) {
     }
     next.allow_ops = incoming.allow_ops.map((s) => String(s).trim()).filter(Boolean);
   }
+  if (incoming.skill_revision !== undefined) {
+    // RIB-059: skill revision id only. The skill body is never stored on the policy.
+    const rev = String(incoming.skill_revision || "").trim();
+    if (!/^[A-Za-z0-9._:-]{1,80}$/.test(rev)) {
+      throw sessionError(400, "bad_policy", "skill_revision must be a short id");
+    }
+    next.skill_revision = rev;
+  }
+  if (incoming.deny_ops !== undefined) {
+    if (!Array.isArray(incoming.deny_ops) || incoming.deny_ops.some((s) => typeof s !== "string")) {
+      throw sessionError(400, "bad_policy", "deny_ops must be an array of strings");
+    }
+    next.deny_ops = incoming.deny_ops.map((s) => String(s).trim()).filter(Boolean);
+  }
   if (incoming.max_payload_bytes !== undefined) {
     const n = Number(incoming.max_payload_bytes);
     if (!Number.isInteger(n) || n < 1 || n > 1_048_576) {
@@ -558,6 +688,9 @@ export function mergePolicy(current, incoming) {
   }
   if (incoming.kv_increment !== undefined) {
     next.kv_increment = incoming.kv_increment === true;
+  }
+  if (incoming.anchor_cadence !== undefined) {
+    next.anchor_cadence = incoming.anchor_cadence === true;
   }
   if (incoming.lamb_banners !== undefined) {
     next.lamb_banners = incoming.lamb_banners !== false;
@@ -676,6 +809,18 @@ function auditPublic(session) {
 
 function roomLeft(session) {
   return RECEIPT_CAP - closeReserveFor(session) - ((session && session.receipts) || []).length;
+}
+
+/** RIB-077: sync-tier rows append a hash-linked anchor_result and therefore need two free slots. */
+async function syncAnchorPairNeeded(session, event, payload) {
+  if (!session || !session.policy || session.policy.anchor_cadence !== true) return false;
+  if (event === "anchor_result" || CLOSE_EVENTS.includes(event)) return false;
+  const { TIER_SYNC, tierFor } = await import("./anchor-tier.js");
+  const op = payload && payload.intent && payload.intent.op ? payload.intent.op : null;
+  const readOnly = op && /^(health|skill|doctor|list|status|verify)$/i.test(String(op));
+  const tier = event === "refused" || (event === "exec" && !readOnly) ? TIER_SYNC : tierFor({ event, refused: event === "refused" });
+  const anchorTier = event === "exec" && readOnly ? "async_merkle_checkpoint" : tier;
+  return anchorTier === TIER_SYNC;
 }
 
 function requireReceiptRoom(session) {
@@ -840,6 +985,8 @@ async function sealSessionRefusal(session, err, { slug, op, payloadText, payload
   const { boundedSlugOp } = await import("./receipt-guard.js");
   const b = await boundedSlugOp(String(slug || "").trim().toLowerCase() || null, String(op || "").trim() || null);
   const attribution = (err && err.extra && err.extra.attribution) || (session && session._pending_attribution) || null;
+  const { capJournalStamp } = await import("./log-caps.js");
+  const capJournal = capJournalStamp(session);
   const receipt = await appendReceipt(session, "refused", {
     refusal: {
       spec: SESSION_REFUSAL_SPEC,
@@ -857,6 +1004,7 @@ async function sealSessionRefusal(session, err, { slug, op, payloadText, payload
   }, nowIso, {
     attempt_link: { outcome: "failed" },
     ...(audit ? { audit_status: audit.audit_status, ...(audit.audit_path ? { audit_path: audit.audit_path } : {}) } : {}),
+    ...(capJournal ? { cap_journal: capJournal } : {}),
   });
   session.updated_at = nowIso;
   return receipt;
@@ -886,6 +1034,35 @@ async function recordIntentInner(session, args, nowIso) {
   const src = args && typeof args === "object" ? args : {};
   session._pending_attribution = null;
   session._pending_hook_tip = null;
+  // RIB-062: harness-side controls for high-impact writes. Client skip flags cannot land the write.
+  const { harnessPreExecCheck } = await import("./harness-controls.js");
+  const harness = harnessPreExecCheck({
+    args: src,
+    slug: src.slug,
+    op: src.op,
+    name: "runtime_session_exec",
+    payload: src.payload,
+  });
+  if (!harness.ok) {
+    throw sessionError(harness.status || 403, harness.code, harness.message, {
+      executed: false,
+      written: false,
+      spec: harness.spec,
+    });
+  }
+  // RIB-061: remaining quota and cooldowns come from the sealed log, not memory.
+  const { assertCapsAllowExec, capsConfigured } = await import("./log-caps.js");
+  if (capsConfigured(session)) {
+    const caps = await assertCapsAllowExec(session, nowIso);
+    if (!caps.ok) {
+      throw sessionError(409, caps.code, "Cap state could not be rebuilt from the sealed log, or the remaining quota is exhausted. Nothing ran.", {
+        executed: false,
+        written: false,
+        spec: caps.spec,
+        remaining: caps.remaining ?? null,
+      });
+    }
+  }
   if (session.policy && session.policy.write_ahead_limit && !session._limit_journal) {
     const { createLimitJournal } = await import("./x-reply-policy.js");
     session._limit_journal = createLimitJournal();
@@ -1004,6 +1181,14 @@ async function recordIntentInner(session, args, nowIso) {
   session.pending_intent = intent;
   session.exec_count = (Number(session.exec_count) || 0) + 1;
   session.updated_at = nowIso;
+  // RIB-061: seal the intent slot so a restart cannot reopen an uncommitted quota unit.
+  const { capJournalStamp } = await import("./log-caps.js");
+  if (capsConfigured(session)) {
+    const capJournal = capJournalStamp(session);
+    await appendReceipt(session, "intent", { intent_id: intent.intent_id, slug: intent.slug, op: intent.op }, nowIso, {
+      ...(capJournal ? { cap_journal: capJournal } : {}),
+    });
+  }
   return { intent, payload };
 }
 
@@ -1079,6 +1264,10 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
   // RIB-068: recompute the model stamp from the provider fields. A caller-supplied finding is dropped.
   const { MODEL_RECEIPT_FIELDS, modelStampOf, withSwapFinding } = await import("./model-provenance.js");
   const additiveInput = additive && typeof additive === "object" ? { ...additive } : additive;
+  // RIB-076: normalize the declared coverage; only audit/check ops are stamped.
+  const { sessionScopeCoverage } = await import("./scope-coverage.js");
+  const coverageStamp = sessionScopeCoverage(additive && typeof additive === "object" ? additive.scope_coverage : null, session.pending_intent);
+  if (additiveInput && typeof additiveInput === "object") delete additiveInput.scope_coverage;
   if (additiveInput && typeof additiveInput === "object") {
     for (const key of MODEL_RECEIPT_FIELDS) delete additiveInput[key];
   }
@@ -1125,6 +1314,7 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
     ...(session._pending_hook_tip ? { hook_tip: session._pending_hook_tip } : {}),
   }, nowIso, {
     ...additiveReceiptFields(additiveInput),
+    ...(coverageStamp ? { scope_coverage: coverageStamp } : {}),
     ...modelFields,
     ...toolScope,
     ...binding,
@@ -1139,6 +1329,9 @@ export async function commitExec(session, { intent, status, latencyMs, requestDi
     },
     ...(session.pending_intent && session.pending_intent.writer_id ? { writer_id: session.pending_intent.writer_id } : {}),
     ...(attestFromRequest ? { attestFromRequest: true, witnessedAttest } : {}),
+    ...((await (await import("./log-caps.js")).capJournalStamp(session))
+      ? { cap_journal: (await import("./log-caps.js")).capJournalStamp(session) }
+      : {}),
   });
   session.pending_intent = null;
   return receipt;
@@ -1391,6 +1584,20 @@ export async function applyAuditHealth(session, nowIso, raw) {
   return appendReceipt(session, "audit_path", {}, nowIso, { audit_path: req.audit_path });
 }
 
+/** RIB-063: seal a named policy checkpoint pass. Missing checkpoints fail verify at close. */
+export async function sealCheckpoint(session, name, nowIso) {
+  if (!session) throw sessionError(404, "session_not_found", "session not found");
+  requireOpen(session, nowIso);
+  requireReceiptRoom(session);
+  const label = String(name || "").trim();
+  if (!/^[A-Za-z0-9._:-]{1,80}$/.test(label)) {
+    throw sessionError(400, "CHECKPOINT-INVALID", "checkpoint name must be a short id", { written: false });
+  }
+  return appendReceipt(session, "checkpoint", { checkpoint: { name: label, pass: true } }, nowIso, {
+    checkpoint: { name: label, pass: true },
+  });
+}
+
 export async function applyClose(session, nowIso, { force = false, additive = null, delivered = null, observerRecords = null } = {}) {
   if (!session) throw sessionError(404, "session_not_found", "session not found");
   // RIB-052: when stamp #1 froze artifacts, the harness check runs first (bad delivery input refuses, nothing written).
@@ -1429,6 +1636,10 @@ export async function applyClose(session, nowIso, { force = false, additive = nu
   const wipe = session.policy && session.policy.wipe_on_close === true;
   if (wipe) session.wiped = true;
   let closeAdditive = additiveReceiptFields(additive);
+  if (closeAdditive.verdict != null) {
+    const { closeVerdictForTrajectory } = await import("./trajectory.js");
+    closeAdditive = { ...closeAdditive, verdict: closeVerdictForTrajectory(session.receipts, closeAdditive.verdict) };
+  }
   let deliveryReceipt = null;
   let gapReceipt = null;
   let reconcileReceipt = null;

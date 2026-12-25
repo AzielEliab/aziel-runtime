@@ -5,7 +5,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 
-import { RATE_WINDOW_MS, ingressLimitFields, limiterIp, rateLimitDecision, rateLimitForKind, takeRateSlot } from "./production.js";
+import { RATE_WINDOW_MS, ingressLimitFields, limiterIp, rateKeyOf, rateLimitDecision, rateLimitForKind, takeRateSlot } from "./production.js";
 
 export class RateQuota {
   constructor(ctx, env) {
@@ -136,6 +136,33 @@ export function memoryRateQuotaNamespace(env = {}, shared = new Map()) {
   };
 }
 
+/** Writes whose limit must not silently shrink to one isolate when RATE is bound but down. */
+const SENSITIVE_WRITE_BUCKETS = new Set(["open", "exec", "anon_mutate", "mesh_mutate", "memory_mutate", "fraggate_call", "mcp"]);
+
+function degradedSlot(bucket, limit, sensitive) {
+  if (sensitive) {
+    return {
+      ok: false,
+      limit,
+      remaining: 0,
+      count: 0,
+      retry_after: 1,
+      window_seconds: Math.round(RATE_WINDOW_MS / 1000),
+      enforcement: "fail-closed",
+      rate_backend: "durable-object-unavailable",
+      degraded: true,
+      degradation_explicit: true,
+      shared_across_isolates: false,
+      global_quota: false,
+      cf_overwrite_proven: false,
+      rate_error: "RATE-UNAVAILABLE",
+      code: "RATE-DEGRADED",
+      scope: bucket,
+    };
+  }
+  return null;
+}
+
 function quotaStub(env, name) {
   if (!env || !env.RATE) return null;
   if (typeof env.RATE.getByName === "function") return env.RATE.getByName(name);
@@ -145,34 +172,128 @@ function quotaStub(env, name) {
   return null;
 }
 
+/**
+ * workerd's DurableObjectStub exposes every name, including take, as an RPC
+ * function. RateQuota does not extend DurableObject (Node tests import this
+ * file with no cloudflare:workers binding), so stub.take throws
+ * "does not support RPC". That throw is not an outage. The fetch handler is
+ * the quota contract. A fetch throw or HTTP 5xx is an outage.
+ */
+function rpcUnsupported(err) {
+  const msg = err && err.message != null ? String(err.message) : String(err || "");
+  return /does not support RPC/i.test(msg) || /not declared with extends DurableObject/i.test(msg);
+}
+
+function durableQuota(taken) {
+  return {
+    ...taken,
+    rate_backend: "durable-object",
+    shared_across_isolates: true,
+    global_quota: false,
+    cf_overwrite_proven: false,
+    degraded: false,
+    degradation_explicit: true,
+  };
+}
+
+async function readFetchQuota(stub, limit, now) {
+  const res = await stub.fetch(
+    new Request("https://rate/take", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ limit, window_ms: RATE_WINDOW_MS, now }),
+    }),
+  );
+  if (!res || typeof res.status !== "number" || res.status >= 500) {
+    const status = res && typeof res.status === "number" ? res.status : "missing";
+    throw new Error("RATE fetch " + status);
+  }
+  return res.json();
+}
+
+async function readQuotaDecision(stub, limit, now) {
+  const payload = { limit, window_ms: RATE_WINDOW_MS, now };
+  if (typeof stub.take === "function") {
+    try {
+      const taken = await stub.take(payload);
+      if (taken && typeof taken.ok === "boolean") return taken;
+    } catch (err) {
+      if (!rpcUnsupported(err)) throw err;
+    }
+  }
+  if (typeof stub.fetch !== "function") return null;
+  return readFetchQuota(stub, limit, now);
+}
+
 export async function takeDistributedRateSlot(env, bucket, key, limit, now = Date.now()) {
+  const sensitive = SENSITIVE_WRITE_BUCKETS.has(bucket);
   const stub = quotaStub(env, `${bucket}:${key}`);
   if (stub) {
     try {
-      if (typeof stub.take === "function") {
-        const taken = await stub.take({ limit, window_ms: RATE_WINDOW_MS, now });
-        if (taken && typeof taken.ok === "boolean") {
-          return { ...taken, rate_backend: "durable-object", shared_across_isolates: true, global_quota: false, cf_overwrite_proven: false };
-        }
-      }
-      const res = await stub.fetch(
-        new Request("https://rate/take", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ limit, window_ms: RATE_WINDOW_MS, now }),
-        }),
-      );
-      const body = await res.json();
-      if (body && typeof body.ok === "boolean") {
-        return { ...body, rate_backend: "durable-object", shared_across_isolates: true, global_quota: false, cf_overwrite_proven: false };
-      }
+      const taken = await readQuotaDecision(stub, limit, now);
+      if (taken && typeof taken.ok === "boolean") return durableQuota(taken);
+      const refused = degradedSlot(bucket, limit, sensitive);
+      if (refused) return refused;
     } catch {
+      const refused = degradedSlot(bucket, limit, sensitive);
+      if (refused) return refused;
       const slot = takeRateSlot(env, bucket, key, limit, now);
-      return { ...slot, enforcement: "isolate", rate_backend: "isolate-fallback", shared_across_isolates: false, global_quota: false, cf_overwrite_proven: false, rate_error: "RATE-UNAVAILABLE" };
+      return {
+        ...slot,
+        enforcement: "isolate",
+        rate_backend: "isolate-fallback",
+        shared_across_isolates: false,
+        global_quota: false,
+        cf_overwrite_proven: false,
+        rate_error: "RATE-UNAVAILABLE",
+        degraded: true,
+        degradation_explicit: true,
+      };
     }
   }
   const slot = takeRateSlot(env, bucket, key, limit, now);
-  return { ...slot, enforcement: "isolate", rate_backend: "isolate", shared_across_isolates: false, global_quota: false, cf_overwrite_proven: false };
+  return {
+    ...slot,
+    enforcement: "isolate",
+    rate_backend: "isolate",
+    shared_across_isolates: false,
+    global_quota: false,
+    cf_overwrite_proven: false,
+    degraded: false,
+    degradation_explicit: true,
+    durable_quota: false,
+  };
+}
+
+const PRIVILEGED_SCOPES = {
+  open: "session_open",
+  exec: "session_exec",
+  anon_mutate: "anon_mutate",
+};
+
+/** Session open/exec and other privileged writes. Durable when RATE is bound; fail closed when that binding errors. */
+export async function privilegedRateLimitDecision(env, request, kind, now = Date.now()) {
+  const ip = limiterIp(request, kind);
+  const limit = rateLimitForKind(env, kind);
+  const scope = PRIVILEGED_SCOPES[kind] || kind;
+  if (limit < 1) {
+    return {
+      ok: true,
+      scope,
+      ip,
+      limit: 0,
+      remaining: 0,
+      count: 0,
+      retry_after: 0,
+      window_seconds: 60,
+      enforcement: "isolate",
+      degraded: false,
+      degradation_explicit: true,
+      durable_quota: false,
+    };
+  }
+  const slot = await takeDistributedRateSlot(env, kind, rateKeyOf(ip), limit, now);
+  return { ...slot, scope: slot.scope || scope, ip, rate_key: rateKeyOf(ip), ...ingressLimitFields(request) };
 }
 
 const DOOR_SCOPES = {

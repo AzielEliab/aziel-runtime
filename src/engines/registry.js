@@ -45,6 +45,7 @@ import { ZKATTEST_OPS, run as runZkattest } from "./zkattest.js";
 import { MMCONSENSUS_OPS, run as runMmconsensus } from "./mmconsensus.js";
 import { TOOLBENCH_OPS, run as runToolbench } from "./toolbench.js";
 import { AZVPN_OPS, run as runAzvpn } from "./azvpn.js";
+import { AZCONSEQUENCE_OPS, run as runAzconsequence } from "./azconsequence.js";
 
 /** Ops that cannot run as pure JS here (bindings / media / live store). Per-op proxy_fallback. */
 const PROXY_OPS = {
@@ -97,6 +98,7 @@ export const ENGINE_RUNNERS = {
   mmconsensus: { ops: MMCONSENSUS_OPS, run: runMmconsensus, source: "MMConsensus MM-CONSENSUS-0.1 posted-opinion tally (adjacent to DecisionGATE; no live model calls)", module: "src/engines/mmconsensus.js" },
   toolbench: { ops: TOOLBENCH_OPS, run: runToolbench, source: "ToolBench TOOLBENCH-0.1 synthetic FragGate refuse playground (self-test ≠ third-party lab; not )", module: "src/engines/toolbench.js" },
   azvpn: { ops: AZVPN_OPS, run: runAzvpn, source: "AZVPN AZVPN-CONCENTRATOR-1.0 automatic HTTPS/WS concentrator (WireGuard/OpenVPN SLOT; FragGate only; auto_use true)", module: "src/engines/azvpn.js" },
+  azconsequence: { ops: AZCONSEQUENCE_OPS, run: runAzconsequence, source: "AZConsequence AZC-1.0-draft bounded scenario scoring kernel (model-conditional, causal verdict ABSTAINED; hash-linked receipts; FragGate only)", module: "src/engines/azconsequence.js" },
 };
 
 export { ENGINE_ARTIFACTS, embeddedDigest, isTrueEngineSlug, trueEngineSlugs };

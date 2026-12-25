@@ -31,8 +31,8 @@ import { CHANNEL_ORDER } from "../src/mesh-channel-plane.js";
 resetLedger();
 resetMeshStore();
 
-assert.equal(SUITE_SOFTWARE_COUNT, 42);
-assert.equal(PRODUCTS.length, 41);
+assert.equal(SUITE_SOFTWARE_COUNT, 43);
+assert.equal(PRODUCTS.length, 42);
 assert.equal(PRODUCTS.some((p) => p.slug === "d2d" || p.slug === "nodemesh"), false);
 assert.equal(PUBLIC_MCP_TOOLS.length, 37);
 assert.deepEqual(
@@ -102,7 +102,7 @@ assert.doesNotMatch(copy, /\b(?:SLOT|REAL)\b/);
 assert.doesNotMatch(copy, /alternative internet is live|alt-internet LIVE|LIVE alt-internet/i);
 
 const registry = buildRegistry(PRODUCTS);
-assert.equal(registry.stub_op_count, 363);
+assert.equal(registry.stub_op_count, 372);
 assert.equal(registry.bySlug.aznet.status, "live");
 assert.equal(registry.bySlug.mesh.status, "live");
 const packetOps = [

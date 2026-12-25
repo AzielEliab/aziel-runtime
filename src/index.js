@@ -68,7 +68,7 @@
  * GET  /platforms             BAN-PLATFORMS-1.0 — windows/mac/linux/android/ios all LIVE (not SLOT)
  * GET  /v1/survival           machine alias of /survival
  * GET  /v1/platforms          machine alias of /platforms
- * GET  /doors                 alias of /survival
+ * GET  /doors                 BAN-SURVIVAL map plus ecosystem_doors (ten canonical public sister hosts)
  * GET  /failover              alias of /survival
  * GET  /v1/skill              skill markdown (session + front doors)
  * GET  /v1/runtime.json       machine manifest: role=engine-runtime (1.7.9), door=fraggate
@@ -120,6 +120,7 @@
  * POST /v1/session/{id}/policy
  * POST /v1/session/{id}/exec  runtime-owned exec + hash-chained receipt
  * GET  /v1/session/{id}/receipt  /  .../receipts
+ * GET  /v1/session/{id}/proof    one-receipt offline proof bundle (AZRT-RECEIPT-PROOF-1.0)
  * POST /v1/session/{id}/close
  * GET  /p/{product}           indexable product card
  * GET  /p/{product}/{op}      proxy GET (not exec)
@@ -259,6 +260,7 @@ import {
   rebuildRequest,
   requestDeadlineMs,
   requestLimitKind,
+  assertWithinDeadline,
   withDeadline,
 } from "./request-limits.js";
 import {
@@ -320,7 +322,7 @@ import {
   readMcpProtocolHeader,
   readMcpSessionHeader,
 } from "./mcp-transport.js";
-import { confirmConsentHonesty, dryRunAllowedEnvelope, evaluateMutateSafeguard, isTruthyFlag } from "./mcp-safeguard.js";
+import { confirmConsentHonesty, dryRunAllowedEnvelope, evaluateMutateSafeguard, isExplicitConfirm, isTruthyFlag } from "./mcp-safeguard.js";
 import { explicitRouteTarget, meshPreviewEnvelope, meshQuestionOf, routeMesh } from "./mesh-router.js";
 import { rememberReviewed } from "./reviewed-copies.js";
 import { beginBackground, getJob } from "./background-job.js";
@@ -1231,11 +1233,58 @@ const PRODUCTS_RAW = [
       { op: "news_receipts", method: "POST", summary: "Latest pull receipts and view receipts. Rows are hash-linked." },
       { op: "news_verify", method: "POST", summary: "Walk the AZNews dual lattice (primary + secondary) over the latest rows and recheck document hashes. Fail closed." },
       { op: "news_globe", method: "POST", summary: "One read for the /aznews globe: status, pins, last 10, headlines, weather, sky." },
+      { op: "layers_catalog", method: "POST", summary: "4DM-LAYER-CONTRACT-1.0 Phase 1 data-layer catalog (read-only). paths.flights stays held ABSENT / Π-EMPTY. installed/engine_installed/live stay false." },
+      { op: "layers_epoch", method: "POST", summary: "4DM-LAYER-CONTRACT-1.0 Phase 1 layers at an epoch T (signed BCE years like -9999). Out-of-range and held layers are ABSENT / Π-EMPTY, never infilled. An unparseable epoch fails closed." },
+      { op: "layer_validate", method: "POST", summary: "4DM-LAYER-CONTRACT-1.0 fail-closed layer card build/verify (or Δ span). Refuses missing sha256, invent_mark, truth_score, lumen_panel, backdated Γ, flipped honesty flags, and non-commercial sources by default." },
+      { op: "viewer_config", method: "POST", summary: "Dual globe viewer config: MapLibre GL JS + deck.gl on mobile, keyless CesiumJS on desktop, internal Layers -> Globe engine override. cesium_ion_token null, zero_spend true." },
       { op: "ingest_pin", method: "POST", summary: "Alias of library_pin." },
       { op: "plot_pins", method: "POST", summary: "Alias of plot." },
       { op: "score_hooks", method: "POST", summary: "Alias of possibility." },
       { op: "possibility_cite", method: "POST", summary: "Alias of possibility." },
       { op: "lattice_tips", method: "POST", summary: "Alias of lattice_tip." },
+      { op: "receipt_v1_hash", method: "POST", summary: "Mint a 4DM-RECEIPT-V1 JCS SHA-256 receipt. Legacy 4DM-CARD hashes stay unchanged." },
+      { op: "receipt_v1_verify", method: "POST", summary: "Verify a 4DM-RECEIPT-V1 receipt, including the synthetic golden vector." },
+      { op: "cross_lattice_append", method: "POST", summary: "Append a 4DM-CROSS-LATTICE-V1 point. confirm=true required." },
+      { op: "cross_lattice_verify", method: "POST", summary: "Verify a 4DM-CROSS-LATTICE-V1 point or bundle." },
+      { op: "cross_lattice_export", method: "POST", summary: "Export the isolate 4DM-CROSS-LATTICE-V1 chain." },
+      { op: "cross_lattice_import", method: "POST", summary: "Import a verified standalone 4DM-CROSS-LATTICE-V1 bundle. confirm=true required." },
+      { op: "cross_lattice_tip", method: "POST", summary: "Read the isolate cross-lattice tip." },
+      { op: "history_source_stage", method: "POST", summary: "Stage a hashed source candidate. confirm=true. Isolate only." },
+      { op: "history_admit", method: "POST", summary: "Admit a staged source with an exact selector. confirm=true." },
+      { op: "history_refuse", method: "POST", summary: "Refuse a staged source. confirm=true." },
+      { op: "history_event_list", method: "POST", summary: "List admitted history events. Read-only." },
+      { op: "history_retract", method: "POST", summary: "Append a retraction receipt. Prior receipts stay. confirm=true." },
+      { op: "history_correct", method: "POST", summary: "Append a correction receipt. Prior receipts stay. confirm=true." },
+      { op: "mesh_layer_list", method: "POST", summary: "List the 128-layer / 16-domain registry. Unavailable layers stay ABSENT or HELD." },
+      { op: "mesh_layer_status", method: "POST", summary: "Read one pattern-mesh layer status." },
+      { op: "mesh_pattern_register", method: "POST", summary: "Register a frozen pattern spec. confirm=true." },
+      { op: "mesh_pattern_run", method: "POST", summary: "Run a registered pattern spec on synthetic or empty inputs. confirm=true." },
+      { op: "mesh_job_status", method: "POST", summary: "Read a pattern job status." },
+      { op: "mesh_pattern_inspect", method: "POST", summary: "Inspect a pattern result. Not a causal claim." },
+      { op: "mesh_checkpoint", method: "POST", summary: "Emit rail tips checkpoint. confirm=true." },
+      { op: "mesh_verify", method: "POST", summary: "Verify pattern-mesh rail tips and registry counts." },
+      { op: "mesh_export", method: "POST", summary: "Export isolate pattern-mesh state." },
+      { op: "mesh_import", method: "POST", summary: "Remote mesh import stays gated. confirm=true still writes nothing hosted." },
+      { op: "audit.chronology", method: "POST", summary: "HA-01 chronology auditor. Conflicting dates stay visible." },
+      { op: "audit.lineage", method: "POST", summary: "HA-02 source genealogy. Copies are not independent witnesses." },
+      { op: "audit.consensus", method: "POST", summary: "HA-03 historical consensus ledger. Unknown stays unknown." },
+      { op: "audit.witness", method: "POST", summary: "HA-04 manuscript witness. Lacunae are not filled." },
+      { op: "audit.contradiction", method: "POST", summary: "HA-05 contradiction registry." },
+      { op: "audit.coverage", method: "POST", summary: "HA-06 evidence coverage. Unknown denominator stays null." },
+      { op: "audit.causality", method: "POST", summary: "HA-07 causality validator. Association is not causation." },
+      { op: "audit.adversarial", method: "POST", summary: "HA-08 adversarial history. No preferred result." },
+      { op: "audit.earth.compare", method: "POST", summary: "HA-09 Earth observation compare. Original units retained." },
+      { op: "audit.model.run", method: "POST", summary: "HA-10 comparative Earth chronology. No preferred verdict." },
+      { op: "audit.receipt.verify", method: "POST", summary: "Verify audit/history receipts." },
+      { op: "atlas.catalog", method: "POST", summary: "HA-11 ChronoAtlas catalog. No live harvest claimed." },
+      { op: "atlas.compare", method: "POST", summary: "HA-11 map compare. Publication date is not depicted date." },
+      { op: "trace.case", method: "POST", summary: "HA-12 Lost Trace case intake. confirm=true. No real target coordinates." },
+      { op: "trace.run", method: "POST", summary: "HA-12 synthetic reachability. confirm=true. Modeled points stay off baseline." },
+      { op: "trace.replay", method: "POST", summary: "HA-12 replay a synthetic run." },
+      { op: "trace.diff", method: "POST", summary: "HA-12 compare prior and new regions. Prior runs stay." },
+      { op: "trace.receipt", method: "POST", summary: "HA-12 export a generalized trace receipt." },
+      { op: "trace.depth", method: "POST", summary: "HA-13 DepthTrace synthetic depth. Unknown stays unknown." },
+      { op: "audit_engine", method: "POST", summary: "HA-14..HA-23 4DM-EXPANSION-1.0 synthetic MOCK calculators and ABSENT submetric catalog. Read-only. No baseline A admission." },
     ],
     example: { label: "inspect-1" },
     banner:
@@ -1380,6 +1429,23 @@ const PRODUCTS_RAW = [
     example: { kind: "https_ws", peer: "peer-a" },
     banner:
       "AZVPN (AZVPN-CONCENTRATOR-1.0): automatic public VPN / tunnel concentrator. HTTPS/WS REAL. WireGuard / OpenVPN / L3 stay SLOT. default_vpn_backend azvpn; auto_use true. Separate software from AZNet and AZBrowser (same FragGate door). In-runtime placement (no invented product Worker). Author Aziel Eliab.",
+  },
+  {
+    slug: "azconsequence",
+    name: "AZConsequence",
+    github: "https://github.com/AzielEliab/aziel-runtime",
+    ops: [
+      { op: "describe_domain", method: "POST", summary: "Describe the generic scenario-scoring mode and bounds. Domain adapters are UNAVAILABLE." },
+      { op: "validate_case", method: "POST", summary: "Strictly validate an azc.scenarios.v1 case (unknown fields, duplicate keys, pollution keys rejected)." },
+      { op: "score_scenarios", method: "POST", summary: "Finite-hypothesis model-conditional posterior with lineage dedupe and sensitivity grid. Causal conclusion ABSTAINED." },
+      { op: "trace_gaps", method: "POST", summary: "List unavailable evidence, instability, and unverified assumptions as questions." },
+      { op: "compare_models", method: "POST", summary: "Compare 2 to 8 caller-declared models. Agreement is not proof." },
+      { op: "report_preview", method: "POST", summary: "Preview a model-conditional report. Writes nothing." },
+      { op: "verify_export", method: "POST", summary: "Verify hash-linked receipts and build a 4DMap pattern-chain link only when personal === false and public_info === true." },
+    ],
+    example: { case_id: "hvac-synthetic" },
+    banner:
+      "AZConsequence (AZC-1.0-draft): bounded retrospective scenario scoring. Scores are MODEL_CONDITIONAL_UNCALIBRATED and the causal conclusion is ABSTAINED. Receipts are hash-linked, sealed, and tamper-evident. 4DMap pattern-chain export is fail-closed to non-personal public info and never promotes a baseline. In-runtime placement (no invented product Worker). FragGate only. Not deployed. Author Aziel Eliab.",
   },
 ];
 
@@ -3127,7 +3193,7 @@ function staticPaths(origin, env = {}) {
       get: {
         operationId: "software_catalog",
         summary:
-          "First call: Softwares catalog. Pick a slug, then POST /v1/fraggate/call. library_lookup searches library papers and cites. FragGate stays the single exec door. Authoritative live software catalog for hubs and clients. Every product including AZChat LIVE+bound. EmbryoLock is live-with-local-destructive-boundary (worker_home embryolock-download-tracker). Whitestone is a live Worker-only placement (FragGate status none; Case Mode is a product feature; https://whitestone.vibelock.workers.dev/). Sort: Plain A–Z → Gate A–Z → Lock A–Z (Clock ≠ Lock). Sibling software under one FragGate door. Softwares-tab count includes placements (azinterface / decisiongate / forgereceipts / azcoherence / zkattest / mmconsensus / toolbench / azvpn / whitestone); isolation domain software_count is 33 (domains_are_doors:false). website_designs names mesh-resident azcorpus + azlibrary (downloadable to nodes; azlibrary upload is API token only). Hubs (azieleliab.com, azielcorpuslibrary.net, godlock.uk) fetch this on each Software-tab request. Default application/json. Accept: text/html returns a crawl HTML shell (unique title/description + JSON-LD) without changing the Worker homepage UI.",
+          "First call: Softwares catalog. Pick a slug, then POST /v1/fraggate/call. library_lookup searches library papers and cites. FragGate stays the single exec door. Authoritative live software catalog for hubs and clients. Every product including AZChat LIVE+bound. EmbryoLock is live-with-local-destructive-boundary (worker_home embryolock-download-tracker). Whitestone is a live Worker-only placement (FragGate status none; Case Mode is a product feature; https://whitestone.vibelock.workers.dev/). Sort: Plain A–Z → Gate A–Z → Lock A–Z (Clock ≠ Lock). Sibling software under one FragGate door. Softwares-tab count includes placements (azinterface / decisiongate / forgereceipts / azcoherence / zkattest / mmconsensus / toolbench / azvpn / azconsequence / whitestone); isolation domain software_count is 33 (domains_are_doors:false). website_designs names mesh-resident azcorpus + azlibrary (downloadable to nodes; azlibrary upload is API token only). Hubs (azieleliab.com, azielcorpuslibrary.net, godlock.uk) fetch this on each Software-tab request. Default application/json. Accept: text/html returns a crawl HTML shell (unique title/description + JSON-LD) without changing the Worker homepage UI.",
         tags: ["software"],
         responses: { "200": { description: "Sorted software[] plus count_note, isolation_software_count, tab_placement_slugs, domains (domains_are_doors:false), website_designs (azcorpus + azlibrary)" } },
       },
@@ -3399,7 +3465,8 @@ function staticPaths(origin, env = {}) {
     "/doors": {
       get: {
         operationId: "catalog_ban_survival_doors",
-        summary: "Alias of GET /survival.",
+        summary:
+          "BAN-SURVIVAL-1.0 map (same fields as GET /survival) plus ecosystem_doors: the ten canonical public sister hosts. Not live_doors. Not a second FragGate door. MirageGrid public_icann false. Trades Runtime pilot_started, live_backends, and field_claim stay false.",
         tags: ["catalog"],
         responses: { "200": { description: "BAN-SURVIVAL failover JSON" } },
       },
@@ -3680,7 +3747,7 @@ async function combinedOpenApi(request, env) {
           scheme: "bearer",
           bearerFormat: "RUNTIME_TOKEN",
           description:
-            "Operator bearer for session mutate (open/policy/exec/close/pause/resume/stale/revoke/stop) and MCP session tools when REQUIRE_TOKEN=1. Public FragGate call stays open. " +
+            "Operator bearer for privileged routes (session private state, tether push, lattice wrap, pause/resume/stale/revoke) in every configuration. REQUIRE_TOKEN does not reopen them. Public FragGate call stays open. " +
             tokenAuthSentence(),
         },
         IssuerKey: {
@@ -4036,7 +4103,7 @@ function withRefuseInfra(out) {
 
 async function meshAdaptMcp(env, name, args, origin, request) {
   const question = meshQuestionOf(args);
-  const confirm = isTruthyFlag(args && args.confirm);
+  const confirm = isExplicitConfirm(args && args.confirm);
   const dryRun = isTruthyFlag(args && args.dry_run);
   const decision = routeMesh({
     question,
@@ -5307,6 +5374,30 @@ async function handleRequest(request, env, ctx) {
       if (held) return asHead(request, json(held.body, held.status || 200, extra(url.pathname)));
     }
 
+    if (url.pathname === "/v1/delegated/backchannel-logout" && request.method === "POST") {
+      // RIB-078: back-channel logout intake. Operator token required. Raw tokens are not stored.
+      const { extractRuntimeToken, tokenSecret, timingSafeEqualString } = await import("./production.js");
+      const presented = extractRuntimeToken(request);
+      const secret = tokenSecret(env);
+      if (!secret || !presented || !timingSafeEqualString(presented, secret)) {
+        return json({ ok: false, code: presented ? "token_mismatch" : "token_required", executed: false }, presented ? 403 : 401);
+      }
+      let body = null;
+      try {
+        body = await request.json();
+      } catch {
+        body = null;
+      }
+      const { backchannelLogout } = await import("./delegated-sid.js");
+      const out = await backchannelLogout({
+        session_id: body && (body.session_id || body.sid),
+        reason: body && body.reason,
+        at: body && body.at,
+        env,
+      });
+      return json({ ...out, live: false, spec: "AZRT-DELEGATED-SID-1.0" }, out.ok ? 200 : 400);
+    }
+
     if (url.pathname === "/v1/harness/diff" && request.method === "POST") {
       let body = null;
       try {
@@ -6242,13 +6333,16 @@ export default {
       const peek = String(request.method || "GET").toUpperCase() === "POST" ? request.clone() : request;
       const inbound = await gateInbound(request, env, json);
       if (inbound.response) return inbound.response;
+      assertWithinDeadline();
       const counted = requestForUseCount(inbound.request);
       const response = await handleRequest(inbound.request, env, ctx);
+      assertWithinDeadline();
       const used = await finishWithUse(counted, env, ctx, response);
+      assertWithinDeadline();
       return finishWithActReceipt(peek, env, ctx, used);
     };
     const execute = () => (env && env.CHAINLOCK ? runWithLedgerStore(storeFor(env), run) : run());
-    let result = await withDeadline(execute(), budget, () => json(deadlineRefuse(budget), 408));
+    let result = await withDeadline(execute, budget, () => json(deadlineRefuse(budget), 408));
     // AZRT-REFUSAL-RECEIPT-1.0 addendum (RIB-018 gaps): non-auth refusals on the REST doors (fraggate,
     // mesh/onboarding, tether, memory/lattice, qns, interface, pull, proxy) get the same sealRefusal
     // receipt on the internal refusals chain. Additive field + header; the refusal itself is unchanged.

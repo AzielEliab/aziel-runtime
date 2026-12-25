@@ -29,9 +29,9 @@ import { verifyAuditPath } from "../src/audit-path.js";
 let n = 0;
 const ok = (c, m) => { assert.ok(c, m); n++; };
 const handler = (await import("../src/index.js")).default.fetch;
-const env = { SESSION: memorySessionNamespace({}) };
+const env = { RUNTIME_TOKEN: "local-operator-token", SESSION: memorySessionNamespace({}) };
 const req = async (m, p, body) => {
-  const r = await handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
+  const r = await handler(new Request("https://rt.example" + p, { method: m, headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
   return { status: r.status, body: await r.json() };
 };
 const receipts = async (id) => (await req("GET", `/v1/session/${id}/receipts`)).body;
@@ -41,8 +41,8 @@ const now = () => new Date().toISOString();
 ok(RUNTIME_VERSION === "2.0.0-rc1", "version lock");
 ok(PUBLIC_MCP_TOOLS.length === 37, "tools/list is 37");
 ok(!PUBLIC_MCP_TOOLS.includes("runtime_session_audit"), "audit is not an MCP tool");
-ok(buildRegistry().stub_op_count === 363, "stub ops stay 363");
-ok(listSoftwareEntries(PRODUCTS, "https://rt.example").length === 42, "Softwares stay 42");
+ok(buildRegistry().stub_op_count === 372, "stub ops stay 372");
+ok(listSoftwareEntries(PRODUCTS, "https://rt.example").length === 43, "Softwares stay 43");
 ok(CLOSE_RESERVE === 2, "base close reserve unchanged");
 const src = fs.readFileSync(new URL("../src/audit-path.js", import.meta.url), "utf8");
 ok(!/\bfetch\s*\(/.test(src) && !/dns\.resolve/.test(src), "recorder location is not resolved");
@@ -353,16 +353,16 @@ function recordFor(exec) {
       return stub;
     },
   };
-  const raceEnv = { SESSION: sessionNs };
-  const o = await handler(new Request("https://rt.example/v1/session/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ recorder: REC }) }), raceEnv);
+  const raceEnv = { RUNTIME_TOKEN: "local-operator-token", SESSION: sessionNs };
+  const o = await handler(new Request("https://rt.example/v1/session/open", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, body: JSON.stringify({ recorder: REC }) }), raceEnv);
   const opened = await o.json();
   ok(o.status === 200 && opened.receipt.audit_path.status === "healthy", "http race session opens healthy");
   const id = opened.session.id;
-  const res = await handler(new Request("https://rt.example/v1/session/" + id + "/exec", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirm: true, slug: "decisiongate", op: "check", payload: { statement: "write the file" } }) }), raceEnv);
+  const res = await handler(new Request("https://rt.example/v1/session/" + id + "/exec", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer local-operator-token" }, body: JSON.stringify({ confirm: true, slug: "decisiongate", op: "check", payload: { statement: "write the file" } }) }), raceEnv);
   const body = await res.json();
   ok(res.status === 409 && body.code === "AUDIT-PATH-DOWN" && body.executed === false, "http exec refuses when the path drops before commit");
   ok(body.result == null && body.exec == null, "engine result is not returned");
-  const listed = await handler(new Request("https://rt.example/v1/session/" + id + "/receipts"), raceEnv);
+  const listed = await handler(new Request("https://rt.example/v1/session/" + id + "/receipts", { headers: { authorization: "Bearer local-operator-token" } }), raceEnv);
   const rows = (await listed.json()).receipts;
   ok(!rows.some((r) => r.event === "exec") && rows.some((r) => r.event === "refused" && r.payload.refusal.code === "AUDIT-PATH-DOWN"), "http exec did not commit the high-impact op");
 }

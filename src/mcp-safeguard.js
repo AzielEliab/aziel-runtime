@@ -57,6 +57,14 @@ export function isTruthyFlag(value) {
   return false;
 }
 
+/**
+ * Explicit confirm schema. Boolean true only.
+ * "true", "yes", 1, and "1" are not confirm. Confirm is not authorization.
+ */
+export function isExplicitConfirm(value) {
+  return value === true;
+}
+
 function previewArgs(args) {
   const src = args && typeof args === "object" ? args : {};
   const out = {};
@@ -101,6 +109,7 @@ export function dryRunAllowedEnvelope(name, args) {
 const READ_ONLY_EXACT = new Set([
   "health", "skill", "doctor", "status", "describe", "verify", "read", "get", "list",
   "info", "help", "version", "manifest", "catalog", "preview", "feed", "tip", "ping",
+  "audit_engine",
 ]);
 const READ_ONLY_SUFFIX = /(^|[-_])(preview|feed|list|status|health|describe|verify|get|read|info|summary|view)$/;
 const READ_ONLY_PREFIX = /^(get|read|list|describe|verify|preview|view)[-_]/;
@@ -127,7 +136,7 @@ export function evaluateMutateSafeguard(name, args, opts = {}) {
     const slug = String(src.slug || src.name || src.product || "");
     access = fraggateOpAccess(src.op, opts.resolveOp ? (o) => opts.resolveOp(slug, o) : null);
     const background = isTruthyFlag(src.background) || Boolean(src.job_id);
-    if (!access.mutating && !background && !isTruthyFlag(src.dry_run) && !isTruthyFlag(src.confirm)) {
+    if (!access.mutating && !background && !isTruthyFlag(src.dry_run) && !isExplicitConfirm(src.confirm)) {
       return { gated: false, read_only: true, access };
     }
   }
@@ -135,9 +144,11 @@ export function evaluateMutateSafeguard(name, args, opts = {}) {
   if (dryRun) {
     return { gated: false, dry_run: true };
   }
-  if (isTruthyFlag(args && args.confirm)) {
+  if (isExplicitConfirm(args && args.confirm)) {
     return { gated: false, confirmed: true };
   }
+  const scrubbed = scrubCredentialKeys(args && typeof args === "object" ? args : {});
+  const safeRetryArgs = scrubbed && typeof scrubbed === "object" && !Array.isArray(scrubbed) ? scrubbed : {};
   return {
     gated: true,
     refuse: true,
@@ -151,10 +162,10 @@ export function evaluateMutateSafeguard(name, args, opts = {}) {
         ? `fraggate_call op "${access.op || "(none)"}" is mutating: ${access.reason}. Retry with confirm=true to execute, or dry_run=true for a preview that does not write. Read-only ops (health, status, describe, verify, *preview, *feed, *list) need no confirm. ${CONFIRM_CONSENT_NOTE}`
         : `${name} is mutating. Set confirm=true to execute, or dry_run=true for a preview that does not write. ${CONFIRM_CONSENT_NOTE}`,
       hint: access
-        ? `Retry: fraggate_call ${JSON.stringify({ ...scrubCredentialKeys(args && typeof args === "object" ? args : {}), confirm: true })}`
+        ? `Retry: fraggate_call ${JSON.stringify({ ...safeRetryArgs, confirm: true })}`
         : "confirm=true | dry_run=true",
       ...(access ? { op: access.op, op_mutating: true } : {}),
-      retry: { name, arguments: { ...scrubCredentialKeys(args && typeof args === "object" ? args : {}), confirm: true } },
+      retry: { name, arguments: { ...safeRetryArgs, confirm: true } },
       ...confirmConsentHonesty(),
     },
   };

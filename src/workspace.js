@@ -46,8 +46,9 @@ const PUBLIC_DEMO_NOTE =
   CONFIRM_CONSENT_NOTE;
 
 const OPERATOR_NOTE =
-  "Operator private workspace. Shared by every caller who presents the matching runtime token. " +
-  "Isolated from public-demo. Bind a verified session_id for per-caller isolation. " +
+  "Operator private workspace. Shared custody: every caller who presents RUNTIME_TOKEN is the same principal. " +
+  "That secret is not per-person. Splitting it needs an owner decision. " +
+  "Isolated from public-demo. A session principal is separate and closes with the session. " +
   "confirm:true is not authentication. " +
   CONFIRM_CONSENT_NOTE;
 
@@ -66,6 +67,9 @@ export function publicDemoWorkspace() {
     ephemeral: true,
     durable: false,
     auth: "none",
+    principal: "public-demo",
+    shared_operator_custody: false,
+    revocable: false,
     ...confirmConsentHonesty(),
     owner_string_is_not_auth: true,
     note: PUBLIC_DEMO_NOTE,
@@ -82,6 +86,9 @@ export function operatorWorkspaceView(workspaceId) {
     ephemeral: false,
     durable: false,
     auth: "runtime_token",
+    principal: "operator",
+    shared_operator_custody: true,
+    revocable: false,
     ...confirmConsentHonesty(),
     owner_string_is_not_auth: true,
     note: OPERATOR_NOTE,
@@ -99,6 +106,9 @@ export function sessionWorkspaceView(sessionId) {
     ephemeral: false,
     durable: false,
     auth: "session",
+    principal: "session",
+    shared_operator_custody: false,
+    revocable: true,
     ...confirmConsentHonesty(),
     owner_string_is_not_auth: true,
     note: SESSION_NOTE,
@@ -127,6 +137,9 @@ export function isolationView(env, workspace = null) {
     ephemeral: ws.ephemeral === true,
     durable: ws.durable === true,
     auth: ws.auth || "none",
+    principal: ws.principal || "public-demo",
+    shared_operator_custody: ws.shared_operator_custody === true,
+    revocable: ws.revocable === true,
     ...confirmConsentHonesty(),
     owner_string_is_not_auth: true,
     note: ws.note,
