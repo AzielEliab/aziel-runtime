@@ -313,6 +313,9 @@ export async function runFourdmap(op, payload, _scratch, env) {
   if (op === "viewer_config") return viewerConfigOp(payload);
   if (isExtensionOp(op)) {
     const body = payload && typeof payload === "object" ? { ...payload } : {};
+    // audit_engine is read-only. persist_confirmed is a FragGate write-gate flag,
+    // not an expansion.js contract field; strip it before the strict exact() check.
+    if (op === "audit_engine") delete body.persist_confirmed;
     const out = await runExtensionOp(op, body);
     return latticeEnvelope(op, out);
   }
