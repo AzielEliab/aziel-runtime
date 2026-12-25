@@ -18,7 +18,7 @@ export const HSTS = "max-age=31536000; includeSubDomains";
 export const CONTENT_SIGNAL = "search=yes, ai-input=yes, ai-train=yes";
 
 const DISCOVERY_CONTENT_TYPE =
-  /(?:text\/html|text\/plain|text\/markdown|application\/json|application\/ld\+json|application\/manifest\+json|application\/xml|text\/xml)\b/i;
+  /(?:text\/html|text\/plain|text\/markdown|text\/yaml|application\/json|application\/ld\+json|application\/manifest\+json|application\/xml|text\/xml|application\/rss\+xml|application\/atom\+xml|application\/feed\+json|application\/tdmrep\+json)\b/i;
 
 export function securityHeaders(kind = "api") {
   return {

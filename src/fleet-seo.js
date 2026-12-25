@@ -21,6 +21,14 @@ import {
   officialAzielSitesHubFields,
 } from "./official-sites.js";
 import {
+  OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_PATH,
+  OG_IMAGE_WIDTH,
+  citationMetaTags,
+  feedAlternateLinks,
+} from "./knowledge-access.js";
+import {
   AUTHOR_GITHUB,
   AUTHOR_ID,
   AUTHOR_NAME,
@@ -328,10 +336,20 @@ export function azielPageHtml(origin) {
 <title>${esc(AZIEL_PAGE_TITLE)}</title>
 <meta name="description" content="${esc(AZIEL_PAGE_DESCRIPTION)}">
 <meta name="author" content="${esc(AUTHOR_NAME)}">
+<meta name="citation_author" content="${esc(AUTHOR_NAME)}">
+${citationMetaTags(AZIEL_PAGE_TITLE, canonical)}
 <meta name="robots" content="index,follow">
 <link rel="canonical" href="${esc(canonical)}">
+<link rel="alternate" type="application/rss+xml" href="${esc(base)}/rss.xml" title="Aziel Runtime">
+${feedAlternateLinks(base)}
 <link rel="alternate" type="text/plain" href="${esc(base)}/llms.txt" title="llms.txt">
 <link rel="alternate" type="application/json" href="${esc(base)}/cite.json" title="cite.json">
+<meta property="og:image" content="${esc(base + OG_IMAGE_PATH)}">
+<meta property="og:image:width" content="${OG_IMAGE_WIDTH}">
+<meta property="og:image:height" content="${OG_IMAGE_HEIGHT}">
+<meta property="og:image:alt" content="${esc(OG_IMAGE_ALT)}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="${esc(base + OG_IMAGE_PATH)}">
 </head>
 <body>
 <main>
