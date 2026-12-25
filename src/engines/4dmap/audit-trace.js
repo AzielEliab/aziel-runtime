@@ -1,5 +1,6 @@
 /**
  * 4DM-AUDIT-1.0 (HA-01..HA-10), ChronoAtlas HA-11, Lost Trace HA-12, DepthTrace HA-13.
+ * HA-14..HA-23 live in expansion.js (4DM-EXPANSION-1.0) and dispatch through audit_engine.
  * Synthetic / inspect engines. Modeled outputs stay B/C and never promote to baseline A.
  * No real target coordinates. No preferred Earth-age verdict.
  * Author: Aziel Eliab.

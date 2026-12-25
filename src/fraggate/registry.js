@@ -443,6 +443,7 @@ export const LIVE_OPS = {
     "trace.diff",
     "trace.receipt",
     "trace.depth",
+    "audit_engine",
     "frame",
     "axis",
     "trace",

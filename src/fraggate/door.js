@@ -723,10 +723,16 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
   // 4DMAP-PLOT-PERSIST-1.0 / History Lock: persist_confirmed comes only from the
   // top-level FragGate confirm flag. Caller-supplied payload.confirm and
   // payload.persist_confirmed are stripped so they cannot authorize a write.
+  // audit_engine is read-only; expansion.js exact() rejects unknown fields, so
+  // persist_confirmed (and dry_run) stay off that payload.
   if (target.entry.slug === "4dmap" && payload && typeof payload === "object" && !Array.isArray(payload)) {
     const yes = (v) => v === true || v === 1 || v === "1" || v === "true";
     const { confirm: _confirm, persist_confirmed: _persist, ...rest } = payload;
-    payload = { ...rest, persist_confirmed: yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
+    if (String(resolved.op) === "audit_engine") {
+      payload = rest;
+    } else {
+      payload = { ...rest, persist_confirmed: yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
+    }
   }
   // LATTICE-LEARN-1.0: a top-level dry_run rides into lattice-learn so a preview never moves the cursor.
   if (target.entry.slug === MEMORY_SLUG && /^lattice[-_]learn$/.test(String(resolved.op)) && payload && typeof payload === "object" && !Array.isArray(payload)) {
