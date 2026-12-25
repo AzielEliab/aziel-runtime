@@ -31,8 +31,14 @@
  * GET  /sitemap-index.xml     catalog sitemap + corpus + godlock.uk + hedidntjump sister archive + furnace + unseal + live product Worker sitemaps
  * GET  /rss.xml               RSS 2.0 at the public origin. Release, Softwares catalog date, dated RIB notes.
  * GET  /feed.xml              301 to https://aziel-runtime.vibelock.workers.dev/rss.xml
+ * GET  /atom.xml              Atom 1.0 mirror of /rss.xml at the public origin
+ * GET  /feed.json             JSON Feed 1.1 mirror of /rss.xml at the public origin
  * GET  /llms.txt              plain-text catalog + how to cite Aziel Eliab + Digital Library
+ * GET  /llms-full.txt         copies of /llms.txt, /v1/skill, and /v1/runtime.json, in that order
  * GET  /ai.txt                same as /llms.txt
+ * GET  /CITATION.cff          Citation File Format. Author Aziel Eliab. https://www.azieleliab.com/#aziel
+ * GET  /og.png                1200×630 preview card
+ * GET  /.well-known/tdmrep.json  TDM Reservation. location / and tdm-reservation 0
  * GET  /.well-known/llms.txt  alias of /llms.txt
  * GET  /adopt.json            compact AI adopt card (suite tip, first call, client class ids)
  * GET  /openapi/adopt-actions.json  slim Actions OpenAPI (Softwares, fraggate call, skill, health)
@@ -340,7 +346,6 @@ import {
   AUTHOR_GITHUB,
   AUTHOR_ID,
   AUTHOR_NAME,
-  BRAND_MARK_ALT,
   HEDIDNTJUMP_CITE,
   HEDIDNTJUMP_HOME,
   HEDIDNTJUMP_LLMS,
@@ -409,7 +414,23 @@ import {
   isFirstPartyCanonicalLoc,
   SUITE_DESIGNS,
 } from "./seo.js";
-import { SITE_RSS_ALIAS, SITE_RSS_ORIGIN, SITE_RSS_PATH, siteRssStaticLastmod, siteRssXml } from "./site-rss.js";
+import { SITE_ATOM_PATH, SITE_FEED_JSON_PATH, SITE_RSS_ALIAS, SITE_RSS_ORIGIN, SITE_RSS_PATH, siteAtomXml, siteFeedJson, siteRssStaticLastmod, siteRssXml } from "./site-rss.js";
+import {
+  CITATION_CFF_PATH,
+  LLMS_FULL_PATH,
+  OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_PATH,
+  OG_IMAGE_WIDTH,
+  TDMREP_BODY,
+  TDMREP_CONTENT_TYPE,
+  TDMREP_PATH,
+  citationCff,
+  citationMetaTags,
+  feedAlternateLinks,
+  llmsFullTxt,
+  ogCardBytes,
+} from "./knowledge-access.js";
 import { llmsCatalogSetsBlock } from "./catalog-sets.js";
 import { aboutAzielCiteField, aboutAzielLlmsBlock, corpusFoldPackCiteField, workerLaunchCiteField, workerLaunchHtml } from "./about-aziel.js";
 import { helpOpenApiPaths, helpSitemapEntries, helpTxtForPath } from "./help-txt.js";
@@ -1644,6 +1665,58 @@ function rssXml(body, extra = {}) {
   });
 }
 
+function atomXml(body, extra = {}) {
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...corsHeaders(),
+      ...securityHeaders("api"),
+      "X-Robots-Tag": "index, follow, max-snippet:-1, max-image-preview:large",
+      ...extra,
+      "Content-Type": "application/atom+xml; charset=utf-8",
+    },
+  });
+}
+
+function feedJson(body, extra = {}) {
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...corsHeaders(),
+      ...securityHeaders("api"),
+      "X-Robots-Tag": "index, follow, max-snippet:-1, max-image-preview:large",
+      ...extra,
+      "Content-Type": "application/feed+json; charset=utf-8",
+    },
+  });
+}
+
+function yaml(body, extra = {}) {
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...corsHeaders(),
+      ...securityHeaders("api"),
+      "X-Robots-Tag": "index, follow, max-snippet:-1, max-image-preview:large",
+      ...extra,
+      "Content-Type": "text/yaml; charset=utf-8",
+    },
+  });
+}
+
+function tdmrep(body, extra = {}) {
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...corsHeaders(),
+      ...securityHeaders("api"),
+      "X-Robots-Tag": "index, follow, max-snippet:-1, max-image-preview:large",
+      ...extra,
+      "Content-Type": TDMREP_CONTENT_TYPE,
+    },
+  });
+}
+
 function originOf(request) {
   try {
     return new URL(request.url).origin;
@@ -1853,7 +1926,11 @@ function sitemapXml(origin) {
     { loc: base + "/doors", priority: "0.7", changefreq: "weekly" },
     { loc: base + "/failover", priority: "0.7", changefreq: "weekly" },
     { loc: base + "/llms.txt", priority: "0.9", changefreq: "weekly" },
+    { loc: base + LLMS_FULL_PATH, priority: "0.85", changefreq: "weekly" },
     { loc: base + "/ai.txt", priority: "0.9", changefreq: "weekly" },
+    { loc: base + CITATION_CFF_PATH, priority: "0.8", changefreq: "weekly" },
+    { loc: base + OG_IMAGE_PATH, priority: "0.4", changefreq: "monthly" },
+    { loc: base + TDMREP_PATH, priority: "0.5", changefreq: "monthly" },
     { loc: base + "/.well-known/llms.txt", priority: "0.75", changefreq: "weekly" },
     { loc: base + "/.well-known/ai.txt", priority: "0.75", changefreq: "weekly" },
     { loc: base + INDEXNOW_KEY_PATH, priority: "0.3", changefreq: "monthly" },
@@ -1893,6 +1970,8 @@ function sitemapXml(origin) {
     { loc: base + "/manifest.webmanifest", priority: "0.5", changefreq: "weekly" },
   ];
   urls.push({ loc: base + SITE_RSS_PATH, priority: "0.7", changefreq: "weekly", lastmod: siteRssStaticLastmod() });
+  urls.push({ loc: base + SITE_ATOM_PATH, priority: "0.7", changefreq: "weekly", lastmod: siteRssStaticLastmod() });
+  urls.push({ loc: base + SITE_FEED_JSON_PATH, priority: "0.7", changefreq: "weekly", lastmod: siteRssStaticLastmod() });
   for (const p of PRODUCTS) {
     urls.push({ loc: `${base}/#${p.slug}`, priority: "0.8", changefreq: "weekly" });
     urls.push({ loc: `${base}/p/${p.slug}`, priority: "0.8", changefreq: "weekly" });
@@ -2444,20 +2523,23 @@ function jsonLd(origin, env = {}) {
 function headMeta(origin, title, description, canonicalPath, env = {}) {
   const base = origin.replace(/\/$/, "");
   const canonical = base + canonicalPath;
-  const image = base + "/sigil.png";
+  const image = base + OG_IMAGE_PATH;
   const calling = resolveCallingName(env);
+  const shownTitle = rewriteLiveCallingDisplay(title, calling);
   return `<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>${escapeHtml(rewriteLiveCallingDisplay(title, calling))}</title>
+<title>${escapeHtml(shownTitle)}</title>
 <meta name="description" content="${escapeHtml(rewriteLiveCallingDisplay(description, calling))}">
 <meta name="author" content="${escapeHtml(AUTHOR_NAME)}">
 <meta name="citation_author" content="${escapeHtml(AUTHOR_NAME)}">
+${citationMetaTags(shownTitle, canonical)}
 <meta name="keywords" content="${escapeHtml(rewriteLiveCallingKeywords(HOMEPAGE_KEYWORDS, calling))}">
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <link rel="canonical" href="${escapeHtml(canonical)}">
 <link rel="sitemap" type="application/xml" href="${base}/sitemap.xml">
 <link rel="sitemap" type="application/xml" href="${base}/sitemap-index.xml">
 <link rel="alternate" type="application/rss+xml" href="${base}${SITE_RSS_PATH}" title="Aziel Runtime">
+${feedAlternateLinks(base)}
 <link rel="alternate" type="text/plain" href="${base}/llms.txt" title="llms.txt">
 <link rel="alternate" type="text/plain" href="${base}/help.txt" title="help.txt">
 <link rel="alternate" type="text/plain" href="${base}/addendum.txt" title="addendum.txt">
@@ -2475,8 +2557,10 @@ function headMeta(origin, title, description, canonicalPath, env = {}) {
 <meta property="og:url" content="${escapeHtml(canonical)}">
 <meta property="og:site_name" content="${escapeHtml(AUTHOR_NAME)}">
 <meta property="og:image" content="${escapeHtml(image)}">
-<meta property="og:image:alt" content="${escapeHtml(BRAND_MARK_ALT)}">
-<meta name="twitter:card" content="summary">
+<meta property="og:image:width" content="${OG_IMAGE_WIDTH}">
+<meta property="og:image:height" content="${OG_IMAGE_HEIGHT}">
+<meta property="og:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escapeHtml(title)}">
 <meta name="twitter:description" content="${escapeHtml(description)}">
 <meta name="twitter:image" content="${escapeHtml(image)}">
@@ -3470,6 +3554,46 @@ function staticPaths(origin, env = {}) {
         summary: "RSS 2.0 at the public origin. GitHub release, Softwares catalog date, and RIB notes that record a date. GET /feed.xml is a 301 to that document.",
         tags: ["catalog"],
         responses: { "200": { description: "application/rss+xml" } },
+      },
+    },
+    "/atom.xml": {
+      get: {
+        operationId: "catalog_atom",
+        summary: "Atom 1.0 mirror of /rss.xml at the public origin. Same items, titles, links, and dates.",
+        tags: ["catalog"],
+        responses: { "200": { description: "application/atom+xml" } },
+      },
+    },
+    "/feed.json": {
+      get: {
+        operationId: "catalog_feed_json",
+        summary: "JSON Feed 1.1 mirror of /rss.xml at the public origin. Same items, titles, links, and dates.",
+        tags: ["catalog"],
+        responses: { "200": { description: "application/feed+json" } },
+      },
+    },
+    "/llms-full.txt": {
+      get: {
+        operationId: "catalog_llms_full",
+        summary: "Copies of /llms.txt, /v1/skill, and /v1/runtime.json, in that order.",
+        tags: ["catalog"],
+        responses: { "200": { description: "text/plain" } },
+      },
+    },
+    "/CITATION.cff": {
+      get: {
+        operationId: "catalog_citation_cff",
+        summary: "Citation File Format for Aziel Runtime. Author Aziel Eliab. Website https://www.azieleliab.com/#aziel.",
+        tags: ["catalog"],
+        responses: { "200": { description: "text/yaml" } },
+      },
+    },
+    "/.well-known/tdmrep.json": {
+      get: {
+        operationId: "catalog_tdmrep",
+        summary: "TDM Reservation Protocol. location / with tdm-reservation 0.",
+        tags: ["catalog"],
+        responses: { "200": { description: "application/tdmrep+json" } },
       },
     },
     "/sitemap-index.xml": {
@@ -4603,6 +4727,33 @@ async function handlePullSkill(env, product, origin, extra) {
   return markdownResponse(text, headers);
 }
 
+async function serveOgCard(request, env, extraHeaders = {}) {
+  const headers = {
+    "Cache-Control": "public, max-age=86400",
+    ...corsHeaders(),
+    ...securityHeaders("api"),
+    "X-Robots-Tag": "index, follow, max-snippet:-1, max-image-preview:large",
+    ...extraHeaders,
+    "Content-Type": "image/png",
+  };
+  if (env && env.ASSETS && typeof env.ASSETS.fetch === "function") {
+    try {
+      const res = await env.ASSETS.fetch(new Request(new URL(OG_IMAGE_PATH, request.url)));
+      if (res && res.ok) {
+        const buf = await res.arrayBuffer();
+        return new Response(buf, { status: 200, headers });
+      }
+    } catch {
+      /* hermetic fallback reads public/og.png */
+    }
+  }
+  try {
+    return new Response(ogCardBytes(), { status: 200, headers });
+  } catch {
+    return json({ error: "og image unavailable" }, 404);
+  }
+}
+
 async function serveSigil(request, env) {
   const headers = {
     "Content-Type": "image/png",
@@ -4907,6 +5058,61 @@ async function handleRequest(request, env, ctx) {
           linkHeaders(CATALOG_HOST, SITE_RSS_PATH),
         ),
       );
+    }
+
+    if (
+      (url.pathname === SITE_ATOM_PATH || url.pathname === SITE_FEED_JSON_PATH) &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      const catalog = softwareCatalogBody(CATALOG_HOST, env);
+      const feedOptions = { updatedAt: catalog.updated_at, softwareCount: catalog.count };
+      if (url.pathname === SITE_ATOM_PATH) {
+        return asHead(
+          request,
+          atomXml(siteAtomXml(CATALOG_HOST, feedOptions), linkHeaders(CATALOG_HOST, SITE_ATOM_PATH)),
+        );
+      }
+      return asHead(
+        request,
+        feedJson(siteFeedJson(CATALOG_HOST, feedOptions), linkHeaders(CATALOG_HOST, SITE_FEED_JSON_PATH)),
+      );
+    }
+
+    if (url.pathname === CITATION_CFF_PATH && (request.method === "GET" || request.method === "HEAD")) {
+      return asHead(request, yaml(citationCff(), extra(CITATION_CFF_PATH)));
+    }
+
+    if (url.pathname === TDMREP_PATH && (request.method === "GET" || request.method === "HEAD")) {
+      return asHead(request, tdmrep(TDMREP_BODY, extra(TDMREP_PATH)));
+    }
+
+    if (url.pathname === LLMS_FULL_PATH && (request.method === "GET" || request.method === "HEAD")) {
+      const registry = registryFor(PRODUCTS);
+      const digest = await registryDigest(registry);
+      const manifest = JSON.stringify(
+        runtimeManifest(origin, PRODUCTS, {
+          registry_digest: digest,
+          fraggate: registrySummary(registry, digest),
+          env,
+        }),
+        null,
+        2,
+      );
+      return asHead(
+        request,
+        text(
+          llmsFullTxt({
+            llms: llmsTxt(origin, env),
+            skill: runtimeSkillMarkdown(origin, PRODUCTS, env),
+            manifest,
+          }),
+          extra(LLMS_FULL_PATH),
+        ),
+      );
+    }
+
+    if (url.pathname === OG_IMAGE_PATH && (request.method === "GET" || request.method === "HEAD")) {
+      return asHead(request, await serveOgCard(request, env, extra(OG_IMAGE_PATH)));
     }
 
     if (url.pathname === "/sitemap-index.xml" && (request.method === "GET" || request.method === "HEAD")) {

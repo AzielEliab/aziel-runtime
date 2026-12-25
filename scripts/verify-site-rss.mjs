@@ -10,6 +10,8 @@ import { shouldIncrementUse } from "../src/uses.js";
 import {
   RELEASE_PUBLISHED_AT,
   RIB_RECORDS,
+  SITE_ATOM_PATH,
+  SITE_FEED_JSON_PATH,
   SITE_RSS_ALIAS,
   SITE_RSS_ORIGIN,
   SITE_RSS_PATH,
@@ -183,6 +185,8 @@ assert.equal(refusedItems.some((item) => item.category === "software"), false);
 
 assert.equal(shouldIncrementUse("GET", SITE_RSS_PATH), false);
 assert.equal(shouldIncrementUse("GET", SITE_RSS_ALIAS), false);
+assert.equal(shouldIncrementUse("GET", SITE_ATOM_PATH), false);
+assert.equal(shouldIncrementUse("GET", SITE_FEED_JSON_PATH), false);
 
 const again = await (await get(SITE_RSS_PATH)).text();
 assert.equal(again, rss);
@@ -208,7 +212,10 @@ function visibleHtml(html) {
 
 const home = await (await get("/")).text();
 assert.match(home, new RegExp(`rel="alternate" type="application/rss\\+xml" href="${origin}${SITE_RSS_PATH}"`));
+assert.match(home, new RegExp(`rel="alternate" type="application/atom\\+xml" href="${origin}${SITE_ATOM_PATH}"`));
+assert.match(home, new RegExp(`rel="alternate" type="application/feed\\+json" href="${origin}${SITE_FEED_JSON_PATH}"`));
 assert.doesNotMatch(visibleHtml(home), /href="[^"]*\/(?:rss|feed)\.xml"/);
+assert.doesNotMatch(visibleHtml(home), /atom\.xml|feed\.json/);
 
 const softwarePage = await (await get("/software")).text();
 assert.match(softwarePage, new RegExp(`rel="alternate" type="application/rss\\+xml" href="${origin}${SITE_RSS_PATH}"`));
@@ -275,5 +282,60 @@ assert.equal(health.rss, SITE_RSS_PATH);
 
 const robots = await (await get("/robots.txt")).text();
 assert.match(robots, new RegExp(`# RSS: ${origin}${SITE_RSS_PATH}`));
+
+const atomRes = await get(SITE_ATOM_PATH);
+assert.equal(atomRes.status, 200);
+assert.match(atomRes.headers.get("content-type") || "", /^application\/atom\+xml; charset=utf-8$/);
+const atom = await atomRes.text();
+assert.match(atom, /<feed xmlns="http:\/\/www\.w3\.org\/2005\/Atom">/);
+assert.match(atom, new RegExp(`<link href="${SITE_RSS_ORIGIN}/" rel="alternate"/>`));
+assert.match(atom, new RegExp(`<link href="${SITE_RSS_ORIGIN}${SITE_ATOM_PATH}" rel="self"/>`));
+assert.doesNotMatch(atom, /aziel-runtime\.example/);
+const entries = [...atom.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map((match) => match[1]);
+assert.equal(entries.length, items.length);
+for (let i = 0; i < items.length; i += 1) {
+  assert.match(entries[i], new RegExp(`<title>${items[i].title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</title>`));
+  assert.match(entries[i], new RegExp(`<link href="${items[i].link.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" rel="alternate"/>`));
+  assert.match(entries[i], new RegExp(`<summary>${items[i].description.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</summary>`));
+  assert.match(entries[i], /<author><name>Aziel Eliab<\/name><\/author>/);
+}
+assert.match(entries.at(-1), /<published>2026-09-11T01:23:57Z<\/published>/);
+
+const jsonRes = await get(SITE_FEED_JSON_PATH);
+assert.equal(jsonRes.status, 200);
+assert.match(jsonRes.headers.get("content-type") || "", /^application\/feed\+json; charset=utf-8$/);
+const feed = await jsonRes.json();
+assert.equal(feed.version, "https://jsonfeed.org/version/1.1");
+assert.equal(feed.title, "Aziel Runtime");
+assert.equal(feed.home_page_url, `${SITE_RSS_ORIGIN}/`);
+assert.equal(feed.feed_url, `${SITE_RSS_ORIGIN}${SITE_FEED_JSON_PATH}`);
+assert.equal(feed.authors[0].name, "Aziel Eliab");
+assert.equal(feed.items.length, items.length);
+for (let i = 0; i < items.length; i += 1) {
+  assert.equal(feed.items[i].id, items[i].guid);
+  assert.equal(feed.items[i].url, items[i].link);
+  assert.equal(feed.items[i].title, items[i].title);
+  assert.equal(feed.items[i].content_text, items[i].description);
+  assert.equal(feed.items[i].authors[0].name, "Aziel Eliab");
+}
+assert.equal(feed.items.at(-1).date_published, RELEASE_PUBLISHED_AT);
+assert.doesNotMatch(JSON.stringify(feed), /aziel-runtime\.example/);
+
+const atomHead = await handler(new Request(origin + SITE_ATOM_PATH, { method: "HEAD" }), {});
+assert.equal(atomHead.status, 200);
+assert.equal(await atomHead.text(), "");
+const postedAtom = await handler(new Request(origin + SITE_ATOM_PATH, { method: "POST" }), {});
+assert.equal(postedAtom.status, 404);
+
+assert.ok(openapi.paths[SITE_ATOM_PATH]?.get);
+assert.ok(openapi.paths[SITE_FEED_JSON_PATH]?.get);
+assert.match(
+  sitemap,
+  new RegExp(`<loc>${origin}${SITE_ATOM_PATH}</loc>\\s*<lastmod>${siteRssStaticLastmod()}</lastmod>`),
+);
+assert.match(
+  sitemap,
+  new RegExp(`<loc>${origin}${SITE_FEED_JSON_PATH}</loc>\\s*<lastmod>${siteRssStaticLastmod()}</lastmod>`),
+);
 
 console.log(`ok site-rss: ${items.length} items (release, Softwares catalog, ${RIB_RECORDS.length} dated RIB notes)`);
