@@ -237,6 +237,14 @@ await refused({ engine: "HA-20", surface: "MOCK", fixture: { unit: "count", base
 await refused({ engine: "HA-20", surface: "MOCK", fixture: { unit: "count", baseline: 1, alternative: 2, assumption_id: "A", address: "X" } });
 const crossed = await runExpansion("HA-14", { engine: "HA-15", action: "catalog" }).then(() => null, (err) => err);
 assert.equal(crossed && crossed.refused, true);
+for (const proto of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+  await refused({ engine: proto, action: "catalog" });
+  await refused({ engine: proto, surface: "MOCK", fixture: BASKET });
+  const directProto = await runExpansion(proto, { engine: proto, action: "catalog" }).then(() => null, (err) => err);
+  assert.equal(directProto && directProto.refused, true, proto + " catalog refused");
+  const directCalc = await runExpansion(proto, { engine: proto, surface: "MOCK", fixture: BASKET }).then(() => null, (err) => err);
+  assert.equal(directCalc && directCalc.refused, true, proto + " calculate refused");
+}
 const catalogOk = await runFourdmap("audit_engine", { engine: "HA-15", action: "catalog" });
 assert.equal(catalogOk.ok, true);
 assert.equal(catalogOk.finding.engine, "HA-15");

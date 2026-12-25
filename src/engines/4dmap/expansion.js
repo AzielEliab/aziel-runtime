@@ -15,7 +15,7 @@ const NUM = /^-?(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,12})?$/;
 const PREC = 40;
 const FIXTURE_CAP = 100000;
 
-export const METRICS = Object.freeze({
+export const METRICS = Object.freeze(Object.assign(Object.create(null), {
   "ECO-01": Object.freeze(["purchasing_power", "inflation", "wages", "cost_of_living", "property_values", "wealth_distribution", "unemployment", "trade_prices"]),
   "ECO-03": Object.freeze(["currency_transition", "devaluation"]),
   "ECO-06": Object.freeze(["tax_rates", "tax_regime"]),
@@ -62,9 +62,9 @@ export const METRICS = Object.freeze({
   "TRN-01": Object.freeze(["ports_aggregate"]),
   "TRN-02": Object.freeze(["airports_aggregate"]),
   "IND-08": Object.freeze(["grid_pipeline_aggregate"]),
-});
+}));
 
-export const NAMES = Object.freeze({
+export const NAMES = Object.freeze(Object.assign(Object.create(null), {
   "HA-14": "ValueTrace",
   "HA-15": "KnowledgeTrace",
   "HA-16": "LanguageTrace",
@@ -75,7 +75,7 @@ export const NAMES = Object.freeze({
   "HA-21": "Data Gap Intelligence",
   "HA-22": "ScaleShift",
   "HA-23": "Consequence Bridge",
-});
+}));
 
 export const HA_EXPANSION_IDS = Object.freeze(Object.keys(NAMES));
 
@@ -559,7 +559,7 @@ async function consequenceBridge(p) {
   };
 }
 
-const CALCULATORS = {
+const CALCULATORS = Object.freeze(Object.assign(Object.create(null), {
   "HA-14": valueTrace,
   "HA-15": knowledgeTrace,
   "HA-16": languageTrace,
@@ -570,7 +570,11 @@ const CALCULATORS = {
   "HA-21": gapIntel,
   "HA-22": scaleShift,
   "HA-23": consequenceBridge,
-};
+}));
+
+function knownEngine(engine) {
+  return typeof engine === "string" && Object.hasOwn(CALCULATORS, engine);
+}
 
 function pythonJsonDumps(value) {
   if (value === null) return "null";
@@ -603,7 +607,7 @@ export async function expansionInputHash(engine, fixture) {
 }
 
 export async function runExpansion(engine, payload) {
-  if (!CALCULATORS[engine]) fail("unknown expansion engine");
+  if (!knownEngine(engine)) fail("unknown expansion engine");
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) fail("payload must be object");
   let body;
   if (payload.action === "catalog") {
