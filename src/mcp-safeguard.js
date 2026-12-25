@@ -109,6 +109,7 @@ export function dryRunAllowedEnvelope(name, args) {
 const READ_ONLY_EXACT = new Set([
   "health", "skill", "doctor", "status", "describe", "verify", "read", "get", "list",
   "info", "help", "version", "manifest", "catalog", "preview", "feed", "tip", "ping",
+  "audit_engine",
 ]);
 const READ_ONLY_SUFFIX = /(^|[-_])(preview|feed|list|status|health|describe|verify|get|read|info|summary|view)$/;
 const READ_ONLY_PREFIX = /^(get|read|list|describe|verify|preview|view)[-_]/;
