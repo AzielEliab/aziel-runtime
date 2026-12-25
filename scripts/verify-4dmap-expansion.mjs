@@ -16,6 +16,9 @@ import { computeEntryHash } from "../src/engines/azconsequence/pattern-chain.js"
 import { fraggateOpAccess } from "../src/mcp-safeguard.js";
 import { resetFourdmapStore } from "../src/engines/4dmap/engine.js";
 import { resetCrossLatticeStore } from "../src/engines/4dmap/cross-lattice.js";
+import { fraggateCall } from "../src/fraggate/door.js";
+import { memorySessionNamespace } from "../src/session-do.js";
+import { MCP_CONFIRM_REQUIRED } from "../src/mcp-safeguard.js";
 
 resetFourdmapStore();
 resetFourdmapLattice();
@@ -264,6 +267,65 @@ assert.equal(fraggateOpAccess("audit_engine").mutating, false);
 
 const direct = await runExpansion("HA-14", { engine: "HA-14", surface: "MOCK", fixture: BASKET });
 assert.equal(direct.finding.id, GOLDEN["HA-14"].id);
+
+// FragGate door e2e: live MCP injects persist_confirmed on every 4dmap payload.
+// expansion.js exact() stays strict; the door/ops path must not leak that flag
+// into audit_engine. Write ops still fail closed without confirm.
+const doorRegistry = buildRegistry(PRODUCTS);
+const doorEnv = { SESSION: memorySessionNamespace({}) };
+async function doorAudit(payload, extra = {}) {
+  return fraggateCall({ slug: "4dmap", op: "audit_engine", payload, ...extra }, doorRegistry, doorRegistry.bySlug, doorEnv);
+}
+function doorResult(out) {
+  return out && out.result && typeof out.result === "object" ? out.result : out;
+}
+
+const doorHa23 = await doorAudit({ engine: "HA-23", surface: "MOCK", fixture: { chain: [{ ...GOLDEN_GENESIS, h: gh }] } });
+assert.equal(doorHa23.ok, true, JSON.stringify(doorHa23).slice(0, 400));
+assert.equal(doorHa23.code, "FG-OK");
+const doorHa23Body = doorResult(doorHa23);
+assert.equal(doorHa23Body.ok, true, JSON.stringify(doorHa23Body));
+assert.equal(doorHa23Body.finding.input_hash, GOLDEN.ha23_golden_input_hash);
+assert.equal(doorHa23Body.finding.id, GOLDEN.ha23_golden_finding_id);
+assert.equal(doorHa23Body.finding.result.verified, 1);
+assert.equal(doorHa23Body.finding.result.tip, gh);
+
+const doorCat = await doorAudit({ engine: "HA-14", action: "catalog" });
+assert.equal(doorResult(doorCat).ok, true, JSON.stringify(doorResult(doorCat)));
+assert.equal(doorResult(doorCat).finding.id, GOLDEN.catalog_id);
+const doorCatMock = await doorAudit({ engine: "HA-14", action: "catalog", surface: "MOCK" });
+assert.equal(doorResult(doorCatMock).ok, true, JSON.stringify(doorResult(doorCatMock)));
+assert.equal(doorResult(doorCatMock).finding.id, GOLDEN.catalog_id);
+const doorCatReal = await doorAudit({ engine: "HA-14", action: "catalog", surface: "REAL" });
+assert.equal(doorResult(doorCatReal).ok, false);
+assert.equal(doorResult(doorCatReal).refused, true);
+assert.equal(doorResult(doorCatReal).code, "EXPANSION_REFUSE");
+
+const leaked = await runExpansion("HA-14", { engine: "HA-14", action: "catalog", persist_confirmed: false }).then(() => null, (err) => err);
+assert.equal(leaked && leaked.refused, true);
+assert.equal(leaked && leaked.message, "fixture fields do not match engine contract");
+const stripped = await runFourdmap("audit_engine", { engine: "HA-14", action: "catalog", persist_confirmed: false });
+assert.equal(stripped.ok, true);
+assert.equal(stripped.finding.id, GOLDEN.catalog_id);
+
+const mcpHandler = (await import("../src/index.js")).default.fetch;
+async function mcpCall(args) {
+  const res = await mcpHandler(
+    new Request("https://aziel-runtime.example/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "fraggate_call", arguments: args } }),
+    }),
+    doorEnv,
+  );
+  return res.json();
+}
+for (const op of ["library_pin", "plot"]) {
+  const unconfirmed = await mcpCall({ slug: "4dmap", op, payload: { title: "T", lat: 40.12, lon: -86.21, date: "2026-10-10" } });
+  assert.equal(unconfirmed.result.isError, true, op);
+  assert.equal(unconfirmed.result.structuredContent.code, MCP_CONFIRM_REQUIRED, op);
+  assert.equal(unconfirmed.result.structuredContent.mutated, false, op);
+}
 
 console.log(JSON.stringify({
   ok: true,
