@@ -218,6 +218,21 @@ async function localMain() {
   ok(fgDry.body.dry_run === true && fgDry.body.mutated === false, "HTTP fraggate dry_run writes nothing");
   const fgRead = await readJson(await post("/v1/fraggate/call", { slug: "foldlock", op: "health" }));
   ok(fgRead.body.code === "FG-OK", "HTTP fraggate read-only health needs no confirm");
+  for (const op of ["news_globe", "news_pin_open", "news_sources", "news_weather", "news_black_swan", "news_pins", "news_sky", "news_open", "news_status", "news_feed", "news_item", "news_receipts"]) {
+    const read = await readJson(await post("/v1/fraggate/call", { slug: "4dmap", op, payload: { via: "page:/aznews" } }));
+    ok(read.body.code !== "MCP-CONFIRM-REQUIRED", `HTTP ${op} read needs no confirm, got ${read.body.code}`);
+    ok(read.status !== 400 || read.body.code !== "MCP-CONFIRM-REQUIRED", `HTTP ${op} was not refused for confirm`);
+  }
+  const swanWrite = await readJson(await post("/v1/fraggate/call", { slug: "4dmap", op: "news_black_swan", payload: { id: "cited-event" } }));
+  ok(swanWrite.status === 400 && swanWrite.body.code === "MCP-CONFIRM-REQUIRED", "HTTP news_black_swan with id needs confirm");
+  for (const op of ["news_ingest", "news_pin", "news_verify"]) {
+    const mut = await readJson(await post("/v1/fraggate/call", { slug: "4dmap", op, payload: {} }));
+    ok(mut.status === 400 && mut.body.code === "MCP-CONFIRM-REQUIRED" && mut.body.mutated === false, `HTTP ${op} without confirm refused`);
+  }
+  const corpusSearch = await readJson(await post("/v1/fraggate/call", { slug: "aziel-corpus", op: "search", payload: { q: "Florence" } }));
+  ok(corpusSearch.body.code !== "MCP-CONFIRM-REQUIRED", `HTTP corpus search needs no confirm, got ${corpusSearch.body.code}`);
+  const tipPack = await readJson(await post("/v1/fraggate/call", { slug: "aziel-corpus", op: "tip-pack", payload: {} }));
+  ok(tipPack.body.code !== "MCP-CONFIRM-REQUIRED", `HTTP tip-pack needs no confirm, got ${tipPack.body.code}`);
 
   const meshNo = await readJson(await post("/v1/mesh/join", { product: "foldlock", node_id: "sec-ctrl-node" }));
   ok(meshNo.body.code === "MCP-CONFIRM-REQUIRED", "HTTP mesh join without confirm refused");

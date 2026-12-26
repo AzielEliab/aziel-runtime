@@ -116,11 +116,56 @@ const READ_ONLY_PREFIX = /^(get|read|list|describe|verify|preview|view)[-_]/;
 const WRITE_TOKEN =
   /(^|[-_])(append|seal|mint|send|write|put|set|delete|remove|wipe|scorch|open|close|post|join|leave|pin|plot|sync|record|ingest|place|observe|resolve|calibrate|commit|create|update|register|stamp|sign|broadcast|exec|run|inject|blend|enable|disable|heartbeat|upload|save|store|push|pull|claim|grant|revoke|reset|rotate|approve|publish)([-_]|$)/;
 
-export function fraggateOpAccess(op, resolveOp) {
+/**
+ * AZNews ops verified from src/engines/4dmap/ops.js and aznews-live.js.
+ * These read stored rows. Some mint a view receipt as a look side effect.
+ * MCP still turns an unconfirmed news_* read into dry_run so no look receipt is minted.
+ */
+const AZNEWS_READ_OPS = new Set([
+  "news_status",
+  "news_sources",
+  "news_weather",
+  "news_feed",
+  "news_item",
+  "news_sky",
+  "news_pins",
+  "news_pin_open",
+  "news_receipts",
+  "news_globe",
+  "news_open",
+  "news_black_swan",
+]);
+/** news_pin and news_ingest store items. news_verify advances the walk checkpoint unless dry_run. */
+const AZNEWS_WRITE_OPS = new Set(["news_pin", "news_ingest", "news_verify"]);
+
+function payloadWritesBlackSwan(payload) {
+  const src = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+  return Boolean(src.id || src.event_id || src.pin === true);
+}
+
+export function fraggateOpAccess(op, resolveOp, ctx = {}) {
   const raw = String(op || "").trim().toLowerCase();
   if (!raw) return { op: raw, mutating: true, reason: "no op given (unknown ops default to mutating)" };
   const resolved = String((resolveOp && resolveOp(raw)) || raw).toLowerCase();
-  for (const candidate of new Set([raw, resolved])) {
+  const names = new Set([raw, resolved]);
+  for (const candidate of names) {
+    if (AZNEWS_WRITE_OPS.has(candidate)) {
+      return { op: resolved, mutating: true, reason: `op "${candidate}" changes state` };
+    }
+  }
+  if (names.has("news_black_swan") && payloadWritesBlackSwan(ctx && ctx.payload)) {
+    return { op: resolved, mutating: true, reason: 'op "news_black_swan" stores a cited event when id or pin is set' };
+  }
+  for (const candidate of names) {
+    if (AZNEWS_READ_OPS.has(candidate)) {
+      return { op: resolved, mutating: false, reason: "read-only AZNews op" };
+    }
+  }
+  const slug = String((ctx && ctx.slug) || "").toLowerCase();
+  if (slug === "aziel-corpus" && (names.has("search") || names.has("tip-pack"))) {
+    return { op: resolved, mutating: false, reason: "read-only corpus op" };
+  }
+  for (const candidate of names) {
     if (WRITE_TOKEN.test(candidate)) return { op: resolved, mutating: true, reason: `op "${candidate}" changes state` };
   }
   const readOnly = (o) => READ_ONLY_EXACT.has(o) || READ_ONLY_SUFFIX.test(o) || READ_ONLY_PREFIX.test(o);
@@ -134,7 +179,10 @@ export function evaluateMutateSafeguard(name, args, opts = {}) {
   if (name === "fraggate_call") {
     const src = args && typeof args === "object" ? args : {};
     const slug = String(src.slug || src.name || src.product || "");
-    access = fraggateOpAccess(src.op, opts.resolveOp ? (o) => opts.resolveOp(slug, o) : null);
+    access = fraggateOpAccess(src.op, opts.resolveOp ? (o) => opts.resolveOp(slug, o) : null, {
+      slug,
+      payload: src.payload,
+    });
     const background = isTruthyFlag(src.background) || Boolean(src.job_id);
     if (!access.mutating && !background && !isTruthyFlag(src.dry_run) && !isExplicitConfirm(src.confirm)) {
       return { gated: false, read_only: true, access };

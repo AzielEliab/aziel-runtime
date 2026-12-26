@@ -23,10 +23,13 @@ async function mcp(method, params = {}, id = 1) {
   return res.json();
 }
 
-for (const op of ["health", "fold-preview", "status", "describe", "verify", "news_feed", "skill", "doctor", "region_list"]) {
+for (const op of ["health", "fold-preview", "status", "describe", "verify", "news_feed", "skill", "doctor", "region_list", "news_globe", "news_pin_open", "news_sources", "news_weather", "news_black_swan", "news_pins", "news_sky", "news_open", "news_item", "news_receipts"]) {
   assert.equal(fraggateOpAccess(op).mutating, false, `${op} should be read-only`);
 }
-for (const op of ["append", "seal", "news_pin", "send", "mint", "session_open", "", "mystery_op", "airlock_ingest", "notice_post"]) {
+assert.equal(fraggateOpAccess("news_black_swan", null, { payload: { id: "cited" } }).mutating, true, "news_black_swan with id stores");
+assert.equal(fraggateOpAccess("search", null, { slug: "aziel-corpus" }).mutating, false, "corpus search is read-only");
+assert.equal(fraggateOpAccess("tip-pack", null, { slug: "aziel-corpus" }).mutating, false, "corpus tip-pack is read-only");
+for (const op of ["append", "seal", "news_pin", "news_ingest", "news_verify", "send", "mint", "session_open", "", "mystery_op", "airlock_ingest", "notice_post"]) {
   assert.equal(fraggateOpAccess(op).mutating, true, `${op} should be mutating`);
 }
 
