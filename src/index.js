@@ -491,6 +491,7 @@ import {
   hasLiveDoor,
   humanDoorScript,
   humanNavHtml,
+  quickConnectStripHtml,
   workspacePageHtml,
   workspacePaneHtml,
 } from "./human-ui.js";
@@ -823,10 +824,10 @@ const PRODUCTS_RAW = [
     worker: "azai-download-tracker",
     github: "https://github.com/AzielEliab/azai",
     ops: [
-      { op: "guide", method: "POST", summary: "Adaptive AZAI Guide. Lamb Lens first (Service → Clarity → Peace), then corpus/library. Prefer this for questions. Not a chat blend." },
+      { op: "guide", method: "POST", summary: "Adaptive AZAI Guide. Lamb Lens first (Peace → Clarity → Service), then corpus/library. Prefer this for questions. Not a chat blend." },
       { op: "learner_guide", method: "POST", summary: "Alias of guide (human UI learner_guide call)." },
       { op: "ask", method: "POST", summary: "Alias of guide for MCP ask-shaped calls." },
-      { op: "lamb-check", method: "POST", summary: "Run Lamb Lens (Service → Clarity → Peace) on {text}. No provider call." },
+      { op: "lamb-check", method: "POST", summary: "Run Lamb Lens (Peace → Clarity → Service) on {text}. No provider call." },
       { op: "lamb_check", method: "POST", summary: "Alias of lamb-check for MCP azai_lamb_check." },
       { op: "models", method: "GET", summary: "Protocol-mirror model list metadata only. Not a blend. Not a chat runner." },
       { op: "health", method: "GET", summary: "Liveness. Protocol mirror. Not a provider proxy." },
@@ -845,7 +846,7 @@ const PRODUCTS_RAW = [
       { op: "receipt_status", method: "POST", summary: "Receipt present, chained, or missing. The body stays sealed." },
     ],
     example: { q: "Where is Florence?", text: "hello" },
-    banner: "AZAI is a standalone local core, not a new foundation model and not an Ollama identity. Ollama is optional SLOT. Hosted /v1 is Guide + Lamb check (Service → Clarity → Peace), NOT a proxy that spends the author's paid keys. Prefer op=guide for questions. skill/doctor are diagnostics. chat/blend/complete stay refuse. Jeeves is not sovereign.",
+    banner: "AZAI is a standalone local core, not a new foundation model and not an Ollama identity. Ollama is optional SLOT. Hosted /v1 is Guide + Lamb check (Peace → Clarity → Service), NOT a proxy that spends the author's paid keys. Prefer op=guide for questions. skill/doctor are diagnostics. chat/blend/complete stay refuse. Jeeves is not sovereign.",
   },
   {
     slug: "spectrallock",
@@ -1434,7 +1435,7 @@ const PRODUCTS_RAW = [
   {
     slug: "azconsequence",
     name: "AZConsequence",
-    github: "https://github.com/AzielEliab/aziel-runtime",
+    github: "https://github.com/AzielEliab/AZConsequence",
     ops: [
       { op: "describe_domain", method: "POST", summary: "Describe the generic scenario-scoring mode and bounds. Domain adapters are UNAVAILABLE." },
       { op: "validate_case", method: "POST", summary: "Strictly validate an azc.scenarios.v1 case (unknown fields, duplicate keys, pollution keys rejected)." },
@@ -2773,6 +2774,7 @@ ${uiShellBootHtml()}
 </head>
 <body>
 ${brandRow()}
+${quickConnectStripHtml(origin)}
 ${homepageLeadHtml(resolveCallingName(env))}
 ${humanNavHtml(origin)}
 ${workspacePaneHtml(origin, PRODUCTS)}

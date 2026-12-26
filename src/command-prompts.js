@@ -274,7 +274,7 @@ export function jeevesCommandAnswer() {
 
 export function guideCommandAnswer(version) {
   const build = version ? ` ${version}` : "";
-  return `AZAI Guide is the coach on the AI tab for this${build} build. Lamb Lens runs first (Service, then Clarity, then Peace), then the public shelf and the Library tab. Guide does not write memory. Learn still needs the confirm box. Ask Jeeves is the other coach and stays suite help, software_tab false. Author Aziel Eliab only.`;
+  return `AZAI Guide is the coach on the AI tab for this${build} build. Lamb Lens runs first (Peace, then Clarity, then Service), then the public shelf and the Library tab. Guide does not write memory. Learn still needs the confirm box. Ask Jeeves is the other coach and stays suite help, software_tab false. Author Aziel Eliab only.`;
 }
 
 /** Shared plain-text block for /help.txt, /llms.txt, and the runtime skill. */

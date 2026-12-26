@@ -174,7 +174,7 @@ export const VERSIONS = {
   mmconsensus: "0.1.0",
   toolbench: "0.1.0",
   azvpn: "0.1.0",
-  azconsequence: "0.1.0",
+  azconsequence: "0.2.0",
   azcontinuum: "0.1.0",
   whitestone: "1.6.0",
 };

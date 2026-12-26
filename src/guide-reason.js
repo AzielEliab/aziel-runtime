@@ -1,6 +1,6 @@
 /**
  * Epistemic guide for Ask Jeeves and AZAI.
- * Order is fixed: Lamb Lens (Service → Clarity → Peace) → corpus shelf →
+ * Order is fixed: Lamb Lens (Peace → Clarity → Service) → corpus shelf →
  * Library tab cards → any other source. The suite triad scores every candidate
  * from every layer. A shelf hit is not a free pass. Nothing is believed by default.
  * No Softwares row, version, or version_id is invented.
@@ -282,7 +282,7 @@ function flowAnswer(intent, cards, versionMeta) {
   if (intent === "intro") {
     return {
       topic: "intro",
-      answer: `Ask Jeeves and AZAI Guide walk this ${RUNTIME_VERSION} build. Lamb Lens runs first (Service, then Clarity, then Peace), then the public shelf and the Library tab, then any other source. The suite triad scores every candidate from those layers the same way. Nothing is believed by default. Suite clicks come from the ${cards.length} Softwares already on the domain tabs. Author Aziel Eliab only.`,
+      answer: `Ask Jeeves and AZAI Guide walk this ${RUNTIME_VERSION} build. Lamb Lens runs first (Peace, then Clarity, then Service), then the public shelf and the Library tab, then any other source. The suite triad scores every candidate from those layers the same way. Nothing is believed by default. Suite clicks come from the ${cards.length} Softwares already on the domain tabs. Author Aziel Eliab only.`,
       actions: GUIDE_STARTERS.map((row) => ({ label: row.label, href: "#elroi-jeeves" })),
     };
   }
