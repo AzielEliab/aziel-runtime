@@ -27,6 +27,13 @@ for (const op of ["health", "fold-preview", "status", "describe", "verify", "new
   assert.equal(fraggateOpAccess(op).mutating, false, `${op} should be read-only`);
 }
 assert.equal(fraggateOpAccess("news_black_swan", null, { payload: { id: "cited" } }).mutating, true, "news_black_swan with id stores");
+assert.equal(fraggateOpAccess("news_black_swan", null, { args: { slug: "4dmap", op: "news_black_swan", event_id: "september-11-2001" } }).mutating, true, "top-level event_id stores");
+assert.equal(fraggateOpAccess("news_black_swan", null, { args: { slug: "4dmap", op: "news_black_swan", pin: true, event_id: "september-11-2001" } }).mutating, true, "top-level pin stores");
+assert.equal(fraggateOpAccess("ethical_search", null, { slug: "azbrowser" }).mutating, false, "ethical_search is advisory");
+assert.equal(fraggateOpAccess("score", null, { slug: "godlock" }).mutating, false, "godlock score is advisory");
+assert.equal(fraggateOpAccess("airlock_classify", null, { slug: "azmail" }).mutating, false, "airlock_classify is advisory");
+assert.equal(fraggateOpAccess("limitation", null, { slug: "embryolock" }).mutating, false, "embryolock limitation is a cite");
+assert.equal(fraggateOpAccess("nodes", null, { slug: "mesh" }).mutating, false, "mesh nodes is a roster read");
 assert.equal(fraggateOpAccess("search", null, { slug: "aziel-corpus" }).mutating, false, "corpus search is read-only");
 assert.equal(fraggateOpAccess("tip-pack", null, { slug: "aziel-corpus" }).mutating, false, "corpus tip-pack is read-only");
 for (const op of ["append", "seal", "news_pin", "news_ingest", "news_verify", "send", "mint", "session_open", "", "mystery_op", "airlock_ingest", "notice_post"]) {

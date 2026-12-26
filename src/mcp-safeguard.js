@@ -143,6 +143,35 @@ function payloadWritesBlackSwan(payload) {
   return Boolean(src.id || src.event_id || src.pin === true);
 }
 
+/**
+ * Same effective payload FragGate executes. When payload is omitted, door.js
+ * uses payloadWithoutMeta(src), which keeps top-level event_id and pin.
+ * Top-level id is stripped by the door, but a confirm check still treats it
+ * as a write signal so a caller cannot smuggle a store past the gate.
+ */
+function blackSwanFields(ctx) {
+  const args = ctx && ctx.args && typeof ctx.args === "object" && !Array.isArray(ctx.args) ? ctx.args : null;
+  if (args) {
+    if (args.payload !== undefined) return args.payload;
+    return { id: args.id, event_id: args.event_id, pin: args.pin };
+  }
+  return ctx && ctx.payload;
+}
+
+/** Human UI buttons that are reads or advisory computes. Verified against the engine. */
+const SLUG_READ_OPS = Object.freeze({
+  "aziel-corpus": new Set(["search", "tip-pack", "example", "review", "document-chain"]),
+  azbrowser: new Set(["ethical_search", "lamb_lens_search"]),
+  godlock: new Set(["score"]),
+  azmail: new Set(["airlock_classify", "classify", "scrub", "trust_score"]),
+  embryolock: new Set(["limitation", "limitations", "policy", "cite"]),
+  mesh: new Set(["nodes", "mesh_nodes", "agent-directory", "agent-receipts", "outlets"]),
+  memory: new Set(["recall", "history", "calibration"]),
+  "4dmap": new Set(["layers_catalog", "layers_epoch", "layer_validate", "viewer_config", "lattice_tip", "lattice_tips"]),
+  peacelock: new Set(["show"]),
+  decisiongate: new Set(["gates"]),
+});
+
 export function fraggateOpAccess(op, resolveOp, ctx = {}) {
   const raw = String(op || "").trim().toLowerCase();
   if (!raw) return { op: raw, mutating: true, reason: "no op given (unknown ops default to mutating)" };
@@ -153,8 +182,8 @@ export function fraggateOpAccess(op, resolveOp, ctx = {}) {
       return { op: resolved, mutating: true, reason: `op "${candidate}" changes state` };
     }
   }
-  if (names.has("news_black_swan") && payloadWritesBlackSwan(ctx && ctx.payload)) {
-    return { op: resolved, mutating: true, reason: 'op "news_black_swan" stores a cited event when id or pin is set' };
+  if (names.has("news_black_swan") && payloadWritesBlackSwan(blackSwanFields(ctx))) {
+    return { op: resolved, mutating: true, reason: 'op "news_black_swan" stores a cited event when id, event_id, or pin is set' };
   }
   for (const candidate of names) {
     if (AZNEWS_READ_OPS.has(candidate)) {
@@ -162,14 +191,16 @@ export function fraggateOpAccess(op, resolveOp, ctx = {}) {
     }
   }
   const slug = String((ctx && ctx.slug) || "").toLowerCase();
-  if (slug === "aziel-corpus" && (names.has("search") || names.has("tip-pack"))) {
-    return { op: resolved, mutating: false, reason: "read-only corpus op" };
+  const slugReads = SLUG_READ_OPS[slug];
+  if (slugReads && ([...names].some((name) => slugReads.has(name)))) {
+    return { op: resolved, mutating: false, reason: "read-only or advisory op" };
   }
   for (const candidate of names) {
     if (WRITE_TOKEN.test(candidate)) return { op: resolved, mutating: true, reason: `op "${candidate}" changes state` };
   }
   const readOnly = (o) => READ_ONLY_EXACT.has(o) || READ_ONLY_SUFFIX.test(o) || READ_ONLY_PREFIX.test(o);
-  if (readOnly(raw) && readOnly(resolved)) return { op: resolved, mutating: false, reason: "read-only op" };
+  // A UI alias such as azbrowser home resolves to health. The canonical op decides.
+  if (readOnly(resolved) || (raw === resolved && readOnly(raw))) return { op: resolved, mutating: false, reason: "read-only op" };
   return { op: resolved, mutating: true, reason: `op "${resolved}" is not on the read-only list (unknown ops default to mutating)` };
 }
 
@@ -182,6 +213,7 @@ export function evaluateMutateSafeguard(name, args, opts = {}) {
     access = fraggateOpAccess(src.op, opts.resolveOp ? (o) => opts.resolveOp(slug, o) : null, {
       slug,
       payload: src.payload,
+      args: src,
     });
     const background = isTruthyFlag(src.background) || Boolean(src.job_id);
     if (!access.mutating && !background && !isTruthyFlag(src.dry_run) && !isExplicitConfirm(src.confirm)) {

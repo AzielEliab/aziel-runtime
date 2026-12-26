@@ -225,6 +225,41 @@ async function localMain() {
   }
   const swanWrite = await readJson(await post("/v1/fraggate/call", { slug: "4dmap", op: "news_black_swan", payload: { id: "cited-event" } }));
   ok(swanWrite.status === 400 && swanWrite.body.code === "MCP-CONFIRM-REQUIRED", "HTTP news_black_swan with id needs confirm");
+  for (const body of [
+    { slug: "4dmap", op: "news_black_swan", event_id: "september-11-2001" },
+    { slug: "4dmap", op: "news_black_swan", id: "september-11-2001" },
+    { slug: "4dmap", op: "news_black_swan", event_id: "september-11-2001", pin: true },
+  ]) {
+    const httpWrite = await readJson(await post("/v1/fraggate/call", body));
+    ok(httpWrite.status === 400 && httpWrite.body.code === "MCP-CONFIRM-REQUIRED" && httpWrite.body.mutated === false, `HTTP top-level news_black_swan ${JSON.stringify(body)} needs confirm`);
+    const dry = await readJson(await post("/v1/fraggate/call", { ...body, dry_run: true }));
+    ok(dry.body.dry_run === true && dry.body.mutated === false, `HTTP top-level news_black_swan dry_run preview ${JSON.stringify(body)}`);
+    const mcpWrite = await readJson(await post("/mcp", { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "fraggate_call", arguments: body } }));
+    const mcpText = JSON.stringify(mcpWrite.body || {});
+    ok(mcpText.includes("MCP-CONFIRM-REQUIRED"), `MCP top-level news_black_swan needs confirm ${JSON.stringify(body)}`);
+    const mcpDry = await readJson(await post("/mcp", { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "fraggate_call", arguments: { ...body, dry_run: true } } }));
+    const mcpDryText = JSON.stringify(mcpDry.body || {});
+    ok(mcpDryText.includes("MCP-DRY-RUN") && mcpDryText.includes('"mutated":false') || mcpDryText.includes('"mutated": false'), `MCP top-level news_black_swan dry_run ${JSON.stringify(body)}`);
+  }
+  for (const [slug, op, payload] of [
+    ["azbrowser", "ethical_search", { q: "medieval manuscripts" }],
+    ["godlock", "score", { text: "ABAD does not layer on phi." }],
+    ["azmail", "airlock_classify", { text: "hello from the anonymous ring" }],
+    ["embryolock", "limitation", {}],
+    ["azbrowser", "lamb_lens_search", { q: "medieval manuscripts" }],
+    ["azmail", "classify", { text: "hello from the anonymous ring" }],
+    ["azmail", "scrub", { text: "hello from the anonymous ring" }],
+    ["mesh", "nodes", {}],
+    ["embryolock", "policy", {}],
+    ["memory", "recall", {}],
+    ["4dmap", "layers_catalog", {}],
+    ["4dmap", "viewer_config", {}],
+    ["azbrowser", "home", {}],
+    ["peacelock", "show", {}],
+  ]) {
+    const advisory = await readJson(await post("/v1/fraggate/call", { slug, op, payload }));
+    ok(advisory.body.code !== "MCP-CONFIRM-REQUIRED", `HTTP ${slug}.${op} advisory/read needs no confirm, got ${advisory.body.code}`);
+  }
   for (const op of ["news_ingest", "news_pin", "news_verify"]) {
     const mut = await readJson(await post("/v1/fraggate/call", { slug: "4dmap", op, payload: {} }));
     ok(mut.status === 400 && mut.body.code === "MCP-CONFIRM-REQUIRED" && mut.body.mutated === false, `HTTP ${op} without confirm refused`);
