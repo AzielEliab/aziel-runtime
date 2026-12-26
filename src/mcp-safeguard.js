@@ -191,7 +191,7 @@ export function fraggateOpAccess(op, resolveOp, ctx = {}) {
     }
   }
   const slug = String((ctx && ctx.slug) || "").toLowerCase();
-  const slugReads = SLUG_READ_OPS[slug];
+  const slugReads = Object.prototype.hasOwnProperty.call(SLUG_READ_OPS, slug) ? SLUG_READ_OPS[slug] : null;
   if (slugReads && ([...names].some((name) => slugReads.has(name)))) {
     return { op: resolved, mutating: false, reason: "read-only or advisory op" };
   }
