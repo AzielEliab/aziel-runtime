@@ -4,6 +4,7 @@
  * Does not invent scores or claim .
  * Author: Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { PRODUCTS } from "../src/index.js";
 import {
@@ -44,7 +45,7 @@ async function post(path, body, headers = {}) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", ...headers },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );

@@ -3,6 +3,7 @@
  * Second-pass triad coherence. Never invents evidence. Confidence ≠ truth.
  * Not AKM-TRIAD fabric. Author: Aziel Eliab.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { PRODUCTS } from "../src/index.js";
 import { LIVE_OPS, STUB_OPS, buildRegistry, classifyCall } from "../src/fraggate/registry.js";
@@ -210,7 +211,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     {},
   );

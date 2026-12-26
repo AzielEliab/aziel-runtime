@@ -2,6 +2,7 @@
  * ACT-RECEIPT-1.0: fail-open append, four fields, no Softwares card.
  * Author: Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PRODUCTS } from "../src/index.js";
@@ -200,7 +201,7 @@ async function postJson(path, body, env = {}) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body || {}),
+      body: JSON.stringify(withHttpConfirm(path, body || {})),
     }),
     env,
   );

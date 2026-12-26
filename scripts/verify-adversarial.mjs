@@ -4,6 +4,7 @@
  * malformed input, cross-domain isolation, receipt/provenance tamper.
  * Author: Aziel Eliab.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { executeLocal } from "../src/engines/runner.js";
 import { sandboxRender } from "../src/engines/azbrowser/engine.js";
@@ -21,7 +22,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0", authorization: "Bearer local-operator-token" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );

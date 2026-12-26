@@ -30,7 +30,7 @@ async function call(slug, op, payload) {
     new Request(origin + "/v1/fraggate/call", {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
-      body: JSON.stringify({ slug, op, payload }),
+      body: JSON.stringify({ slug, op, payload, confirm: true }),
     }),
     {},
   );

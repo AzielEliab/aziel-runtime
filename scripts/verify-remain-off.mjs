@@ -5,6 +5,7 @@
  * LOCAL-ONLY / FG-STUB on the public mesh. Health/skill/doctor/policy may be LIVE.
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -91,7 +92,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );

@@ -2,6 +2,7 @@
  * AZHub AIH-WP-1.0: FragGate-live Blank Key. Separate from AZInterface.
  * Author: Aziel Eliab.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { PRODUCTS } from "../src/index.js";
 import { CATALOG_ALIASES } from "../src/catalog-meta.js";
@@ -176,7 +177,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );

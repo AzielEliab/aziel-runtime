@@ -53,6 +53,7 @@
  * GET  /mcp.json              alias of the MCP server card
  * GET  /glama.json            in-repo glama.json (withheld if a UUID or DOI appears)
  * GET  /help.txt              additive human help (FragGate / Softwares / Glama / dual-surface)
+ * GET  /security-controls     public security-controls document (LeashKit four-state matrix)
  * GET  /addendum.txt          longer human addendum (does not replace /llms.txt)
  * GET  /help/softwares.txt    Softwares one_line catalog (SSoT)
  * GET  /help/fraggate.txt     FragGate list → describe → call
@@ -1949,6 +1950,7 @@ function sitemapXml(origin) {
     { loc: base + "/.well-known/mcp.json", priority: "0.65", changefreq: "weekly" },
     { loc: base + "/glama.json", priority: "0.6", changefreq: "weekly" },
     ...helpSitemapEntries(base),
+    { loc: base + "/security-controls", priority: "0.86", changefreq: "weekly" },
     { loc: base + "/sitemap-index.xml", priority: "0.85", changefreq: "weekly" },
     { loc: base + "/v1/health", priority: "0.5", changefreq: "daily" },
     { loc: base + "/v1/uses", priority: "0.6", changefreq: "daily" },
@@ -2103,6 +2105,7 @@ function llmsTxt(origin, env = {}) {
     `Kernel: ${FRAGGATE_GITHUB}`,
     `Catalog extras (hub kernel card): slug=fraggate worker=${FRAGGATE_WORKER} github=${FRAGGATE_GITHUB} worker_home=${FRAGGATE_WORKER_ORIGIN}/ download=${FRAGGATE_WORKER_ORIGIN}/download — read catalog.json extras[] / fraggate. FragGate is the kernel door; human UI + counted download is the separate FragGate Worker app. extras[] also cites sister product trades-runtime.`,
     `MCP: POST ${base}/mcp`,
+    `Security controls: ${base}/security-controls`,
     `Connect (paste this URL): ${base}/connect`,
     `Uses: ${base}/v1/uses`,
     `Stats rollup: ${base}/v1/stats-rollups`,
@@ -3608,6 +3611,15 @@ function staticPaths(origin, env = {}) {
       },
     },
     ...helpOpenApiPaths(),
+    "/security-controls": {
+      get: {
+        operationId: "security_controls",
+        summary:
+          "Public security-controls document. Four-state matrix for LeashKit findings plus server-side enforcement evidence. Read-only.",
+        tags: ["catalog"],
+        responses: { "200": { description: "text/plain security controls" } },
+      },
+    },
   };
   return paths;
 }
@@ -4650,6 +4662,32 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
     if (blocked) {
       return json({ ...blocked.body, infra: refuseInfra(), ...confirmConsentHonesty() }, blocked.status, extra);
     }
+    // Same confirm / dry_run gate as MCP fraggate_call. Read-only ops still run
+    // on a plain first call. dry_run previews and writes nothing.
+    const httpSafeguard = evaluateMutateSafeguard("fraggate_call", args, {
+      resolveOp: (slug, op) => resolveOpAlias(slug, op).op,
+    });
+    if (httpSafeguard.gated) {
+      return json({ ...httpSafeguard.envelope, infra: refuseInfra(), ...confirmConsentHonesty() }, 400, extra);
+    }
+    if (httpSafeguard.read_only) {
+      const slug = String((args && (args.slug || args.name || args.product)) || "");
+      // AZNews look rule: an unconfirmed read is a preview, never a look. No look receipt is minted.
+      if (slug === "4dmap" && /^news_/.test(String(httpSafeguard.access && httpSafeguard.access.op))) {
+        args = { ...args, dry_run: true };
+      }
+    }
+    if (httpSafeguard.dry_run && !backgroundAsk) {
+      const entered = await enterFragGate({ name: "fraggate_call", args, registry, bySlug: BY_SLUG, dryRun: true });
+      if (!entered.proceed) {
+        return json({ ...entered.envelope, ...confirmConsentHonesty(), infra: refuseInfra() }, 400, extra);
+      }
+      const preview = await dryRunCatalogPreview("fraggate_call", args);
+      if (preview && preview.proceed === false) {
+        return json({ ...preview.envelope, ...confirmConsentHonesty(), infra: previewInfra() }, 400, extra);
+      }
+      return json({ ...dryRunAllowedEnvelope("fraggate_call", args), infra: previewInfra() }, 200, extra);
+    }
     if ((isTruthyFlag(args.background) || args.job_id) && !(await import("./production.js")).scopeMutantSkips("fraggate-background")) {
       const ws = await workspaceBlock(request, env, args);
       if (ws) return json({ ...ws, infra: refuseInfra(), ...confirmConsentHonesty() }, ws.status || 401, extra);
@@ -5197,6 +5235,11 @@ async function handleRequest(request, env, ctx) {
       }
     }
 
+    if (url.pathname === "/security-controls" && (request.method === "GET" || request.method === "HEAD")) {
+      const { securityControlsTxt } = await import("./security-controls.js");
+      return asHead(request, text(securityControlsTxt(origin), extra("/security-controls")));
+    }
+
     if (
       (url.pathname === "/runtime/identity.jsonld" ||
         url.pathname === "/identity.jsonld" ||
@@ -5582,6 +5625,7 @@ async function handleRequest(request, env, ctx) {
         "/v1/mesh/leave": "mesh_leave",
         "/v1/mesh/heartbeat": "mesh_heartbeat",
         "/v1/mesh/broadcast": "mesh_broadcast",
+        "/v1/mesh/enable": "mesh_enable",
       }[meshPath];
       const sotSync = meshPath === "/v1/mesh/sot-sync";
       if (request.method === "POST" && (meshScoped || sotSync)) {
@@ -5619,6 +5663,42 @@ async function handleRequest(request, env, ctx) {
             });
             return asHead(request, json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)));
           }
+        }
+      }
+      if (request.method === "POST" && meshPath === "/v1/mesh/agents/receipts") {
+        const viewSafeguard = evaluateMutateSafeguard("fraggate_call", {
+          slug: "mesh",
+          op: "agent-receipts",
+          payload,
+          confirm: payload && payload.confirm,
+          dry_run: payload && payload.dry_run,
+        });
+        if (viewSafeguard.gated) {
+          return asHead(
+            request,
+            json({ ...viewSafeguard.envelope, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)),
+          );
+        }
+        if (viewSafeguard.dry_run) {
+          return asHead(
+            request,
+            json({ ...dryRunAllowedEnvelope("fraggate_call", { slug: "mesh", op: "agent-receipts", payload }), ...confirmConsentHonesty() }, 200, authorityLinkHeaders(origin, url.pathname)),
+          );
+        }
+      }
+      if (request.method === "POST" && meshScoped) {
+        const meshSafeguard = evaluateMutateSafeguard(meshScoped, payload);
+        if (meshSafeguard.gated) {
+          return asHead(
+            request,
+            json({ ...meshSafeguard.envelope, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)),
+          );
+        }
+        if (meshSafeguard.dry_run) {
+          return asHead(
+            request,
+            json({ ...dryRunAllowedEnvelope(meshScoped, payload), ...confirmConsentHonesty() }, 200, authorityLinkHeaders(origin, url.pathname)),
+          );
         }
       }
       if (request.method === "POST") {
@@ -5744,6 +5824,15 @@ async function handleRequest(request, env, ctx) {
             json(preview, 200, authorityLinkHeaders(origin, url.pathname)),
           );
         }
+        if (memTool) {
+          const memSafeguard = evaluateMutateSafeguard(memTool, payload);
+          if (memSafeguard.gated) {
+            return asHead(
+              request,
+              json({ ...memSafeguard.envelope, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)),
+            );
+          }
+        }
         const registry = registryFor(PRODUCTS);
         const fgArgs = { slug: "memory", name: "memory", op: memPost[memPath], payload };
         const sideTool = { observe: "memory_observe", resolve: "memory_resolve", calibrate: "memory_calibrate", "rebuild-index": "memory_rebuild_index" }[memPost[memPath]];
@@ -5751,9 +5840,9 @@ async function handleRequest(request, env, ctx) {
         if (sideTool) {
           const shot = await dispatchSideEffect(
             sideTool,
-            { ...fgArgs, idempotency_key: payload && payload.idempotency_key },
+            { ...fgArgs, confirm: payload && payload.confirm, idempotency_key: payload && payload.idempotency_key },
             () => fraggateCall(fgArgs, registry, BY_SLUG, env, request),
-            { admitWithoutConfirm: true, request },
+            { admitWithoutConfirm: sideTool === "memory_rebuild_index", request },
           );
           envelope = shot.special ? shot.body : shot.result;
         } else {

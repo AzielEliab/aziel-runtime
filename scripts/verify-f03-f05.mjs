@@ -3,6 +3,7 @@
  * (audit 2026-09-17 on tip d4c6e66).
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PRODUCTS } from "../src/index.js";
@@ -46,7 +47,7 @@ async function jsonReq(env, path, method, body, headers = {}) {
     headers: { "content-type": "application/json", ...headers },
   };
   if (body !== undefined && method !== "GET" && method !== "HEAD") {
-    init.body = typeof body === "string" ? body : JSON.stringify(body);
+    init.body = typeof body === "string" ? body : JSON.stringify(withHttpConfirm(path, body));
   }
   const res = await req(env, path, init);
   let data;

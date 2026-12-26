@@ -124,6 +124,7 @@ const injectBridge = await jsonReq("/v1/fraggate/call", {
   body: JSON.stringify({
     slug: "miragegrid",
     op: "bridge",
+    confirm: true,
     payload: { origin, resolves_to_hub: true, design_of: "hostname" },
   }),
 });
@@ -234,7 +235,7 @@ assert.equal(fold.zip, false);
 const zip = await jsonReq("/v1/fraggate/call", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ slug: "foldlock", op: "zip" }),
+  body: JSON.stringify({ slug: "foldlock", op: "zip", confirm: true }),
 });
 assert.equal(zip.data.ok, false);
 assert.match(String(zip.data.code), /FG-STUB|FG-UNKNOWN/);

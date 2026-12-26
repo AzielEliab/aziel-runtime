@@ -33,6 +33,7 @@ const SKIP_SEO = new Set([
   "/citation.cff",
   "/og.png",
   "/ai.txt",
+  "/security-controls",
   "/cite.json",
   "/person.jsonld",
   "/runtime/identity.jsonld",

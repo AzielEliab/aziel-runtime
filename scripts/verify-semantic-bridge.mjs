@@ -6,6 +6,7 @@
  * AZ domains resolve via the four hub HTTPS links.
  * Author: Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PRODUCTS } from "../src/index.js";
@@ -46,7 +47,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "user-agent": "Mozilla/5.0", "content-type": "application/json" },
-      body: JSON.stringify(body || {}),
+      body: JSON.stringify(withHttpConfirm(path, body || {})),
     }),
     {},
   );
