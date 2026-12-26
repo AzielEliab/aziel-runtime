@@ -249,6 +249,12 @@ export const HUMAN_UI_CSS = `
   .human-nav a{color:#f0d78c;font-weight:600;text-decoration:none}
   .human-nav a:hover,.human-nav a:focus{text-decoration:underline}
   .human-nav a.nav-primary{display:inline-flex;align-items:center;min-height:44px;background:#241c0d;color:#f0d78c;border:1px solid #d4af37;border-radius:8px;padding:.5rem .9rem;font-weight:700}
+  .quick-connect{margin:0 0 1.1rem;padding:.8rem 1rem;border:2px solid #d4af37;border-radius:10px;background:#241c0d;color:#fff6dc}
+  .quick-connect p{margin:.2rem 0}
+  .quick-connect-lead{font-size:1.05rem;color:#fff6dc}
+  .quick-connect code{color:#ffffff;background:#0d0b06;padding:.1rem .35rem;border-radius:4px;word-break:break-all}
+  .quick-connect a{color:#f0d78c;font-weight:700}
+  .quick-connect a.nav-primary{display:inline-flex;align-items:center;min-height:44px;background:#16120a;color:#f0d78c;border:1px solid #d4af37;border-radius:8px;padding:.4rem .8rem;text-decoration:none}
   .human-nav a.nav-secondary,.human-nav button.nav-secondary{display:inline-flex;align-items:center;min-height:44px;background:transparent;color:#9aa3b2;border:1px solid #3d3420;border-radius:8px;padding:.35rem .65rem;font:inherit;font-weight:500;font-size:.82rem;cursor:pointer}
   .workspace{border:1px solid #5c4a1a;background:#14110a;border-radius:12px;padding:1rem 1.1rem 1.2rem;margin:0 0 1.5rem}
   .workspace h2{margin-top:0}
@@ -484,7 +490,7 @@ function aiPeerDeskHtml(p, origin) {
     "learner",
     `<h4><a href="${escapeHtml(base)}/p/azai">AZAI</a> <span class="slug">learner</span></h4>
   <p class="hint" id="azai-coach">What is this desk: AZAI Guide is the other coach. Ask where to click. Learn still needs the confirm box. The note below is the contract.</p>
-  <p class="blurb">Learner and guide. Guide runs Lamb Lens first (Service, then Clarity, then Peace), then the public shelf and the Library tab, then any other source. The suite triad scores every candidate from those layers the same way. A shelf hit is not believed. Nothing is believed by default. It does not write memory and does not invent a Softwares row. Adaptive counts are topic and hash totals, not the question, and a suggested path is not believed. Learn still stores cited notes. VibeLock notes keep physics and related signals heuristic, linguistics experimental, and vibration as a measurement only with a body-coupled track. A file name does not decode the file. Raw container bytes are refused. Scores appear only from posted features or an analysis you supply. No accuracy percentage is stored. A live 4DMap read, mesh roster read, or corpus search on Learn runs only when that pull is asked for, and the flag is true only after the read returns. Pin bodies, roster rows, and corpus hit text stay out of the receipt sentence. A memory write needs the confirm box and an operator subject. Belief is not truth.</p>
+  <p class="blurb">Learner and guide. Guide runs Lamb Lens first (Peace, then Clarity, then Service), then the public shelf and the Library tab, then any other source. The suite triad scores every candidate from those layers the same way. A shelf hit is not believed. Nothing is believed by default. It does not write memory and does not invent a Softwares row. Adaptive counts are topic and hash totals, not the question, and a suggested path is not believed. Learn still stores cited notes. VibeLock notes keep physics and related signals heuristic, linguistics experimental, and vibration as a measurement only with a body-coupled track. A file name does not decode the file. Raw container bytes are refused. Scores appear only from posted features or an analysis you supply. No accuracy percentage is stored. A live 4DMap read, mesh roster read, or corpus search on Learn runs only when that pull is asked for, and the flag is true only after the read returns. Pin bodies, roster rows, and corpus hit text stay out of the receipt sentence. A memory write needs the confirm box and an operator subject. Belief is not truth.</p>
   <div class="field">
     <label for="ai-guide">Guide question</label>
     <input id="ai-guide" type="text" placeholder="Where do I click to run a card?" autocomplete="off" spellcheck="false">
@@ -853,7 +859,7 @@ ${dashCards}
     </div>
     <div class="receipt-board" id="interface-chat">
       <h3>Ask the suite</h3>
-      <p class="blurb">One question. Lamb Lens runs first (Service, then Clarity, then Peace). Type help for every command prompt. Type softwares for every Software. A clear match runs that Software. An unclear question stays with AZAI Guide. A write waits for confirm. Dry run writes nothing.</p>
+      <p class="blurb">One question. Lamb Lens runs first (Peace, then Clarity, then Service). Type help for every command prompt. Type softwares for every Software. A clear match runs that Software. An unclear question stays with AZAI Guide. A write waits for confirm. Dry run writes nothing.</p>
       <div class="actions" id="suite-commands">
         ${commandStarterButtons("if")}
       </div>
@@ -1117,6 +1123,7 @@ export function humanNavHtml(origin, { current } = {}) {
 <nav class="human-nav" aria-label="Human workspace">
   <a class="nav-primary" href="${escapeHtml(useSoftwares)}">Use Softwares</a>
   <a class="nav-primary" href="${escapeHtml(openWorkspace)}">Open workspace</a>
+  <a class="nav-primary" href="${escapeHtml(base)}/connect">Connect AI</a>
   <a href="#op-panel">Control panel</a>
   <a href="#fg-console">FragGate console</a>
   <a href="#tasks">Tasks</a>
@@ -1132,6 +1139,19 @@ export function humanNavHtml(origin, { current } = {}) {
   <a href="${escapeHtml(base)}/aziel">Aziel</a>
   <button type="button" id="ui-close" class="nav-secondary" title="Hides this shell. Does not seal the session or leave the mesh.">Close UI</button>
 </nav>`;
+}
+
+/**
+ * Adoption quick-connect strip for the top of `/` (above the fold).
+ * Static links only: no script, no inline handlers, so the strict CSP is unchanged.
+ * Author: Aziel Eliab.
+ */
+export function quickConnectStripHtml(origin) {
+  const base = escapeHtml(String(origin || "").replace(/\/$/, ""));
+  return `<aside class="quick-connect" aria-label="Connect any AI">
+  <p class="quick-connect-lead"><strong>Connect any AI in 10 seconds — paste <code>${base}/mcp</code> (no auth required)</strong></p>
+  <p class="quick-connect-links"><a class="nav-primary" href="${base}/connect">Connect AI — setup steps for each client</a> · <a href="${base}/openapi/adopt-actions.json">GPT Actions: /openapi/adopt-actions.json</a></p>
+</aside>`;
 }
 
 export function workspacePageHtml(origin, products, css) {
