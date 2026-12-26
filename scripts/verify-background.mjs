@@ -3,6 +3,7 @@
  * tools/list is 37. FragGate remains the single door.
  * Author: Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -97,7 +98,7 @@ async function postCall(body, headers = {}) {
     new Request(origin + "/v1/fraggate/call", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", ...headers },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm("/v1/fraggate/call", body)),
     }),
     env,
     executionContext(),

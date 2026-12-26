@@ -2,6 +2,7 @@
  * 1.4.1 production gates (kept through 1.7.0): ready, token, rate-limit, receipt cap, TTL, HEAD, no-store.
  * Author: Aziel Eliab.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { PRODUCTS } from "../src/index.js";
 import { RUNTIME_ROLE, RUNTIME_VERSION, VERSION_HISTORY, authoritySnapshot } from "../src/runtime-api.js";
@@ -52,7 +53,7 @@ async function jsonReq(env, path, method, body, headers = {}) {
   const res = await req(env, path, {
     method,
     headers: { "content-type": "application/json", ...headers },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(withHttpConfirm(path, body)),
   });
   let data;
   try {

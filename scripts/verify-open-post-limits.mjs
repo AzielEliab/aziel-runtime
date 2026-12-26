@@ -3,6 +3,7 @@
  * HTML, GET, and crawler reads stay outside the mutate buckets.
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { memorySessionNamespace } from "../src/session-do.js";
 import { RATE_MESH_MUTATE_PER_MIN, RATE_OVERRIDE_MAX, RATE_WINDOW_MS, rateLimitDecision, rateLimitForKind } from "../src/production.js";
@@ -23,7 +24,7 @@ function baseEnv(extra = {}) {
 async function jsonReq(env, path, method, body, headers = {}) {
   const init = { method, headers: { "content-type": "application/json", ...headers } };
   if (body !== undefined && method !== "GET" && method !== "HEAD") {
-    init.body = typeof body === "string" ? body : JSON.stringify(body);
+    init.body = typeof body === "string" ? body : JSON.stringify(withHttpConfirm(path, body));
   }
   const res = await handler(new Request(origin + path, init), env);
   let data = null;

@@ -837,7 +837,7 @@ const shuffleCall = await handler(
   new Request(origin + "/v1/fraggate/call", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ slug: "miragegrid", op: "shuffle", payload: {} }),
+    body: JSON.stringify({ slug: "miragegrid", op: "shuffle", payload: {}, confirm: true }),
   }),
   {},
 );

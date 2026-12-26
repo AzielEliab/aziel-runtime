@@ -3,6 +3,7 @@
  * HTML headers come from F03–F05 (#111). MCP inventory unchanged.
  * Author: Aziel Eliab only.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { PRODUCTS } from "../src/index.js";
 import { PUBLIC_MCP_TOOLS } from "../src/fraggate/codes.js";
@@ -26,7 +27,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );

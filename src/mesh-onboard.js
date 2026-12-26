@@ -95,7 +95,7 @@ export function installPlan({ origin, slug, version, products = [], sourceRef = 
     steps: [
       { n: 1, id: "download", url: host ? `${host}/download` : `${base}/v1/pull/${s}` },
       { n: 2, id: "install", url: host ? `${host}/install.sh` : null, note: host ? null : "Runtime-hosted product: no separate installer." },
-      { n: 3, id: "join", method: "POST", url: `${base}/v1/mesh/join`, body: { product: s, node_id: `${s}-${v.toLowerCase().replace(/[^a-z0-9.-]/g, "-")}-<random>`, presence: "live", heartbeat_mode: "idle" }, note: "Every app version is its own node: a new random suffix per install." },
+      { n: 3, id: "join", method: "POST", url: `${base}/v1/mesh/join`, body: { product: s, node_id: `${s}-${v.toLowerCase().replace(/[^a-z0-9.-]/g, "-")}-<random>`, presence: "live", heartbeat_mode: "idle", confirm: true }, note: "Every app version is its own node: a new random suffix per install. confirm:true is consent to register presence, not tenant auth." },
       { n: 4, id: "heartbeat", method: "POST", url: `${base}/v1/mesh/heartbeat`, note: "idle every 2-5 min; miss 3 beats and the node is stale, not deleted." },
       {
         n: 5,
@@ -247,7 +247,7 @@ export function installScript(plan) {
     // "Joined" only when the mesh accepted the join: HTTP 2xx (curl -f) and the reply's TOP-LEVEL
     // code is exactly "MESH-OK" (JOIN_TOP_CODE_AWK: a strict top-level JSON scan, no node needed).
     // A nested MESH-OK inside a refusal, a duplicate code key, or a malformed reply is not a join.
-    `JOIN_OUT=$(curl -fsS --max-filesize ${JOIN_MAX_BYTES} -X POST ${shq(join.url)} -H 'content-type: application/json' -d "{\\"product\\":\\"${plan.slug}\\",\\"node_id\\":\\"$NODE\\",\\"presence\\":\\"live\\",\\"heartbeat_mode\\":\\"idle\\"}" 2>/dev/null || true)`,
+    `JOIN_OUT=$(curl -fsS --max-filesize ${JOIN_MAX_BYTES} -X POST ${shq(join.url)} -H 'content-type: application/json' -d "{\\"product\\":\\"${plan.slug}\\",\\"node_id\\":\\"$NODE\\",\\"presence\\":\\"live\\",\\"heartbeat_mode\\":\\"idle\\",\\"confirm\\":true}" 2>/dev/null || true)`,
     `if [ "$(printf '%s' "$JOIN_OUT" | awk ${shq(JOIN_TOP_CODE_AWK)} 2>/dev/null)" = MESH-OK ]; then echo "Joined the mesh as $NODE."; else echo "The mesh did not accept the join, so $NODE has not joined the mesh. Continuing."; fi`,
     // Step 5: a real local node (own key, own data dir, signed register + signed heartbeats on the relay).
     // B352-1: owner-only files for the node's key material while the node is set up and started.

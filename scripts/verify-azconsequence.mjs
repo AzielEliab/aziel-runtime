@@ -335,9 +335,9 @@ ok(mine >= 0 && mine < suite.length - 1, "verify-azconsequence.mjs runs before v
     const res = await handler(new Request("https://aziel-runtime.example/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: text }), env);
     return { status: res.status, body: await res.json() };
   };
-  const httpA = await rawPost('{"slug":"azconsequence","op":"validate_case","payload":' + JSON.stringify(wrapProto).replace(/^\{/, '{"__proto__":{"x":1},') + "}");
+  const httpA = await rawPost('{"slug":"azconsequence","op":"validate_case","confirm":true,"payload":' + JSON.stringify(wrapProto).replace(/^\{/, '{"__proto__":{"x":1},') + "}");
   ok(doorRefused(httpA.body), "POST /v1/fraggate/call validate_case rejects wrapper __proto__ (got " + doorCode(httpA.body) + ")");
-  const httpA2 = await rawPost('{"slug":"azconsequence","op":"validate_case","__proto__":{"x":1},"payload":{"case":' + JSON.stringify(HVAC) + "}}");
+  const httpA2 = await rawPost('{"slug":"azconsequence","op":"validate_case","confirm":true,"__proto__":{"x":1},"payload":{"case":' + JSON.stringify(HVAC) + "}}");
   ok(doorRefused(httpA2.body), "POST /v1/fraggate/call validate_case rejects top-level __proto__ (got " + doorCode(httpA2.body) + ")");
 
   // P2-1 (b): "__proto__" inside visibility on verify_export.
@@ -345,9 +345,9 @@ ok(mine >= 0 && mine < suite.length - 1, "verify-azconsequence.mjs runs before v
   ok(Object.hasOwn(visProto.case.visibility, "__proto__"), "repro (b) carries an own __proto__ key inside visibility");
   const fgB = await fraggateCall({ slug: "azconsequence", op: "verify_export", payload: visProto }, REG, REG.bySlug, env);
   ok(doorRefused(fgB), "fraggateCall verify_export rejects __proto__ inside visibility (got " + doorCode(fgB) + ")");
-  const httpB = await rawPost('{"slug":"azconsequence","op":"verify_export","payload":' + JSON.stringify(visProto) + "}");
+  const httpB = await rawPost('{"slug":"azconsequence","op":"verify_export","confirm":true,"payload":' + JSON.stringify(visProto) + "}");
   ok(doorRefused(httpB.body), "POST /v1/fraggate/call verify_export rejects __proto__ inside visibility (got " + doorCode(httpB.body) + ")");
-  const httpB2 = await rawPost('{"slug":"azconsequence","op":"verify_export","payload":' + JSON.stringify({ case: HVAC, visibility: {} }).replace('"visibility":{}', '"visibility":{"__proto__":{"personal":false,"public_info":true}}') + "}");
+  const httpB2 = await rawPost('{"slug":"azconsequence","op":"verify_export","confirm":true,"payload":' + JSON.stringify({ case: HVAC, visibility: {} }).replace('"visibility":{}', '"visibility":{"__proto__":{"personal":false,"public_info":true}}') + "}");
   ok(doorRefused(httpB2.body), "POST /v1/fraggate/call verify_export rejects wrapper visibility __proto__ (got " + doorCode(httpB2.body) + ")");
 
   // P2-1 (c): in-process non-plain prototype case object.
@@ -364,7 +364,7 @@ ok(mine >= 0 && mine < suite.length - 1, "verify-azconsequence.mjs runs before v
   ok(fgNull.ok === true && fgNull.result && fgNull.result.valid === true, "fraggateCall still accepts a null-prototype case");
   const fgOk = await fraggateCall({ slug: "azconsequence", op: "validate_case", payload: { case: HVAC } }, REG, REG.bySlug, env);
   ok(fgOk.ok === true && fgOk.result && fgOk.result.valid === true, "fraggateCall validate_case still validates the HVAC case");
-  const httpOk = await rawPost(JSON.stringify({ slug: "azconsequence", op: "verify_export", payload: { case: PUBLIC, recorded_at: "2026-12-24T15:00:00Z" } }));
+  const httpOk = await rawPost(JSON.stringify({ slug: "azconsequence", op: "verify_export", confirm: true, payload: { case: PUBLIC, recorded_at: "2026-12-24T15:00:00Z" } }));
   ok(httpOk.body.ok === true && httpOk.body.result && httpOk.body.result.exported === true, "POST /v1/fraggate/call verify_export still exports the public case");
   ok(Object.prototype.x === undefined && ({}).a === undefined && Object.prototype.inherited === undefined, "Object.prototype stays clean after door repros");
 

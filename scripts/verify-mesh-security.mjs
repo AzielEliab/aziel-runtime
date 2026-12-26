@@ -7,6 +7,7 @@
  *
  * Author: Aziel Eliab only. Lamb Lens. NO-LIE.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { workerClaimsRadioHardware } from "../src/mesh-channel-plane.js";
@@ -135,7 +136,7 @@ async function postJson(env, path, body, ctx) {
     {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
-      body: JSON.stringify(body || {}),
+      body: JSON.stringify(withHttpConfirm(path, body || {})),
     },
     ctx,
   );

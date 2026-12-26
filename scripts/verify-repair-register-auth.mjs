@@ -2,6 +2,7 @@
  * Repair register: SEC-002, 003, 005, 006, 008, 009, 016, 017, 019, 020, 057, 058, 059, 062, 063.
  * Author: Aziel Eliab.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { attachWorkspace, resolveCallerWorkspace } from "../src/workspace.js";
 import { memorySessionNamespace } from "../src/session-do.js";
@@ -45,7 +46,7 @@ async function call(env, path, method, body, headers = {}) {
     new Request(origin + path, {
       method,
       headers: { "content-type": "application/json", ...headers },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );
@@ -562,7 +563,7 @@ assert.doesNotMatch(rateMint.request, /accepted/);
 assert.match(rateMint.output, /Refused RATE-DEGRADED/);
 
 async function mintedDoor(path, body) {
-  const raw = JSON.stringify(body);
+  const raw = JSON.stringify(withHttpConfirm(path, body));
   const res = await handler(
     new Request(origin + path, {
       method: "POST",

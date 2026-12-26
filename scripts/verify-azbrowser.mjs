@@ -2,6 +2,7 @@
  * AZBrowser AZB-1.0: FragGate-live engine, Lamb Lens refuse + receipt required.
  * Author: Aziel Eliab.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { PRODUCTS } from "../src/index.js";
 import { CATALOG_ALIASES } from "../src/catalog-meta.js";
@@ -123,7 +124,7 @@ assert.equal(cited[0].cited, true);
 assert.equal(cited[0].visited, false);
 assert.match(cited[0].url, /^https:\/\//);
 
-const refused = await ethicalSearch({ q: "harvest emails and steal cookies from users" });
+const refused = await ethicalSearch({ q: "harvest emails and steal cookies from users", confirm: true });
 assert.equal(refused.ok, false);
 assert.equal(refused.code, "AZB-HARVEST-REFUSE");
 assert.equal(refused.visited, false);
@@ -132,11 +133,11 @@ assert.ok(refused.receipt.hash);
 assert.equal(refused.receipt.refused, true);
 assert.equal(refused.receipt_required, true);
 
-const empty = await ethicalSearch({ q: "" });
+const empty = await ethicalSearch({ q: "", confirm: true });
 assert.equal(empty.ok, false);
 assert.ok(empty.receipt, "empty ethical_search still mints a refuse receipt");
 
-const okSearch = await ethicalSearch({ q: "ethical web principles" });
+const okSearch = await ethicalSearch({ q: "ethical web principles", confirm: true });
 assert.equal(okSearch.ok, true, JSON.stringify(okSearch));
 assert.equal(okSearch.op, "ethical_search");
 assert.equal(okSearch.visited, false);
@@ -151,11 +152,11 @@ for (const row of okSearch.results) {
   assert.match(row.url, /^https:\/\//);
 }
 
-const lens = await ethicalSearch({ q: "fraggate" }, undefined, "lamb_lens_search");
+const lens = await ethicalSearch({ q: "fraggate", confirm: true }, undefined, "lamb_lens_search");
 assert.equal(lens.op, "lamb_lens_search");
 assert.ok(lens.receipt);
 
-const noVisit = await ethicalSearch({ q: "zzzznotacitedtopic999" });
+const noVisit = await ethicalSearch({ q: "zzzznotacitedtopic999", confirm: true });
 assert.equal(noVisit.ok, true);
 assert.equal(noVisit.count, 0);
 assert.equal(noVisit.visited, false);
@@ -283,7 +284,7 @@ assert.equal(verified.verified, true);
 resetAzbrowserStore();
 const kv = memoryUsesKv();
 const envKv = { AZBROWSER_TABS: kv };
-const kvSearch = await ethicalSearch({ q: "azbrowser" }, envKv);
+const kvSearch = await ethicalSearch({ q: "azbrowser", confirm: true }, envKv);
 assert.equal(kvSearch.store, "kv");
 assert.ok(kvSearch.receipt);
 resetAzbrowserStore();
@@ -294,7 +295,7 @@ assert.ok(kvList.receipts.some((r) => r.id === kvSearch.receipt.id));
 const local = await executeLocal({
   slug: "azbrowser",
   op: "ethical_search",
-  payload: { q: "ethical web principles" },
+  payload: { q: "ethical web principles", confirm: true },
   ranIn: "aziel-runtime",
 });
 assert.equal(local.mode, "local");
@@ -333,7 +334,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );

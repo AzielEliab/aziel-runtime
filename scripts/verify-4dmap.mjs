@@ -3,6 +3,7 @@
  * Four-axis inspection frame. Not a sequential gate.
  * Author: Aziel Eliab.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { PRODUCTS } from "../src/index.js";
@@ -242,7 +243,7 @@ async function post(path, body) {
     new Request(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }),
     env,
   );

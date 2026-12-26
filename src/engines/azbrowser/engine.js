@@ -488,35 +488,44 @@ export async function advisoryFetch(url, fetcher) {
 export async function ethicalSearch(payload, env, op = "ethical_search") {
   const src = payload && typeof payload === "object" ? payload : {};
   const query = clipText(src.q != null ? src.q : src.query != null ? src.query : src.text);
-  const state = await loadState(env);
-  if (!query.trim()) {
-    const receipt = await mintReceipt(state, { op, kind: "refuse", refused: true, query: "" });
+  // Unconfirmed search stays a read. Persist a hash-chained receipt only when
+  // FragGate forwarded top-level confirm === true. payload.confirm is stripped
+  // at the door so a caller cannot authorize the write from inside the payload.
+  const persist = src.confirm === true;
+  const state = persist ? await loadState(env) : null;
+  const persistReceipt = async (fields) => {
+    if (!persist) return { receipt: null, store: null };
+    const receipt = await mintReceipt(state, fields);
     const store = await saveState(env, state);
+    return { receipt, store };
+  };
+  if (!query.trim()) {
+    const saved = await persistReceipt({ op, kind: "refuse", refused: true, query: "" });
     return refuse("AZB-BAD-INPUT", "Pass { q }. Lamb Lens cites; it does not invent visit results.", {
       op,
-      receipt,
-      receipt_required: true,
-      store,
+      receipt: saved.receipt,
+      receipt_required: persist,
+      receipt_persisted: persist,
+      ...(saved.store ? { store: saved.store } : {}),
     });
   }
   const hit = harvestSignals(query);
   if (hit.harvest) {
-    const receipt = await mintReceipt(state, { op, kind: "refuse", refused: true, query });
-    const store = await saveState(env, state);
+    const saved = await persistReceipt({ op, kind: "refuse", refused: true, query });
     return refuse("AZB-HARVEST-REFUSE", "Lamb Lens refuses harmful harvest. No scrape, no credential dump, no surveillance.", {
       op,
       query,
       signals: hit.signals,
-      receipt,
-      receipt_required: true,
+      receipt: saved.receipt,
+      receipt_required: persist,
+      receipt_persisted: persist,
       cited: false,
       visited: false,
-      store,
-      store_note: storeHonesty(store),
+      ...(saved.store ? { store: saved.store, store_note: storeHonesty(saved.store) } : {}),
     });
   }
   const results = matchLambLens(query);
-  const receipt = await mintReceipt(state, {
+  const saved = await persistReceipt({
     op,
     kind: "search",
     query,
@@ -524,7 +533,6 @@ export async function ethicalSearch(payload, env, op = "ethical_search") {
     visited: false,
     refused: false,
   });
-  const store = await saveState(env, state);
   return baseResult({
     op,
     code: "AZB-OK",
@@ -534,10 +542,10 @@ export async function ethicalSearch(payload, env, op = "ethical_search") {
     cited: true,
     visited: false,
     invented: false,
-    receipt,
-    receipt_required: true,
-    store,
-    store_note: storeHonesty(store),
+    receipt: saved.receipt,
+    receipt_required: persist,
+    receipt_persisted: persist,
+    ...(saved.store ? { store: saved.store, store_note: storeHonesty(saved.store) } : {}),
     note:
       results.length > 0
         ? "Lamb Lens citations from a sealed index. visited=false. No invented page content."

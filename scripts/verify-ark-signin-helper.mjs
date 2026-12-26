@@ -1,4 +1,5 @@
 // USER-SIGNIN-ARK-1.0 §12.2: helper page + CLI produce the same signature the runtime accepts.
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 const handler = (await import("../src/index.js")).default.fetch;
@@ -12,7 +13,7 @@ const { KvStore } = await import("../src/chainlock/store.js");
 const st = new KvStore(uses); const claims = new Set();
 st.docClaim = async (doc) => { await null; if (claims.has(doc)) return { ok: false, code: "LATTICE-DOUBLE" }; claims.add(doc); return { ok: true, fresh: true }; };
 const env = { ARK_ACCOUNTS: "on", USES: uses, __aziel_kvstore: st };
-const post = async (body) => (await (await handler(new Request("https://x/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.9" }, body: JSON.stringify(body) }), env, { waitUntil() {} })).json()).result;
+const post = async (body) => (await (await handler(new Request("https://x/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.9" }, body: JSON.stringify(withHttpConfirm("/v1/fraggate/call", body)) }), env, { waitUntil() {} })).json()).result;
 const res = await handler(new Request("https://x/ark/signin"), env, { waitUntil() {} });
 const html = await res.text();
 ok(res.status === 200 && /connect-src 'none'/.test(res.headers.get("content-security-policy")), "page served with no-network CSP");
@@ -35,11 +36,11 @@ console.log(`verify-ark-signin-helper: ${n} checks ok`);
 // §12.3 leg alias: POST /v1/ark/account = FragGate ark account_* only; plaintext still refused.
 {
   const call2 = async (b) => { const r = await handler(new Request("https://x/v1/ark/account", { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.10" }, body: JSON.stringify(b) }), env, { waitUntil() {} }); return [r.status, await r.json()]; };
-  let [st, b] = await call2({ op: "account_challenge", payload: { vault_pub: dev.pub } });
+  let [st, b] = await call2({ op: "account_challenge", confirm: true, payload: { vault_pub: dev.pub } });
   assert.ok(st === 200 && b.result.code === "ARK-OK", st + JSON.stringify(b).slice(0, 300)); n++;
   [st, b] = await call2({ op: "scorch" });
   assert.ok(st === 400 && b.code === "ARK-INPUT"); n++;
-  [st, b] = await call2({ op: "account_open", username: U, password: P });
+  [st, b] = await call2({ op: "account_open", confirm: true, username: U, password: P });
   assert.ok(b.result.code === "ARK-PLAINTEXT-REFUSED" && !JSON.stringify(b).includes(P)); n++;
   console.log(`verify-ark-signin-helper: alias ok (${n} total)`);
 }

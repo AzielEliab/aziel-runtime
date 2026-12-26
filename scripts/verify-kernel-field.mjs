@@ -35,7 +35,8 @@ assert.equal(list.kernel_repo_url, "https://github.com/AzielEliab/fraggate");
 // and with the 4dmap digest and op list (4DM-EXPANSION-1.0 added audit_engine HA-14..HA-23; additive; counts unchanged).
 // and with the 4dmap digest (audit_engine strips FragGate persist_confirmed before expansion.js exact(); counts unchanged).
 // and with the AZContinuum in-runtime placement (adds slug azcontinuum and 12 refused stub ops; stub_op_count 372 -> 384; FragGate registry live_count 43 -> 44; tools/list stays 37).
-assert.equal(list.registry_digest, "18227291bbd70c721a3231109d5b64fa117076337fd8cd16eb5148f95dcace99");
+// and with the AZBrowser digest (unconfirmed ethical_search / lamb_lens_search skip persistent receipt writes; counts unchanged).
+assert.equal(list.registry_digest, "465d4ee6c0383828082d8b008f3b3012c1f8e5c5764ea1b429f958308fe2629b");
 // and with the FragGate door prototype-pollution guard for azconsequence (aziel-runtime#429 Round 1 P2-1) and pattern-chain seq/empty/promotion checks (counts unchanged).
 assert.equal(list.stub_op_count, 384);
 assert.equal(list.live_count, 44);

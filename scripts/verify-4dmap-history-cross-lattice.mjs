@@ -181,29 +181,29 @@ const bypassStage = await (await post("/v1/fraggate/call", {
   op: "history_source_stage",
   payload: { source_id: "bypass", bytes_hash: "b".repeat(64), persist_confirmed: true, confirm: true },
 })).json();
-assert.equal(bypassStage.result && bypassStage.result.ok, false);
-assert.equal(bypassStage.result.code, "MCP-CONFIRM-REQUIRED");
+assert.equal(bypassStage.ok, false);
+assert.equal(bypassStage.code, "MCP-CONFIRM-REQUIRED");
 const bypassImport = await (await post("/v1/fraggate/call", {
   slug: "4dmap",
   op: "cross_lattice_import",
   payload: { persist_confirmed: true, confirm: true, bundle: exported },
 })).json();
-assert.equal(bypassImport.result && bypassImport.result.ok, false);
-assert.equal(bypassImport.result.code, "MCP-CONFIRM-REQUIRED");
+assert.equal(bypassImport.ok, false);
+assert.equal(bypassImport.code, "MCP-CONFIRM-REQUIRED");
 const unconfirmedPin = await (await post("/v1/fraggate/call", {
   slug: "4dmap",
   op: "library_pin",
   payload: { event: "unconfirmed", date: "2026-12-23", lat: 40.12, lon: -86.21, surface: "MOCK", persist_confirmed: true, confirm: true },
 })).json();
-assert.equal(unconfirmedPin.result.ok, true);
-assert.equal(unconfirmedPin.result.cross_lattice.appended, false);
+assert.equal(unconfirmedPin.ok, false);
+assert.equal(unconfirmedPin.code, "MCP-CONFIRM-REQUIRED");
 const unconfirmedPlot = await (await post("/v1/fraggate/call", {
   slug: "4dmap",
   op: "plot",
   payload: { persist_confirmed: true, confirm: true },
 })).json();
-assert.equal(unconfirmedPlot.result.ok, true);
-assert.equal(unconfirmedPlot.result.cross_lattice.appended, false);
+assert.equal(unconfirmedPlot.ok, false);
+assert.equal(unconfirmedPlot.code, "MCP-CONFIRM-REQUIRED");
 const afterTip = await runFourdmap("cross_lattice_tip", {});
 assert.equal(afterTip.n, beforeTip.n);
 

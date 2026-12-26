@@ -315,7 +315,7 @@ assert.equal(checkServerDrift([row(1, "TimeLock", a1), row(2, "Other", swapped),
 {
   resetLedger();
   const worker = (await import("../src/index.js")).default;
-  const call = (env) => worker.fetch(new Request("https://x.example/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "decisiongate", op: "check", payload: { claim: "x" } }) }), env, { waitUntil() {} });
+  const call = (env) => worker.fetch(new Request("https://x.example/v1/fraggate/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "decisiongate", op: "check", confirm: true, payload: { claim: "x" } }) }), env, { waitUntil() {} });
   const res = await call({ ...ENV_A });
   assert.equal(res.status, 200);
   const rows = currentLedger().entries.filter((r) => r.refused === false);

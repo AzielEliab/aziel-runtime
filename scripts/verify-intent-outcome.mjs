@@ -4,6 +4,7 @@
  * The log is in memory, per isolate, and lost on restart. A timeout then a
  * retry does not dispatch twice. Not LIVE. Network stays stubbed.
  */
+import { withHttpConfirm } from "./http-confirm.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -855,8 +856,10 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
 }
 
 {
-  check(isSideEffectingCall("memory_observe", {}) === true);
-  check(isSideEffectingCall("memory_rebuild_index", {}) === true);
+  check(isSideEffectingCall("memory_observe", {}) === false);
+  check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
+  check(isSideEffectingCall("memory_rebuild_index", {}) === false);
+  check(isSideEffectingCall("memory_rebuild_index", {}, { admitWithoutConfirm: true }) === true);
   check(isSideEffectingCall("memory_recall", { confirm: true }) === false);
   const indexSrc = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   const fnAt = indexSrc.indexOf("async function dispatchSideEffect");
@@ -864,7 +867,7 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   assert.equal(fn.includes("productionReconcile"), true);
   assert.equal(fn.includes("dispatch_timeout_ms"), false);
   assert.equal(indexSrc.includes('"rebuild-index": "memory_rebuild_index"'), true);
-  assert.equal(indexSrc.includes("admitWithoutConfirm: true"), true);
+  assert.equal(indexSrc.includes('admitWithoutConfirm: sideTool === "memory_rebuild_index"'), true);
   const sideAt = indexSrc.indexOf("const sideTool");
   assert.equal(indexSrc.slice(sideAt, sideAt + 220).includes("recall"), false);
   assert.equal(indexSrc.includes('"/v1/memory/recall"'), true);
@@ -882,7 +885,7 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
     const res = await handler(new Request("https://rt.example" + path, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "note" }),
+      body: JSON.stringify({ text: "note", confirm: true }),
     }), {});
     const body = await res.json();
     const rows = intentOutcomeReceipts();
@@ -902,7 +905,7 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
     const bad = await handler(new Request("https://rt.example/v1/memory/observe", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ idempotency_key: "x", fact: "nope" }),
+      body: JSON.stringify({ idempotency_key: "x", fact: "nope", confirm: true }),
     }), {});
     const badBody = await bad.json();
     assert.equal(badBody.code, IDEMPOTENCY_KEY_REJECTED);
@@ -912,7 +915,7 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
   const after = await handler(new Request("https://rt.example/v1/memory/observe", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ fact: "still writes" }),
+    body: JSON.stringify({ fact: "still writes", confirm: true }),
   }), {});
   const afterBody = await after.json();
   assert.notEqual(afterBody.code, INTENT_CHAIN_CAP);
@@ -929,7 +932,7 @@ check(isSideEffectingCall("memory_observe", { confirm: true }) === true);
     const res = await handler(new Request("https://rt.example" + path, {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm(path, body)),
     }), env);
     return { status: res.status, body: await res.json() };
   }
@@ -1219,7 +1222,7 @@ async function doorTailRefusal() {
     const res = await handler(new Request("https://rt.example/v1/fraggate/call", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withHttpConfirm("/v1/fraggate/call", body)),
     }), {});
     return res.json();
   };
