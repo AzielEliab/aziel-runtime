@@ -720,6 +720,17 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     const dry = src.dry_run;
     if (dry === true || dry === 1 || dry === "1" || dry === "true") payload = { ...payload, dry_run: true };
   }
+  // AZBrowser search stays callable without confirm. Persist a receipt only when
+  // the top-level FragGate confirm flag is boolean true. Caller-supplied
+  // payload.confirm is stripped so it cannot authorize the write.
+  if (
+    target.entry.slug === "azbrowser" &&
+    /^(ethical_search|lamb_lens_search)$/.test(String(resolved.op))
+  ) {
+    const base = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+    const { confirm: _confirm, ...rest } = base;
+    payload = { ...rest, confirm: src.confirm === true };
+  }
   // 4DMAP-PLOT-PERSIST-1.0 / History Lock: persist_confirmed comes only from the
   // top-level FragGate confirm flag. Caller-supplied payload.confirm and
   // payload.persist_confirmed are stripped so they cannot authorize a write.

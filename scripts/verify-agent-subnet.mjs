@@ -34,7 +34,7 @@ let hourShift = 0;
 const freshMinute = async () => { const left = 60000 - (Date.now() % 60000); if (left < 20000) await new Promise((r) => setTimeout(r, left + 250)); };
 const nextHour = async (fn) => { hourShift += 3600e3; S._setAgentClock(() => Date.now() + hourShift); try { return await fn(); } finally { S._setAgentClock(null); } };
 const call = (path, init = {}, e = env) => { if (e && !e.__aziel_rate_limits && !e.__edge_real) e.__aziel_rate_limits = EDGE_OFF; return handler(new Request("https://aziel-runtime.example" + path, init), e, ctx); };
-const post = async (verb, body, e = env) => { const r = await call("/v1/mesh/agents/" + verb, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, e); return { status: r.status, body: await r.json() }; };
+const post = async (verb, body, e = env) => { const payload = verb === "receipts" && body && typeof body === "object" && !Array.isArray(body) && body.confirm !== true ? { ...body, confirm: true } : body; const r = await call("/v1/mesh/agents/" + verb, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }, e); return { status: r.status, body: await r.json() }; };
 let n = 0;
 const ok = (x, m) => { assert.ok(x, m); };
 
@@ -615,7 +615,7 @@ n++;
 
 // ---- AZBot re-review of f617097 (N1..N8) ----
 const mkEnv = () => ({ SESSION: memorySessionNamespace({}), CHAINLOCK: memoryChainWriterNamespace({}), USES: memoryMeshKv(), RATE: memoryRateQuotaNamespace({}) });
-const postIp = async (e, verb, body, ip) => { const r = await call("/v1/mesh/agents/" + verb, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip }, body: JSON.stringify(body) }, e); return { status: r.status, body: await r.json() }; };
+const postIp = async (e, verb, body, ip) => { const payload = verb === "receipts" && body && typeof body === "object" && !Array.isArray(body) && body.confirm !== true ? { ...body, confirm: true } : body; const r = await call("/v1/mesh/agents/" + verb, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip }, body: JSON.stringify(payload) }, e); return { status: r.status, body: await r.json() }; };
 const newId = async () => C.identityOf(await C.newKeys());
 /** Count the ops the agent state DO receives (wraps each stub's fetch in place). */
 function countAgentOps(e) {

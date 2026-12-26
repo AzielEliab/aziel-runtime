@@ -30,6 +30,9 @@ assert.equal(fraggateOpAccess("news_black_swan", null, { payload: { id: "cited" 
 assert.equal(fraggateOpAccess("news_black_swan", null, { args: { slug: "4dmap", op: "news_black_swan", event_id: "september-11-2001" } }).mutating, true, "top-level event_id stores");
 assert.equal(fraggateOpAccess("news_black_swan", null, { args: { slug: "4dmap", op: "news_black_swan", pin: true, event_id: "september-11-2001" } }).mutating, true, "top-level pin stores");
 assert.equal(fraggateOpAccess("ethical_search", null, { slug: "azbrowser" }).mutating, false, "ethical_search is advisory");
+assert.equal(fraggateOpAccess("agent-receipts", null, { slug: "mesh" }).mutating, false, "public agent-receipts is a read");
+assert.equal(fraggateOpAccess("agent-receipts", null, { slug: "mesh", payload: { kind: "agent-view" } }).mutating, true, "agent-view consumes a replay marker");
+assert.equal(fraggateOpAccess("agent-receipts", null, { slug: "mesh", args: { slug: "mesh", op: "agent-receipts", kind: "agent-view" } }).mutating, true, "top-level agent-view consumes a replay marker");
 assert.equal(fraggateOpAccess("score", null, { slug: "godlock" }).mutating, false, "godlock score is advisory");
 assert.equal(fraggateOpAccess("airlock_classify", null, { slug: "azmail" }).mutating, false, "airlock_classify is advisory");
 assert.equal(fraggateOpAccess("limitation", null, { slug: "embryolock" }).mutating, false, "embryolock limitation is a cite");

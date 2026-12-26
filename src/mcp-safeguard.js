@@ -158,6 +158,33 @@ function blackSwanFields(ctx) {
   return ctx && ctx.payload;
 }
 
+/**
+ * Same effective payload FragGate executes for mesh agent-receipts.
+ * When payload is omitted, door.js uses payloadWithoutMeta(src), which keeps
+ * top-level kind. A top-level kind is also treated as a write signal when
+ * payload is present, so a caller cannot smuggle agent-view past the gate.
+ */
+function agentReceiptsKind(ctx) {
+  const args = ctx && ctx.args && typeof ctx.args === "object" && !Array.isArray(ctx.args) ? ctx.args : null;
+  const from = (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+    return String(value.kind || "").trim().toLowerCase();
+  };
+  if (args) {
+    if (args.payload !== undefined) {
+      const nested = from(args.payload);
+      if (nested) return nested;
+    }
+    return from(args);
+  }
+  return from(ctx && ctx.payload);
+}
+
+/** Only kind agent-view runs opView, which consumes replay markers. Other kinds return the public snapshot. */
+function agentReceiptsConsumesReplay(ctx) {
+  return agentReceiptsKind(ctx) === "agent-view";
+}
+
 /** Human UI buttons that are reads or advisory computes. Verified against the engine. */
 const SLUG_READ_OPS = Object.freeze({
   "aziel-corpus": new Set(["search", "tip-pack", "example", "review", "document-chain"]),
@@ -191,6 +218,9 @@ export function fraggateOpAccess(op, resolveOp, ctx = {}) {
     }
   }
   const slug = String((ctx && ctx.slug) || "").toLowerCase();
+  if (slug === "mesh" && [...names].some((name) => name === "agent-receipts" || name === "agent_receipts") && agentReceiptsConsumesReplay(ctx)) {
+    return { op: resolved, mutating: true, reason: 'op "agent-receipts" with kind "agent-view" consumes a replay marker' };
+  }
   const slugReads = Object.prototype.hasOwnProperty.call(SLUG_READ_OPS, slug) ? SLUG_READ_OPS[slug] : null;
   if (slugReads && ([...names].some((name) => slugReads.has(name)))) {
     return { op: resolved, mutating: false, reason: "read-only or advisory op" };

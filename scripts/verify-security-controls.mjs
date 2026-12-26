@@ -264,6 +264,42 @@ async function localMain() {
     const mut = await readJson(await post("/v1/fraggate/call", { slug: "4dmap", op, payload: {} }));
     ok(mut.status === 400 && mut.body.code === "MCP-CONFIRM-REQUIRED" && mut.body.mutated === false, `HTTP ${op} without confirm refused`);
   }
+  const { resetAzbrowserStore } = await import("../src/engines/azbrowser/engine.js");
+  resetAzbrowserStore();
+  const listedBefore = await readJson(await post("/v1/fraggate/call", { slug: "azbrowser", op: "receipt_list", payload: { limit: 16 } }));
+  const receiptsBefore = listedBefore.body && listedBefore.body.result && Array.isArray(listedBefore.body.result.receipts) ? listedBefore.body.result.receipts.length : 0;
+  for (const op of ["ethical_search", "lamb_lens_search"]) {
+    const search = await readJson(await post("/v1/fraggate/call", { slug: "azbrowser", op, payload: { q: "medieval manuscripts" } }));
+    ok(search.body.code === "FG-OK" && search.body.result && search.body.result.ok === true, `HTTP ${op} unconfirmed returns OK, got ${search.body.code}`);
+    ok(!search.body.result.receipt, `HTTP ${op} unconfirmed writes no AZBrowser receipt`);
+    const mcpSearch = await readJson(await post("/mcp", { jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "fraggate_call", arguments: { slug: "azbrowser", op, payload: { q: "medieval manuscripts" } } } }));
+    const mcpSearchText = JSON.stringify(mcpSearch.body || {});
+    ok(mcpSearchText.includes("FG-OK") && !mcpSearchText.includes("MCP-CONFIRM-REQUIRED"), `MCP ${op} unconfirmed returns OK`);
+  }
+  const payloadConfirm = await readJson(await post("/v1/fraggate/call", { slug: "azbrowser", op: "ethical_search", payload: { q: "medieval manuscripts", confirm: true } }));
+  ok(payloadConfirm.body.code === "FG-OK" && payloadConfirm.body.result && !payloadConfirm.body.result.receipt, "payload.confirm does not persist an AZBrowser receipt");
+  const listedAfter = await readJson(await post("/v1/fraggate/call", { slug: "azbrowser", op: "receipt_list", payload: { limit: 16 } }));
+  const receiptsAfter = listedAfter.body && listedAfter.body.result && Array.isArray(listedAfter.body.result.receipts) ? listedAfter.body.result.receipts.length : -1;
+  ok(receiptsAfter === receiptsBefore, `unconfirmed AZBrowser search wrote ${receiptsAfter - receiptsBefore} persistent receipts`);
+  const confirmedSearch = await readJson(await post("/v1/fraggate/call", { slug: "azbrowser", op: "ethical_search", confirm: true, payload: { q: "medieval manuscripts" } }));
+  ok(confirmedSearch.body.code === "FG-OK" && confirmedSearch.body.result && confirmedSearch.body.result.receipt, "confirmed ethical_search persists a receipt");
+
+  const publicReceipts = await readJson(await post("/v1/fraggate/call", { slug: "mesh", op: "agent-receipts", payload: {} }));
+  ok(publicReceipts.body.code !== "MCP-CONFIRM-REQUIRED", `public agent-receipts needs no confirm, got ${publicReceipts.body.code}`);
+  for (const body of [
+    { slug: "mesh", op: "agent-receipts", payload: { kind: "agent-view" } },
+    { slug: "mesh", op: "agent-receipts", kind: "agent-view" },
+  ]) {
+    const view = await readJson(await post("/v1/fraggate/call", body));
+    ok(view.status === 400 && view.body.code === "MCP-CONFIRM-REQUIRED" && view.body.mutated === false, `HTTP agent-receipts agent-view needs confirm ${JSON.stringify(body)}`);
+    const dry = await readJson(await post("/v1/fraggate/call", { ...body, dry_run: true }));
+    ok(dry.body.dry_run === true && dry.body.mutated === false, `HTTP agent-receipts agent-view dry_run ${JSON.stringify(body)}`);
+    const mcpView = await readJson(await post("/mcp", { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "fraggate_call", arguments: body } }));
+    ok(JSON.stringify(mcpView.body || {}).includes("MCP-CONFIRM-REQUIRED"), `MCP agent-receipts agent-view needs confirm ${JSON.stringify(body)}`);
+  }
+  const httpView = await readJson(await post("/v1/mesh/agents/receipts", { kind: "agent-view" }));
+  ok(httpView.status === 400 && httpView.body.code === "MCP-CONFIRM-REQUIRED", "HTTP POST /v1/mesh/agents/receipts agent-view needs confirm");
+
   const corpusSearch = await readJson(await post("/v1/fraggate/call", { slug: "aziel-corpus", op: "search", payload: { q: "Florence" } }));
   ok(corpusSearch.body.code !== "MCP-CONFIRM-REQUIRED", `HTTP corpus search needs no confirm, got ${corpusSearch.body.code}`);
   const tipPack = await readJson(await post("/v1/fraggate/call", { slug: "aziel-corpus", op: "tip-pack", payload: {} }));

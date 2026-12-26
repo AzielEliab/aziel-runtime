@@ -4668,6 +4668,13 @@ async function handleFraggateHttp(request, url, origin, env, ctx) {
     if (httpSafeguard.gated) {
       return json({ ...httpSafeguard.envelope, infra: refuseInfra(), ...confirmConsentHonesty() }, 400, extra);
     }
+    if (httpSafeguard.read_only) {
+      const slug = String((args && (args.slug || args.name || args.product)) || "");
+      // AZNews look rule: an unconfirmed read is a preview, never a look. No look receipt is minted.
+      if (slug === "4dmap" && /^news_/.test(String(httpSafeguard.access && httpSafeguard.access.op))) {
+        args = { ...args, dry_run: true };
+      }
+    }
     if (httpSafeguard.dry_run && !backgroundAsk) {
       const entered = await enterFragGate({ name: "fraggate_call", args, registry, bySlug: BY_SLUG, dryRun: true });
       if (!entered.proceed) {
@@ -5654,6 +5661,27 @@ async function handleRequest(request, env, ctx) {
             });
             return asHead(request, json({ ...body, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)));
           }
+        }
+      }
+      if (request.method === "POST" && meshPath === "/v1/mesh/agents/receipts") {
+        const viewSafeguard = evaluateMutateSafeguard("fraggate_call", {
+          slug: "mesh",
+          op: "agent-receipts",
+          payload,
+          confirm: payload && payload.confirm,
+          dry_run: payload && payload.dry_run,
+        });
+        if (viewSafeguard.gated) {
+          return asHead(
+            request,
+            json({ ...viewSafeguard.envelope, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)),
+          );
+        }
+        if (viewSafeguard.dry_run) {
+          return asHead(
+            request,
+            json({ ...dryRunAllowedEnvelope("fraggate_call", { slug: "mesh", op: "agent-receipts", payload }), ...confirmConsentHonesty() }, 200, authorityLinkHeaders(origin, url.pathname)),
+          );
         }
       }
       if (request.method === "POST" && meshScoped) {

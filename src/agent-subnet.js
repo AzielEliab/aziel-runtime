@@ -1062,7 +1062,7 @@ $("hx")&&($("hx").onclick=()=>{try{localStorage.setItem("agents-hint","1")}catch
 fetch(API+"/receipts").then(r=>r.json()).then(j=>{$("pub").textContent=JSON.stringify({live:j.live,as_of:j.as_of,refresh:j.refresh,total:j.total,by_kind:j.by_kind,e2e_verified_observed:j.e2e_verified_observed,tip:j.tip,verify_chain:j.verify_chain},null,2)}).catch(()=>{$("pub").textContent="unreachable (fail closed: no claim)"});
 $("go").onclick=async()=>{const tb=$("rows");tb.textContent="";let body;try{body=JSON.parse($("stmt").value)}catch(e){$("msg").textContent="That is not JSON.";return}
 if(/private|seed|secret/i.test(Object.keys(body).join(","))){$("msg").textContent="Refused here: that looks like it has a private key. Do not paste keys.";return}
-const r=await fetch(API+"/receipts",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});const j=await r.json();
+const r=await fetch(API+"/receipts",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...body,confirm:true})});const j=await r.json();
 if(!j.ok){$("msg").textContent=(j.code||"refused")+": "+(j.message||"");return}
 $("msg").textContent=j.matched+" receipt(s) involve your "+(j.scope==="owner"?"agents":"agent")+".";
 for(const row of j.receipts){const tr=document.createElement("tr");const a=row.agentcomm||{};for(const v of [row.seq,row.t,a.kind,a.ct_sha256||"",a.recipient_verdict||a.sig_verdict||a.code||"",a.carrier||"",row.h]){const td=document.createElement("td");td.textContent=String(v==null?"":v);tr.appendChild(td)}tb.appendChild(tr)}};
