@@ -741,6 +741,10 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
     const { confirm: _confirm, persist_confirmed: _persist, ...rest } = payload;
     if (String(resolved.op) === "audit_engine") {
       payload = rest;
+    } else if (["news_events_list", "news_backfill_status", "news_issues_list"].includes(String(resolved.op))) {
+      // Read-only daily news ops keep a strict payload: persist_confirmed is a write-gate flag.
+      payload = rest;
+      if (yes(src.dry_run)) payload = { ...payload, dry_run: true };
     } else {
       payload = { ...rest, persist_confirmed: yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
     }

@@ -100,6 +100,11 @@ export const FOURDMAP_OPS = [
   "news_receipts",
   "news_verify",
   "news_globe",
+  "news_events_list",
+  "news_backfill_status",
+  "news_issues_list",
+  "news_daily_run",
+  "news_events_import",
   // 4DM-LAYER-CONTRACT-1.0 (ported from AzielEliab/4dmap #15). Same FragGate door; no new door.
   "layers_catalog",
   "layers_epoch",
@@ -127,7 +132,12 @@ const LIVE_READS = {
   // 4DMap's own joined path, wired to the AzNewsStore (item -> pins, pin -> item).
   news_pin: "news_pin",
   news_open: "news_open",
+  news_events_list: "news_events_list",
+  news_backfill_status: "news_backfill_status",
+  news_issues_list: "news_issues_list",
 };
+
+const DAILY_WRITES = new Set(["news_daily_run", "news_events_import"]);
 
 const LATTICE_OPS = new Set([
   "memory_cite",
@@ -209,8 +219,32 @@ export async function runFourdmap(op, payload, _scratch, env) {
       return runLiveRead(op, payload, env);
     }
   }
-  if (["news_feed", "news_item", "news_sky", "news_pins", "news_pin_open", "news_receipts", "news_verify", "news_globe"].includes(op)) {
+  if (["news_feed", "news_item", "news_sky", "news_pins", "news_pin_open", "news_receipts", "news_verify", "news_globe", "news_events_list", "news_backfill_status", "news_issues_list"].includes(op)) {
     return latticeEnvelope(op, { ok: false, refused: true, code: "AZNEWS-STORE-UNBOUND", message: "The AZNEWS store is not bound in this isolate. Nothing was read." });
+  }
+  if (DAILY_WRITES.has(op)) {
+    const dry = payload && (payload.dry_run === true || payload.dry_run === "1" || payload.dry_run === 1);
+    if (!(payload && payload.persist_confirmed === true) && !dry) {
+      return latticeEnvelope(op, { ok: false, refused: true, code: "MCP-CONFIRM-REQUIRED", message: `${op} needs confirm=true. Nothing was stored.` });
+    }
+    if (!(env && env.AZNEWS)) {
+      return latticeEnvelope(op, { ok: false, refused: true, code: "AZNEWS-STORE-UNBOUND", message: "The AZNEWS store is not bound in this isolate. Nothing was written." });
+    }
+    const { aznewsCall, mapCall } = await import("../../aznews-do.js");
+    const body = { ...(payload || {}) };
+    if (!body.via) body.via = "fraggate:4dmap." + op;
+    const storeOp = op === "news_daily_run" ? "news_daily_run" : "news_events_import";
+    const out = await aznewsCall(env, storeOp, body);
+    if (out && out.ok && Array.isArray(out.majors) && out.majors.length && payload && payload.persist_confirmed === true && !dry) {
+      out.cross_lattice = await mapCall(env, "map_news_bridge", { persist_confirmed: true, events: out.majors });
+    }
+    return latticeEnvelope(op, {
+      ...out,
+      live_store: "durable-object-sqlite",
+      software_tab: false,
+      mcp_tool: false,
+      page: "/aznews",
+    });
   }
   if (op === "skill") return fourdmapSkill();
   if (LATTICE_OPS.has(op) || (op === "pin" && wantsLibraryPin(payload))) {

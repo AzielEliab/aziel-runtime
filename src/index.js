@@ -1235,6 +1235,11 @@ const PRODUCTS_RAW = [
       { op: "news_receipts", method: "POST", summary: "Latest pull receipts and view receipts. Rows are hash-linked." },
       { op: "news_verify", method: "POST", summary: "Walk the AZNews dual lattice (primary + secondary) over the latest rows and recheck document hashes. Fail closed." },
       { op: "news_globe", method: "POST", summary: "One read for the /aznews globe: status, pins, last 10, headlines, weather, sky." },
+      { op: "news_events_list", method: "POST", summary: "AZNEWS-DAILY-1.0: sorted classified events (impact 1-5). Read-only. Default sort event_date desc, impact desc, event_id asc." },
+      { op: "news_backfill_status", method: "POST", summary: "AZNEWS-DAILY-1.0: backwards weekly cursor, coverage_gaps, last_completed_day. Read-only." },
+      { op: "news_issues_list", method: "POST", summary: "AZNEWS-DAILY-1.0: current-issues registry (impact 3-5 live clusters). Read-only." },
+      { op: "news_daily_run", method: "POST", summary: "AZNEWS-DAILY-1.0: run the live classify pass and one backwards weekly backfill window. confirm=true required." },
+      { op: "news_events_import", method: "POST", summary: "AZNEWS-DAILY-1.0: import classified event rows. confirm=true required. Append-only." },
       { op: "layers_catalog", method: "POST", summary: "4DM-LAYER-CONTRACT-1.0 Phase 1 data-layer catalog (read-only). paths.flights stays held ABSENT / Π-EMPTY. installed/engine_installed/live stay false." },
       { op: "layers_epoch", method: "POST", summary: "4DM-LAYER-CONTRACT-1.0 Phase 1 layers at an epoch T (signed BCE years like -9999). Out-of-range and held layers are ABSENT / Π-EMPTY, never infilled. An unparseable epoch fails closed." },
       { op: "layer_validate", method: "POST", summary: "4DM-LAYER-CONTRACT-1.0 fail-closed layer card build/verify (or Δ span). Refuses missing sha256, invent_mark, truth_score, lumen_panel, backdated Γ, flipped honesty flags, and non-commercial sources by default." },
@@ -3120,6 +3125,10 @@ function aznewsOpenApiPaths() {
     "/v1/aznews/verify": op("aznews_verify", "Advance the full checkpointed lattice walk from genesis (bounded: at most 600 rows per step, steps 1-3) and run the join check. dry_run persists nothing.", [q("steps", "1-3", { type: "integer" }), q("limit", "tail window rows, 2-300", { type: "integer" })]),
     "/v1/aznews/sources": op("aznews_sources", "The 50 configured outlets with wiring, last fetch status and rolling liveness."),
     "/v1/aznews/globe": op("aznews_globe", "One combined read for the /aznews globe page."),
+    "/v1/aznews/events": op("aznews_events", "AZNEWS-DAILY-1.0 classified events, sorted at read time.", [q("sort", "date or impact"), q("min_impact", "1-5", { type: "integer" }), q("max_impact", "1-5", { type: "integer" }), q("origin", "live or backfill"), q("category", "Pattern Mesh domain code"), q("issue_id", "Current issue id"), q("week", "0 live, k>=1 backfill", { type: "integer" }), q("from", "YYYY-MM-DD lower bound"), q("limit", "1-100", { type: "integer" })]),
+    "/v1/aznews/backfill": op("aznews_backfill", "AZNEWS-DAILY-1.0 backwards weekly cursor and coverage_gaps."),
+    "/v1/aznews/issues": op("aznews_issues", "AZNEWS-DAILY-1.0 current-issues registry.", [q("limit", "1-50", { type: "integer" })]),
+    "/v1/4dmap/cross-lattice": op("fourdmap_cross_lattice", "Read-only 4DM-CROSS-LATTICE-V1 export from the 4dmap-v1 store so standalone 4dmap can pull verified points."),
     "/v1/aznews/ledger": op("aznews_ledger", "AZRT-STORE-SHARD-1.0 / AZRT-STORE-CHECKPOINT-1.0: total ledger rows, head rows, sealed segments, signed checkpoint tip, walk."),
     "/v1/aznews/checkpoints": op("aznews_checkpoints", "Signed, chained checkpoints (every 1000 rows) after ?after=n.", [q("after", "Last checkpoint n you hold.", { type: "integer" })]),
     "/v1/4dmap/ledger": op("fourdmap_ledger", "Same ledger report for the 4dmap-v1 store."),
@@ -6142,6 +6151,12 @@ async function handleRequest(request, env, ctx) {
       return asHead(request, json(out, out && out.ok === false ? 503 : 200, { "access-control-allow-origin": "*", "cache-control": "no-store" }));
     }
 
+    if ((url.pathname === "/v1/4dmap/cross-lattice" || url.pathname === "/v1/4dmap/cross-lattice/") && (request.method === "GET" || request.method === "HEAD")) {
+      const { mapCall } = await import("./aznews-do.js");
+      const out = await mapCall(env, "map_cross_export", {});
+      return asHead(request, json(out, out && out.ok === false ? 503 : 200, { "access-control-allow-origin": "*", "cache-control": "no-store" }));
+    }
+
     if ((url.pathname === "/v1/4dmap/pins" || url.pathname === "/v1/4dmap/pins/") && (request.method === "GET" || request.method === "HEAD")) {
       // 4DMAP-STORE-1.0: standalone 4DMap pins (corpus + reference layers). No AZNews needed.
       const { mapCall } = await import("./aznews-do.js");
@@ -6154,11 +6169,11 @@ async function handleRequest(request, env, ctx) {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
       const { aznewsCall } = await import("./aznews-do.js");
       const parts = url.pathname.split("/").filter(Boolean).slice(2);
-      const ops = { "": "status", status: "status", feed: "feed", weather: "weather", sky: "sky", pins: "pins", pin: "pin", item: "item", receipts: "receipts", verify: "verify", sources: "sources", globe: "globe", link: "news_pin", open: "news_open", ledger: "ledger", checkpoints: "checkpoints", rows: "rows" };
+      const ops = { "": "status", status: "status", feed: "feed", weather: "weather", sky: "sky", pins: "pins", pin: "pin", item: "item", receipts: "receipts", verify: "verify", sources: "sources", globe: "globe", link: "news_pin", open: "news_open", ledger: "ledger", checkpoints: "checkpoints", rows: "rows", events: "events", backfill: "backfill", issues: "issues" };
       const op = ops[parts[0] || ""];
-      if (!op) return json({ ok: false, error: "not found", hint: "GET /v1/aznews/{status,feed,weather,sky,pins,pin/<id>,item/<id>,link?item_id=|url=,open/<pin_id>,receipts,verify,sources,globe}" }, 404, cors);
+      if (!op) return json({ ok: false, error: "not found", hint: "GET /v1/aznews/{status,feed,weather,sky,pins,pin/<id>,item/<id>,link?item_id=|url=,open/<pin_id>,receipts,verify,sources,globe,events,backfill,issues}" }, 404, cors);
       const payload = {};
-      for (const k of ["limit", "outlet", "type", "era", "offline", "username", "dry_run", "steps", "item_id", "url", "pin_id", "after", "from"]) if (url.searchParams.has(k)) payload[k] = url.searchParams.get(k);
+      for (const k of ["limit", "outlet", "type", "era", "offline", "username", "dry_run", "steps", "item_id", "url", "pin_id", "after", "from", "sort", "min_impact", "max_impact", "origin", "category", "issue_id", "week"]) if (url.searchParams.has(k)) payload[k] = url.searchParams.get(k);
       if (parts[1]) payload[op === "pin" || op === "news_open" ? "pin_id" : "item_id"] = decodeURIComponent(parts[1]);
       payload.via = String(url.searchParams.get("via") || "http:" + url.pathname).slice(0, 40);
       // Offline view receipts are token-only; anonymous callers never write a chosen name.
@@ -6178,7 +6193,9 @@ async function handleRequest(request, env, ctx) {
         delete payload.username;
       }
       const out = await aznewsCall(env, op, payload, authed ? { auth: true } : {});
-      return asHead(request, json({ ...out, door: "runtime", fraggate_ops: "slug 4dmap: news_status news_feed news_item news_weather news_sky news_pins news_pin news_open news_pin_open news_receipts news_verify news_sources news_globe", page: "/aznews" }, out && out.ok === false && out.code === "AZNEWS-STORE-UNBOUND" ? 503 : 200, cors));
+      const dailyRefuse = out && out.ok === false && /^AZNEWS-(FILTER|IMPACT|WINDOW|IMPORT|URL|SCORE|EVENT-ID|SPEC|ORIGIN|CLOCK|CATEGORY)$/.test(String(out.code || ""));
+      const status = out && out.ok === false && out.code === "AZNEWS-STORE-UNBOUND" ? 503 : dailyRefuse ? 400 : 200;
+      return asHead(request, json({ ...out, door: "runtime", fraggate_ops: "slug 4dmap: news_status news_feed news_item news_weather news_sky news_pins news_pin news_open news_pin_open news_receipts news_verify news_sources news_globe news_events_list news_backfill_status news_issues_list news_daily_run news_events_import", page: "/aznews" }, status, cors));
     }
 
     if (routePath(url.pathname) === "/v1/lattice/wrap" || routePath(url.pathname) === "/v1/lattice/pull") {
@@ -6497,6 +6514,15 @@ export default {
       const news = aznewsCall(env, "tick", {}, {})
         .then((out) => {
           console.log(JSON.stringify({ aznews: out && out.spec ? "tick" : "AZNEWS-TICK-ERROR", rows: out && out.rows_appended, subrequests: out && out.subrequests, outlets: out && (out.outlets || []).map((o) => `${o.id}:${o.ok ? o.new_items : o.reason}`), weather: out && out.weather && (out.weather.ok ? out.weather.stored : out.weather.reason), sky: out && out.sky && out.sky.sun, budget_stop: out && out.budget_stop, error: out && out.ok === false ? out.message : undefined }));
+        })
+        .then(() => aznewsCall(env, "news_daily", { persist_confirmed: true, internal: true }, {}))
+        .then(async (daily) => {
+          console.log(JSON.stringify({ aznews_daily: daily && daily.spec ? (daily.skipped ? "skip" : "run") : "AZNEWS-DAILY-ERROR", week: daily && daily.news_daily && daily.news_daily.week, live: daily && daily.live_annotated, backfill: daily && daily.backfill_pinned, error: daily && daily.ok === false ? daily.message : undefined }));
+          if (daily && daily.ok && Array.isArray(daily.majors) && daily.majors.length) {
+            const { mapCall } = await import("./aznews-do.js");
+            const bridged = await mapCall(env, "map_news_bridge", { persist_confirmed: true, events: daily.majors });
+            console.log(JSON.stringify({ aznews_daily_bridge: bridged && bridged.ok, appended: bridged && bridged.appended }));
+          }
         })
         .catch((err) => console.log(JSON.stringify({ aznews: "AZNEWS-TICK-ERROR", error: String((err && err.message) || err).slice(0, 200) })))
         .then(() => {

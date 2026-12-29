@@ -23,7 +23,7 @@ async function mcp(method, params = {}, id = 1) {
   return res.json();
 }
 
-for (const op of ["health", "fold-preview", "status", "describe", "verify", "news_feed", "skill", "doctor", "region_list", "news_globe", "news_pin_open", "news_sources", "news_weather", "news_black_swan", "news_pins", "news_sky", "news_open", "news_item", "news_receipts"]) {
+for (const op of ["health", "fold-preview", "status", "describe", "verify", "news_feed", "skill", "doctor", "region_list", "news_globe", "news_pin_open", "news_sources", "news_weather", "news_black_swan", "news_pins", "news_sky", "news_open", "news_item", "news_receipts", "news_events_list", "news_backfill_status", "news_issues_list"]) {
   assert.equal(fraggateOpAccess(op).mutating, false, `${op} should be read-only`);
 }
 assert.equal(fraggateOpAccess("news_black_swan", null, { payload: { id: "cited" } }).mutating, true, "news_black_swan with id stores");

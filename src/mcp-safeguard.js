@@ -134,9 +134,12 @@ const AZNEWS_READ_OPS = new Set([
   "news_globe",
   "news_open",
   "news_black_swan",
+  "news_events_list",
+  "news_backfill_status",
+  "news_issues_list",
 ]);
 /** news_pin and news_ingest store items. news_verify advances the walk checkpoint unless dry_run. */
-const AZNEWS_WRITE_OPS = new Set(["news_pin", "news_ingest", "news_verify"]);
+const AZNEWS_WRITE_OPS = new Set(["news_pin", "news_ingest", "news_verify", "news_daily_run", "news_events_import"]);
 
 function payloadWritesBlackSwan(payload) {
   const src = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
