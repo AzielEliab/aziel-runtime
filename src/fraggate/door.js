@@ -738,9 +738,13 @@ async function fraggateCallBody(args, registry, bySlug, env, request, attempt) {
   // persist_confirmed (and dry_run) stay off that payload.
   if (target.entry.slug === "4dmap" && payload && typeof payload === "object" && !Array.isArray(payload)) {
     const yes = (v) => v === true || v === 1 || v === "1" || v === "true";
-    const { confirm: _confirm, persist_confirmed: _persist, ...rest } = payload;
+    const { confirm: _confirm, persist_confirmed: _persist, internal: _internal, ...rest } = payload;
     if (String(resolved.op) === "audit_engine") {
       payload = rest;
+    } else if (["news_events_list", "news_backfill_status", "news_issues_list"].includes(String(resolved.op))) {
+      // Read-only daily news ops keep a strict payload: persist_confirmed is a write-gate flag.
+      payload = rest;
+      if (yes(src.dry_run)) payload = { ...payload, dry_run: true };
     } else {
       payload = { ...rest, persist_confirmed: yes(src.confirm), ...(yes(src.dry_run) ? { dry_run: true } : {}) };
     }

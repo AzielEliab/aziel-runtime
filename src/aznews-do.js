@@ -129,6 +129,23 @@ export class AzNewsStore {
         if (op === "ledger") return this.ledger();
         if (op === "checkpoints") return { ok: true, checkpoints: await checkpointsAfter(repo, Number((body.payload || {}).after) || 0, { max: 50 }) };
         if (op === "tick") return tick(repo, { force: body.force || {} });
+        if (op === "news_daily" || op === "news_daily_run") {
+          const { runNewsDaily, maybeRunNewsDaily } = await import("./engines/4dmap/aznews-daily-store.js");
+          const payload = body.payload || {};
+          if (op === "news_daily" && payload.internal === true) return maybeRunNewsDaily(repo, { fetchImpl: typeof fetch === "function" ? fetch : null });
+          const publicPayload = { ...payload };
+          delete publicPayload.internal;
+          return runNewsDaily(repo, publicPayload, { fetchImpl: typeof fetch === "function" ? fetch : null });
+        }
+        if (op === "news_events_import") {
+          const { importNewsEvents } = await import("./engines/4dmap/aznews-daily-store.js");
+          return importNewsEvents(repo, body.payload || {});
+        }
+        if (op === "news_events_list" || op === "news_backfill_status" || op === "news_issues_list" || op === "events" || op === "backfill" || op === "issues") {
+          const { readDaily } = await import("./engines/4dmap/aznews-daily-store.js");
+          const mapped = op === "events" ? "news_events_list" : op === "backfill" ? "news_backfill_status" : op === "issues" ? "news_issues_list" : op;
+          return readDaily(repo, mapped, body.payload || {});
+        }
         if (op === "tether_push") {
           // Signed copy of this ledger to every bound receiver (internal; not a public read op).
           // aznews-v1 sends chain "aznews"; 4dmap-v1 sends chain "4dmap".
@@ -149,6 +166,56 @@ export class AzNewsStore {
         if (op === "map_plot") {
           const { mapPlot } = await import("./engines/4dmap/map-store.js");
           return mapPlot(repo, body.payload || {});
+        }
+        if (op === "map_news_bridge") {
+          const payload = body.payload || {};
+          if (payload.persist_confirmed !== true) {
+            return { ok: false, refused: true, code: "MCP-CONFIRM-REQUIRED", message: "Bridging daily news into the cross-lattice needs confirm=true. Nothing was stored." };
+          }
+          const events = Array.isArray(payload.events) ? payload.events : [];
+          const { openBatch } = await import("./engines/4dmap/aznews-live.js");
+          const { appendCrossLatticeRow } = await import("./engines/4dmap/cross-lattice-store.js");
+          const batch = await openBatch(repo);
+          const points = [];
+          for (const ev of events.slice(0, 40)) {
+            const event_id = String(ev.event_id || "");
+            if (!event_id) continue;
+            const prior = await repo.seenGet("nb:" + event_id);
+            if (prior) {
+              points.push({ event_id, idempotent: true, seq: prior.seq });
+              continue;
+            }
+            const impact = Number(ev.impact);
+            if (!Number.isInteger(impact) || impact < 3 || impact > 5) continue;
+            const geo = ev.geo && typeof ev.geo === "object"
+              ? { lat: ev.geo.lat == null ? null : String(ev.geo.lat), lon: ev.geo.lon == null ? null : String(ev.geo.lon) }
+              : null;
+            const row = await batch.add("news_bridge", {
+              kind: "news-bridge",
+              spec: "AZNEWS-DAILY-1.0",
+              event_id,
+              impact,
+              geo,
+              document_hash: ev.document_hash || null,
+              recorded_at: ev.recorded_at || null,
+            });
+            batch.seen["nb:" + event_id] = { seq: row.seq };
+            const recorded = String(row.at || "").replace(/\.\d{3}Z$/, "Z");
+            const cross = await appendCrossLatticeRow(repo, batch, {
+              source_surface: "runtime",
+              source_chain: "azrt-dual-lattice-1.0",
+              source_seq: String(row.seq),
+              card_h: null,
+              receipt_h: null,
+              document_hash: row.lattice.document_hash,
+              runtime_primary: row.lattice.primary,
+              runtime_secondary: row.lattice.secondary,
+              recorded_at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(recorded) ? recorded : undefined,
+            });
+            points.push({ event_id, seq: row.seq, cross });
+          }
+          await batch.commit();
+          return { ok: true, spec: "4DM-CROSS-LATTICE-V1", appended: points.filter((p) => !p.idempotent).length, points };
         }
         if (op === "map_cross_export") {
           const repoNow = repo;
@@ -238,7 +305,7 @@ function mapStubOf(ns) {
 
 /** Call the 4DMap store. Only map_tick, map_read and tether_push {chain:"4dmap"} are sent to it. Never throws. */
 export async function mapCall(env, op, payload = {}, extra = {}) {
-  if (!["map_tick", "map_read", "map_link", "map_plot", "map_cross_export", "map_cross_import", "tether_push", "ledger", "checkpoints", "rows"].includes(op)) return { ok: false, code: "4DMAP-STORE-OP", message: "Unknown 4DMap store op." };
+  if (!["map_tick", "map_read", "map_link", "map_plot", "map_cross_export", "map_cross_import", "map_news_bridge", "tether_push", "ledger", "checkpoints", "rows"].includes(op)) return { ok: false, code: "4DMAP-STORE-OP", message: "Unknown 4DMap store op." };
   if (op === "tether_push") payload = { chain: "4dmap" };
   const stub = mapStubOf(env && env.AZNEWS);
   if (!stub) return { ok: false, code: "4DMAP-STORE-UNBOUND", message: "The store Durable Object is not bound in this isolate." };

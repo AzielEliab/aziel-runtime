@@ -37,6 +37,8 @@ table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px
 .flags code{background:var(--az-line);padding:1px 5px;border-radius:4px;margin-right:4px}
 #detail{white-space:pre-wrap;font-size:13px;max-height:340px;overflow:auto}
 .key li{list-style:none}
+.badge{display:inline-block;min-width:1.4em;padding:0 6px;border-radius:8px;background:var(--az-line);font-weight:700;margin-right:4px}
+.badge[data-impact="5"]{background:#b71c1c;color:#fff}.badge[data-impact="4"]{background:#e65100;color:#fff}.badge[data-impact="3"]{background:#f9a825}
 </style></head><body>
 <header><h1>AZNews + 4DMap globe</h1>
 <p class="muted">Real headlines from the cited top-50 outlets (official public RSS), Open-Meteo weather for every continent and ocean, and the sky computed with astronomy-engine. Every report, pin, pull receipt and view receipt sits on the primary and secondary hash lattices. Data comes through the runtime FragGate door (<code>POST /v1/fraggate/call</code>, slug <code>4dmap</code>). Author: Aziel Eliab.</p>
@@ -50,12 +52,14 @@ table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px
 <div class="card"><h2>Last 10 pins added</h2><ol id="last10"><li class="muted">Loading…</li></ol></div>
 <div class="card"><h2>Sky now</h2><div id="sky" class="muted">Loading…</div></div>
 <div class="card"><h2>Latest headlines</h2><ul id="news"><li class="muted">Loading…</li></ul></div>
+<div class="card"><h2>Daily events (impact 1–5)</h2><p class="muted">AZNEWS-DAILY-1.0 classifies live and weekly backfill events. Impact is separate from evidence score. Links to current issues are related_context only.</p><ol id="dailyEvents"><li class="muted">Loading…</li></ol></div>
+<div class="card"><h2>Current issues</h2><ul id="dailyIssues"><li class="muted">Loading…</li></ul></div>
 </div></div>
 <div class="card"><h2>Global weather</h2><div id="weather" class="muted">Loading…</div></div>
 </main>
 <footer><div class="card key"><h2>Color key</h2><ul>${key}</ul>
 <p class="muted">Correspondence rule ${esc(MATCH_SPEC)}: BLACK needs ≥${BLACK_RULE.min_shared} shared salient entities, Jaccard ≥ ${BLACK_RULE.min_jaccard}, ≤ ${BLACK_RULE.max_km} km and ≤ ${BLACK_RULE.max_years} years apart, from different sources. WHITE is a candidate (≥${WHITE_RULE.min_shared} shared, ≤ ${WHITE_RULE.max_km} km, ≤ ${WHITE_RULE.max_years} years) that did not pass BLACK; it is never promoted without the BLACK rule passing. Blue report locations come from the dateline in the item text (report_location_source: dateline). When the text has no dateline, the outlet headquarters is used and labeled report_location_source: outlet_hq. Never from who filed it. Pins are permanent and append-only.</p>
-<p class="muted">JSON: <a href="/v1/aznews">/v1/aznews</a> · <a href="/v1/aznews/pins">pins</a> · <a href="/v1/aznews/feed">feed</a> · <a href="/v1/aznews/weather">weather</a> · <a href="/v1/aznews/sky">sky</a> · <a href="/v1/aznews/verify">verify</a>. Weather data by Open-Meteo.com. Gazetteer GeoNames (CC BY 4.0).</p></div></footer>
+<p class="muted">JSON: <a href="/v1/aznews">/v1/aznews</a> · <a href="/v1/aznews/pins">pins</a> · <a href="/v1/aznews/feed">feed</a> · <a href="/v1/aznews/weather">weather</a> · <a href="/v1/aznews/sky">sky</a> · <a href="/v1/aznews/verify">verify</a> · <a href="/v1/aznews/events">events</a> · <a href="/v1/aznews/issues">issues</a> · <a href="/v1/aznews/backfill">backfill</a> · <a href="/v1/4dmap/cross-lattice">cross-lattice</a>. Weather data by Open-Meteo.com. Gazetteer GeoNames (CC BY 4.0).</p></div></footer>
 <script>
 (function(){
 const COLORS=${JSON.stringify(Object.fromEntries(Object.entries(PIN_COLORS).map(([k, v]) => [k, v.hex])))};
@@ -99,6 +103,11 @@ draw();}
 $('era').addEventListener('input',e=>{era=Number(e.target.value);$('eraLabel').textContent=(era-3)+'–'+(era+3);draw();});
 $('eraAll').addEventListener('click',()=>{era=null;$('eraLabel').textContent='all';draw();});
 draw();fg('news_globe').then(b=>{render(b);const q=new URLSearchParams(location.search).get('pin');if(q)openPin(q,false);});
+Promise.all([fg('news_events_list',{limit:20,sort:'date'}),fg('news_issues_list',{limit:12})]).then(([ev,iss])=>{
+const events=(ev&&ev.events)||[];const issues=(iss&&iss.issues)||[];
+$('dailyEvents').innerHTML=events.map(e=>'<li><span class="badge" data-impact="'+esc(e.impact)+'">'+esc(e.impact)+' '+esc(e.impact_label)+'</span> <b>'+esc(e.event_date)+'</b> '+esc(e.title||e.canonical_title_norm)+' <span class="muted">'+esc(e.event_id)+' · '+esc(e.origin)+' · '+(e.categories||[]).map(esc).join(', ')+(e.issue_links&&e.issue_links.length?' · related_context '+e.issue_links.map(l=>esc(l.to_issue_id)).join(', '):'')+'</span></li>').join('')||'<li class="muted">No classified daily events yet. The odd-minute cron runs AZNEWS-DAILY-1.0 once per UTC day.</li>';
+$('dailyIssues').innerHTML=issues.map(i=>'<li><b>'+esc(i.issue_id)+'</b> '+esc(i.title)+' <span class="muted">impact '+esc(i.impact)+' · '+(i.categories||[]).map(esc).join(', ')+'</span></li>').join('')||'<li class="muted">No current issues registered yet.</li>';
+}).catch(()=>{$('dailyEvents').innerHTML='<li class="muted">Daily events did not load.</li>';$('dailyIssues').innerHTML='<li class="muted">Current issues did not load.</li>';});
 })();
 </script></body></html>`;
 }
