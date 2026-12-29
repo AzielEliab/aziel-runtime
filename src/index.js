@@ -6193,7 +6193,7 @@ async function handleRequest(request, env, ctx) {
         delete payload.username;
       }
       const out = await aznewsCall(env, op, payload, authed ? { auth: true } : {});
-      const dailyRefuse = out && out.ok === false && /^AZNEWS-(FILTER|IMPACT|WINDOW|IMPORT|URL|SCORE|EVENT-ID|SPEC|ORIGIN|CLOCK|CATEGORY)$/.test(String(out.code || ""));
+      const dailyRefuse = out && out.ok === false && (/^AZNEWS-(FILTER|IMPACT|WINDOW|IMPORT|URL|SCORE|EVENT-ID|SPEC|ORIGIN|CLOCK|CATEGORY|GEO|EVENT|ITEM|SOURCE)$/.test(String(out.code || "")) || out.code === "IDENTITY_LEAK");
       const status = out && out.ok === false && out.code === "AZNEWS-STORE-UNBOUND" ? 503 : dailyRefuse ? 400 : 200;
       return asHead(request, json({ ...out, door: "runtime", fraggate_ops: "slug 4dmap: news_status news_feed news_item news_weather news_sky news_pins news_pin news_open news_pin_open news_receipts news_verify news_sources news_globe news_events_list news_backfill_status news_issues_list news_daily_run news_events_import", page: "/aznews" }, status, cors));
     }

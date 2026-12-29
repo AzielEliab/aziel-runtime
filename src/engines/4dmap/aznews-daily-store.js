@@ -23,6 +23,9 @@ import {
   recordedAtUtc,
   placeFromGeo,
   validateImportedEvent,
+  checkedStoredEvent,
+  isIsoDate,
+  WEEKS_COMMITTED_MAX,
   DailyError,
 } from "./aznews-daily.js";
 
@@ -214,20 +217,38 @@ async function appendIfNew(batch, repo, kind, doc, seenPrefix) {
   return { skipped: false, row };
 }
 
+function committedWeekStarts(list) {
+  const out = [];
+  for (const start of Array.isArray(list) ? list : []) {
+    if (!isIsoDate(start)) continue;
+    if (!out.includes(start)) out.push(start);
+    if (out.length >= WEEKS_COMMITTED_MAX) break;
+  }
+  return out;
+}
+
+async function pushChecked(events, row) {
+  if (!row || (row.kind !== "news_annotation" && row.kind !== "news_event")) return;
+  try {
+    const checked = await checkedStoredEvent({ ...row.doc, kind: row.kind });
+    events.push({ ...checked, seq: row.seq, lattice: row.lattice });
+  } catch {
+    // Malformed stored rows stay on the ledger and are skipped on read.
+  }
+}
+
 async function collectStoredEvents(repo) {
   const daily = (await repo.metaGet(NEWS_DAILY_META)) || {};
   const liveIdx = (await repo.metaGet("idx_news_events")) || [];
   const events = [];
   for (const seq of liveIdx) {
-    const row = await repo.rowGet(seq);
-    if (row && row.doc && row.doc.event_id) events.push({ ...row.doc, seq: row.seq, lattice: row.lattice });
+    await pushChecked(events, await repo.rowGet(seq));
   }
-  const weeks = Array.isArray(daily.weeks_committed) ? daily.weeks_committed : [];
+  const weeks = committedWeekStarts(daily.weeks_committed);
   for (const start of weeks) {
     const idx = (await repo.metaGet(weekMetaKey(start))) || [];
     for (const seq of idx) {
-      const row = await repo.rowGet(seq);
-      if (row && row.doc && row.doc.event_id) events.push({ ...row.doc, seq: row.seq, lattice: row.lattice });
+      await pushChecked(events, await repo.rowGet(seq));
     }
   }
   return events;
@@ -302,20 +323,22 @@ async function ensureDailyMeta(repo, today, now) {
   };
 }
 
-export async function runNewsDaily(repo, payload = {}, { now = Date.now(), fetchImpl = typeof fetch === "function" ? fetch : null } = {}) {
-  const write = payload.persist_confirmed === true;
-  const dry = payload.dry_run === true || payload.dry_run === "1" || payload.dry_run === 1;
-  if (!write && !dry && payload.internal !== true) {
+export async function runNewsDaily(repo, payload = {}, { now = Date.now(), fetchImpl = typeof fetch === "function" ? fetch : null, allowInternal = false } = {}) {
+  const body = payload && typeof payload === "object" ? { ...payload } : {};
+  if (!allowInternal) delete body.internal;
+  const write = body.persist_confirmed === true;
+  const dry = body.dry_run === true || body.dry_run === "1" || body.dry_run === 1;
+  if (!write && !dry && !(allowInternal && body.internal === true)) {
     return refuse("MCP-CONFIRM-REQUIRED", "news_daily_run needs confirm=true. Nothing was stored.");
   }
-  const today = utcDay(payload.today || now);
-  const daily = await ensureDailyMeta(repo, payload.anchor || today, now);
-  if (payload.internal === true && daily.last_completed_day === today && !payload.force) {
+  const today = utcDay(body.today || now);
+  const daily = await ensureDailyMeta(repo, body.anchor || today, now);
+  if (allowInternal && body.internal === true && daily.last_completed_day === today && !body.force) {
     return { ok: true, spec: DAILY_SPEC, skipped: true, reason: "already completed today", news_daily: daily };
   }
 
   const recorded_at = recordedAtUtc(now);
-  const fixture = payload.fixture && typeof payload.fixture === "object" ? payload.fixture : null;
+  const fixture = body.fixture && typeof body.fixture === "object" ? body.fixture : null;
   const liveWindow = { start: today, end: addUtcDays(today, 1), week: 0 };
   const liveRows = fixture && Array.isArray(fixture.live) ? [] : await loadNewsRowsInWindow(repo, liveWindow);
   const liveReports = (fixture && Array.isArray(fixture.live)
@@ -461,14 +484,14 @@ export async function runNewsDaily(repo, payload = {}, { now = Date.now(), fetch
     last_completed_day: today,
     partial_cursor: null,
     coverage_gaps: (backfillInserted > 0 ? gaps.filter((g) => g && g.reason !== "empty parse") : gaps).slice(-50),
-    weeks_committed: [...new Set([...(daily.weeks_committed || []), window.start])],
+    weeks_committed: committedWeekStarts([...(daily.weeks_committed || []), window.start]),
     last_run_at: recorded_at,
   };
   batch.meta[NEWS_DAILY_META] = nextDaily;
   batch.meta[CURRENT_ISSUES_META] = issues;
-  batch.meta.idx_news_events = liveIdx.slice(-500);
-  batch.meta[weekMetaKey(window.start)] = weekIdx.slice(-500);
-  batch.meta.idx_news_issue_links = linkIdx.slice(-500);
+  batch.meta.idx_news_events = [...new Set(liveIdx)];
+  batch.meta[weekMetaKey(window.start)] = [...new Set(weekIdx)];
+  batch.meta.idx_news_issue_links = [...new Set(linkIdx)];
   await batch.commit();
 
   const idxNewsAfter = JSON.stringify((await repo.metaGet("idx_news")) || []);
@@ -536,14 +559,14 @@ export async function importNewsEvents(repo, payload = {}, { now = Date.now() } 
       const key = weekMetaKey(ev.window.start);
       const idx = ((batch.meta[key] || (await repo.metaGet(key))) || []).slice();
       idx.push(got.row.seq);
-      batch.meta[key] = idx.slice(-500);
+      batch.meta[key] = [...new Set(idx)];
       const daily = (batch.meta[NEWS_DAILY_META] || (await repo.metaGet(NEWS_DAILY_META))) || { weeks_committed: [] };
-      daily.weeks_committed = [...new Set([...(daily.weeks_committed || []), ev.window.start])];
+      daily.weeks_committed = committedWeekStarts([...(daily.weeks_committed || []), ev.window.start]);
       batch.meta[NEWS_DAILY_META] = daily;
     }
     imported.push({ event_id: ev.event_id, skipped: got.skipped, impact: ev.impact });
   }
-  batch.meta.idx_news_events = liveIdx.slice(-500);
+  batch.meta.idx_news_events = [...new Set(liveIdx)];
   await batch.commit();
   return { ok: true, spec: DAILY_SPEC, imported, count: imported.length };
 }
@@ -554,5 +577,5 @@ export async function maybeRunNewsDaily(repo, opts = {}) {
   if (daily && daily.last_completed_day === today) {
     return { ok: true, skipped: true, spec: DAILY_SPEC, last_completed_day: today };
   }
-  return runNewsDaily(repo, { persist_confirmed: true, internal: true }, opts);
+  return runNewsDaily(repo, { persist_confirmed: true, internal: true }, { ...opts, allowInternal: true });
 }

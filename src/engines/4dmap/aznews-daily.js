@@ -11,11 +11,37 @@ import { jcsCanonicalize } from "./jcs.js";
 import { sha256Hex } from "../../session-core.js";
 import { salientTokens } from "./aznews-pins.js";
 import { LAYER_REGISTRY } from "./history-mesh.js";
+import { scanIdentity } from "./product-card.js";
 
 export const DAILY_SPEC = "AZNEWS-DAILY-1.0";
 export const CLASSIFIER_VERSION = "AZNEWS-IMPACT-1.0";
 export const MAJOR_IMPACT_MIN = 3;
 export const ISSUE_RELATION = "related_context";
+export const TITLE_MAX = 500;
+export const URL_MAX = 2048;
+export const WEEKS_COMMITTED_MAX = 520;
+export const EVENT_KEYS = Object.freeze([
+  "spec",
+  "event_id",
+  "origin",
+  "event_date",
+  "recorded_at",
+  "impact",
+  "impact_label",
+  "impact_reasons",
+  "categories",
+  "classifier_version",
+  "window",
+  "sources",
+  "place",
+  "geo",
+  "title",
+  "canonical_title_norm",
+  "primary_source",
+  "score",
+]);
+const EVENT_KEY_SET = new Set(EVENT_KEYS);
+const READ_EXTRA_KEYS = new Set(["kind", "tokens", "event_ts", "seq", "lattice", "issue_ids", "issue_links"]);
 
 export const IMPACT_LABELS = Object.freeze({
   1: "minor",
@@ -63,12 +89,7 @@ function own(map, key) {
 }
 
 export function canonicalTitleNorm(title) {
-  return String(title || "")
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .replace(/\s+/g, " ");
+  return (String(title || "").normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) || []).join(" ");
 }
 
 function haystack(...parts) {
@@ -205,10 +226,66 @@ export function validateWindow(window) {
   if (typeof window.week !== "number" || !Number.isInteger(window.week) || window.week < 0) {
     throw new DailyError("AZNEWS-WINDOW", "window.week must be an integer >= 0");
   }
-  if (!(window.start < window.end)) {
-    throw new DailyError("AZNEWS-WINDOW", "window.start must be before window.end");
+  if (window.week >= 1 && !(window.start < window.end)) {
+    throw new DailyError("AZNEWS-WINDOW", "backfill window requires start < end");
+  }
+  if (window.week === 0 && window.start > window.end) {
+    throw new DailyError("AZNEWS-WINDOW", "live window.start must be <= window.end");
   }
   return { start: window.start, end: window.end, week: window.week };
+}
+
+export function scanEventIdentity(value) {
+  try {
+    scanIdentity(value);
+  } catch (err) {
+    throw new DailyError("IDENTITY_LEAK", (err && err.message) || "identity leak refused");
+  }
+}
+
+export function validateCategories(raw) {
+  if (!Array.isArray(raw)) throw new DailyError("AZNEWS-CATEGORY", "categories must be a list of Pattern Mesh domain codes");
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !item || !DOMAIN_SET.has(item)) {
+      throw new DailyError("AZNEWS-CATEGORY", "categories must be Pattern Mesh domain code strings");
+    }
+    out.push(item);
+  }
+  const sorted = out.slice().sort();
+  if (out.join(",") !== sorted.join(",") || new Set(out).size !== out.length) {
+    throw new DailyError("AZNEWS-CATEGORY", "categories must be a sorted unique list of domain codes");
+  }
+  return out;
+}
+
+function decimalInRange(value, name, min, max) {
+  if (value == null) return null;
+  if (typeof value !== "string") throw new DailyError("AZNEWS-GEO", `${name} must be a decimal string or null`);
+  if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) throw new DailyError("AZNEWS-GEO", `${name} must be a decimal string`);
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < min || n > max) throw new DailyError("AZNEWS-GEO", `${name} is out of range`);
+  return value;
+}
+
+export function validateGeo(raw) {
+  if (raw == null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new DailyError("AZNEWS-GEO", "geo must be null or an object with decimal-string lat/lon");
+  }
+  const lat = decimalInRange(raw.lat == null ? null : raw.lat, "lat", -90, 90);
+  const lon = decimalInRange(raw.lon == null ? null : raw.lon, "lon", -180, 180);
+  if ((lat == null) !== (lon == null)) throw new DailyError("AZNEWS-GEO", "lat and lon must be supplied together");
+  if (lat == null && lon == null) return { lat: null, lon: null };
+  return { lat, lon };
+}
+
+export function capTitle(title) {
+  const text = String(title || "").trim();
+  if (!text) throw new DailyError("AZNEWS-EVENT", "title must be a non-empty string");
+  if (text.length > TITLE_MAX) throw new DailyError("AZNEWS-EVENT", `title must be at most ${TITLE_MAX} characters`);
+  if (!canonicalTitleNorm(text)) throw new DailyError("AZNEWS-EVENT", "title must contain letters or numbers");
+  return text;
 }
 
 export function decimalCoord(value) {
@@ -255,11 +332,12 @@ function normalizeSources(raw, fallback = {}) {
   const out = rows.filter((row) => row && typeof row === "object").map((row) => {
     const url = safeHttpUrl(row.url);
     if (row.url && url == null) throw new DailyError("AZNEWS-URL", "source url must be http or https");
+    if (url && url.length > URL_MAX) throw new DailyError("AZNEWS-URL", `source url must be at most ${URL_MAX} characters`);
     return {
-      outlet: String(row.outlet || row.source || "").trim(),
+      outlet: String(row.outlet || row.source || "").trim().slice(0, TITLE_MAX),
       url: url || "",
-      title: String(row.title || "").trim(),
-      published: String(row.published || row.date || "").trim(),
+      title: String(row.title || "").trim().slice(0, TITLE_MAX),
+      published: String(row.published || row.date || "").trim().slice(0, 40),
     };
   });
   out.sort((a, b) => a.outlet.localeCompare(b.outlet) || a.url.localeCompare(b.url) || a.title.localeCompare(b.title) || a.published.localeCompare(b.published));
@@ -364,17 +442,17 @@ export function recordedAtUtc(now = Date.now()) {
 }
 
 export async function buildEventRow(input = {}) {
-  const title = String(input.title || input.headline || input.event || "").trim();
+  scanEventIdentity(input);
+  const title = capTitle(input.title || input.headline || input.event || "");
   const classified = classifyImpact({ ...input, title });
   const sources = classified.sources;
   const event_date = utcDay(input.event_date || input.published || input.event_ts) || utcDay(input.now || Date.now());
   const canonical_title_norm = canonicalTitleNorm(title);
   const primary_source = primarySourceOf(input, sources);
   const geoBits = placeFromGeo(input.geo || (input.lat != null || input.lon != null ? { lat: input.lat, lon: input.lon, name: input.place } : null));
-  const geo = {
-    lat: geoBits.geo && geoBits.geo.lat != null ? geoBits.geo.lat : decimalCoord(input.lat != null ? input.lat : input.geo && input.geo.lat),
-    lon: geoBits.geo && geoBits.geo.lon != null ? geoBits.geo.lon : decimalCoord(input.lon != null ? input.lon : input.geo && input.geo.lon),
-  };
+  const lat = geoBits.geo && geoBits.geo.lat != null ? geoBits.geo.lat : decimalCoord(input.lat != null ? input.lat : input.geo && input.geo.lat);
+  const lon = geoBits.geo && geoBits.geo.lon != null ? geoBits.geo.lon : decimalCoord(input.lon != null ? input.lon : input.geo && input.geo.lon);
+  const geo = lat != null && lon != null ? validateGeo({ lat, lon }) : { lat: null, lon: null };
   const origin = input.origin === "backfill" ? "backfill" : "live";
   const week = origin === "live" ? 0 : Math.max(1, Math.floor(Number(input.week) || 1));
   const fallbackWindow = origin === "live"
@@ -388,7 +466,6 @@ export async function buildEventRow(input = {}) {
   if (origin === "live" && checkedWindow.week !== 0) throw new DailyError("AZNEWS-WINDOW", "live events use window.week 0");
   if (origin === "backfill" && checkedWindow.week < 1) throw new DailyError("AZNEWS-WINDOW", "backfill events use window.week >= 1");
   const row = {
-    kind: input.kind || (origin === "live" ? "news_annotation" : "news_event"),
     spec: DAILY_SPEC,
     event_id,
     origin,
@@ -401,16 +478,18 @@ export async function buildEventRow(input = {}) {
     classifier_version: CLASSIFIER_VERSION,
     window: checkedWindow,
     sources,
-    place: input.place ? String(input.place).trim() : geoBits.place,
+    place: input.place ? String(input.place).trim().slice(0, TITLE_MAX) : geoBits.place,
     geo,
     title,
     canonical_title_norm,
     primary_source,
-    tokens,
     score: normalizeScore(input.score),
   };
-  if (input.event_ts) row.event_ts = String(input.event_ts);
-  return row;
+  const checked = await validateCompleteEvent(row, { allowReadExtras: false });
+  checked.kind = input.kind || (origin === "live" ? "news_annotation" : "news_event");
+  checked.tokens = tokens;
+  if (input.event_ts) checked.event_ts = String(input.event_ts);
+  return checked;
 }
 
 export function sortEvents(rows, sort = "date") {
@@ -459,25 +538,62 @@ export function filterEvents(rows, query = {}) {
   return out;
 }
 
-export async function validateImportedEvent(raw) {
+export async function validateCompleteEvent(raw, { allowReadExtras = false, importMode = false } = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new DailyError("AZNEWS-IMPORT", "imported events must be objects");
+    throw new DailyError("AZNEWS-IMPORT", "event must be an object");
   }
-  if (raw.spec !== DAILY_SPEC) throw new DailyError("AZNEWS-SPEC", "imported event spec must be AZNEWS-DAILY-1.0");
+  scanEventIdentity(raw);
+  const extra = Object.keys(raw).filter((key) => !EVENT_KEY_SET.has(key) && !(allowReadExtras && READ_EXTRA_KEYS.has(key)));
+  if (extra.length && (importMode || !allowReadExtras)) {
+    throw new DailyError("AZNEWS-ITEM", `unexpected event keys refused: ${extra.sort().join(",")}`);
+  }
+  if (raw.spec !== DAILY_SPEC) throw new DailyError("AZNEWS-SPEC", "event spec must be AZNEWS-DAILY-1.0");
   if (!isIsoDate(raw.event_date)) throw new DailyError("AZNEWS-CLOCK", "event_date must be ISO UTC YYYY-MM-DD");
   if (raw.origin !== "live" && raw.origin !== "backfill") throw new DailyError("AZNEWS-ORIGIN", "origin must be live or backfill");
-  impactInt(raw.impact);
+  const impact = impactInt(raw.impact);
+  if (raw.impact_label !== IMPACT_LABELS[impact]) throw new DailyError("AZNEWS-IMPACT", "impact_label must match impact");
+  if (!Array.isArray(raw.impact_reasons) || raw.impact_reasons.some((item) => typeof item !== "string" || !item)) {
+    throw new DailyError("AZNEWS-IMPACT", "impact_reasons must be a list of strings");
+  }
+  const categories = validateCategories(raw.categories);
   const window = validateWindow(raw.window);
   if (raw.origin === "live" && window.week !== 0) throw new DailyError("AZNEWS-WINDOW", "live events use window.week 0");
   if (raw.origin === "backfill" && window.week < 1) throw new DailyError("AZNEWS-WINDOW", "backfill events use window.week >= 1");
-  normalizeScore(raw.score);
+  if (raw.origin === "backfill") {
+    if (!(window.start <= raw.event_date && raw.event_date < window.end)) {
+      throw new DailyError("AZNEWS-WINDOW", "backfill event_date must fall in [start, end)");
+    }
+  } else if (!(window.start <= raw.event_date && raw.event_date <= window.end)) {
+    throw new DailyError("AZNEWS-WINDOW", "live event_date must fall in [start, end]");
+  }
+  const title = capTitle(raw.title);
+  const titleNorm = String(raw.canonical_title_norm || "");
+  if (!titleNorm || titleNorm !== canonicalTitleNorm(title)) {
+    throw new DailyError("AZNEWS-EVENT", "canonical_title_norm must match the normalized title");
+  }
   const sources = Array.isArray(raw.sources) ? raw.sources : [];
   for (const source of sources) {
-    if (!source || typeof source !== "object") throw new DailyError("AZNEWS-URL", "each source must be an object");
-    if (source.url && safeHttpUrl(source.url) == null) throw new DailyError("AZNEWS-URL", "source url must be http or https");
+    if (!source || typeof source !== "object" || Array.isArray(source)) throw new DailyError("AZNEWS-URL", "each source must be an object");
+    if (source.url && (safeHttpUrl(source.url) == null || String(source.url).length > URL_MAX)) {
+      throw new DailyError("AZNEWS-URL", "source url must be http or https");
+    }
   }
-  const titleNorm = String(raw.canonical_title_norm || canonicalTitleNorm(raw.title || ""));
-  const primary = String(raw.primary_source || "");
+  const primary = String(raw.primary_source || "").trim();
+  if (!primary) throw new DailyError("AZNEWS-SOURCE", "primary_source must be a non-empty string");
+  if (primary !== (canonicalTitleNorm(primary) || primary)) {
+    throw new DailyError("AZNEWS-SOURCE", "primary_source must be a normalized outlet string");
+  }
+  if (sources.length) {
+    const outlets = new Set(sources.map((row) => canonicalTitleNorm(row.outlet) || String(row.outlet || "")).filter(Boolean));
+    if (outlets.size && !outlets.has(primary)) {
+      throw new DailyError("AZNEWS-SOURCE", "primary_source must match one of the source outlets");
+    }
+  }
+  const geo = validateGeo(raw.geo == null ? null : raw.geo);
+  if (raw.place != null && typeof raw.place !== "string") throw new DailyError("AZNEWS-ITEM", "place must be a string or null");
+  if (typeof raw.recorded_at !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(raw.recorded_at)) {
+    throw new DailyError("AZNEWS-CLOCK", "recorded_at must be RFC3339 UTC with Z");
+  }
   const expect = await mintEventId({
     event_date: raw.event_date,
     canonical_title_norm: titleNorm,
@@ -486,7 +602,45 @@ export async function validateImportedEvent(raw) {
   if (String(raw.event_id || "") !== expect) {
     throw new DailyError("AZNEWS-EVENT-ID", "event_id does not match the canonical JCS hash");
   }
-  return { ...raw, window, score: normalizeScore(raw.score) };
+  const checked = {
+    spec: DAILY_SPEC,
+    event_id: expect,
+    origin: raw.origin,
+    event_date: raw.event_date,
+    recorded_at: raw.recorded_at,
+    impact,
+    impact_label: IMPACT_LABELS[impact],
+    impact_reasons: raw.impact_reasons.slice(),
+    categories,
+    classifier_version: CLASSIFIER_VERSION,
+    window,
+    sources: sources.map((row) => ({
+      outlet: String(row.outlet || ""),
+      url: String(row.url || ""),
+      title: String(row.title || ""),
+      published: String(row.published || ""),
+    })),
+    place: raw.place == null ? null : String(raw.place),
+    geo,
+    title,
+    canonical_title_norm: titleNorm,
+    primary_source: primary,
+    score: normalizeScore(raw.score),
+  };
+  if (allowReadExtras) {
+    if (raw.kind) checked.kind = raw.kind;
+    if (Array.isArray(raw.tokens)) checked.tokens = raw.tokens.map(String);
+    if (raw.event_ts) checked.event_ts = String(raw.event_ts);
+  }
+  return checked;
+}
+
+export async function validateImportedEvent(raw) {
+  return validateCompleteEvent(raw, { importMode: true, allowReadExtras: false });
+}
+
+export async function checkedStoredEvent(raw) {
+  return validateCompleteEvent(raw, { allowReadExtras: true, importMode: false });
 }
 
 export function overlapTokens(a, b) {

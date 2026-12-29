@@ -232,6 +232,7 @@ export async function runFourdmap(op, payload, _scratch, env) {
     }
     const { aznewsCall, mapCall } = await import("../../aznews-do.js");
     const body = { ...(payload || {}) };
+    delete body.internal;
     if (!body.via) body.via = "fraggate:4dmap." + op;
     const storeOp = op === "news_daily_run" ? "news_daily_run" : "news_events_import";
     const out = await aznewsCall(env, storeOp, body);

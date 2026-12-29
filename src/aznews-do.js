@@ -133,7 +133,9 @@ export class AzNewsStore {
           const { runNewsDaily, maybeRunNewsDaily } = await import("./engines/4dmap/aznews-daily-store.js");
           const payload = body.payload || {};
           if (op === "news_daily" && payload.internal === true) return maybeRunNewsDaily(repo, { fetchImpl: typeof fetch === "function" ? fetch : null });
-          return runNewsDaily(repo, payload, { fetchImpl: typeof fetch === "function" ? fetch : null });
+          const publicPayload = { ...payload };
+          delete publicPayload.internal;
+          return runNewsDaily(repo, publicPayload, { fetchImpl: typeof fetch === "function" ? fetch : null });
         }
         if (op === "news_events_import") {
           const { importNewsEvents } = await import("./engines/4dmap/aznews-daily-store.js");

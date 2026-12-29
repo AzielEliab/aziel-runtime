@@ -24,7 +24,10 @@ import {
   linkEventToIssues,
   buildCurrentIssues,
   clusterReports,
+  EVENT_KEYS,
+  TITLE_MAX,
 } from "../src/engines/4dmap/aznews-daily.js";
+import { readFileSync } from "node:fs";
 import { runNewsDaily, readDaily, importNewsEvents } from "../src/engines/4dmap/aznews-daily-store.js";
 import { LAYER_REGISTRY } from "../src/engines/4dmap/history-mesh.js";
 import { FOURDMAP_OPS, runFourdmap } from "../src/engines/4dmap/ops.js";
@@ -227,19 +230,24 @@ const unconfirmed = await runNewsDaily(repo, { today: "2026-12-30" }, { now: Dat
 assert.equal(unconfirmed.code, "MCP-CONFIRM-REQUIRED");
 const importedRefuse = await importNewsEvents(repo, { events: [built] });
 assert.equal(importedRefuse.code, "MCP-CONFIRM-REQUIRED");
-const imported = await importNewsEvents(repo, { persist_confirmed: true, events: [built] }, { now: Date.parse("2026-12-29T12:00:00Z") });
-assert.equal(imported.ok, true);
-const badSpec = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...built, spec: "OTHER" }] });
+function publicEvent(row) {
+  const out = {};
+  for (const key of EVENT_KEYS) if (Object.hasOwn(row, key)) out[key] = row[key];
+  return out;
+}
+const imported = await importNewsEvents(repo, { persist_confirmed: true, events: [publicEvent(built)] }, { now: Date.parse("2026-12-29T12:00:00Z") });
+assert.equal(imported.ok, true, JSON.stringify(imported));
+const badSpec = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), spec: "OTHER" }] });
 assert.equal(badSpec.code, "AZNEWS-SPEC");
-const badImpact = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...built, impact: 3.5 }] });
+const badImpact = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), impact: 3.5 }] });
 assert.equal(badImpact.code, "AZNEWS-IMPACT");
-const boolImpact = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...built, impact: true }] });
+const boolImpact = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), impact: true }] });
 assert.equal(boolImpact.code, "AZNEWS-IMPACT");
-const badId = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...built, event_id: "ev-0000000000000000" }] });
+const badId = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), event_id: "ev-0000000000000000" }] });
 assert.equal(badId.code, "AZNEWS-EVENT-ID");
-const badUrl = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...built, sources: [{ outlet: "X", url: "javascript:alert(1)", title: built.title, published: built.event_date }] }] });
+const badUrl = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), sources: [{ outlet: "X", url: "javascript:alert(1)", title: built.title, published: built.event_date }] }] });
 assert.equal(badUrl.code, "AZNEWS-URL");
-const badScore = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...built, score: true }] });
+const badScore = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), score: true }] });
 assert.equal(badScore.code, "AZNEWS-SCORE");
 const badWeek = await readDaily(repo, "news_events_list", { week: "abc" });
 assert.equal(badWeek.ok, false);
@@ -333,6 +341,134 @@ for (const proto of ["constructor", "toString", "__proto__"]) {
   assert.equal(Number.isInteger(classified.impact), true);
 }
 
+const pageSrc = readFileSync(new URL("../src/aznews-page.js", import.meta.url), "utf8");
+assert.match(pageSrc, /\(e\.categories\|\|\[\]\)\.map\(esc\)\.join\(', '\)/);
+assert.match(pageSrc, /\(i\.categories\|\|\[\]\)\.map\(esc\)\.join\(', '\)/);
+assert.match(pageSrc, /esc\(e\.impact_label\)/);
+assert.match(pageSrc, /esc\(e\.event_date\)/);
+assert.match(pageSrc, /esc\(e\.title/);
+assert.match(pageSrc, /esc\(e\.event_id\)/);
+
+const xssCat = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), categories: ["<img src=x onerror=alert(1)>"] }] });
+assert.equal(xssCat.ok, false);
+assert.equal(xssCat.code, "AZNEWS-CATEGORY");
+const catNum = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), categories: 5 }] });
+assert.equal(catNum.code, "AZNEWS-CATEGORY");
+const geoBad = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), geo: "bad" }] });
+assert.equal(geoBad.code, "AZNEWS-GEO");
+const geoSvg = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), geo: { lat: "<svg onload=alert(1)>", lon: "1" } }] });
+assert.equal(geoSvg.code, "AZNEWS-GEO");
+const leakKey = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), legal_name: "x" }] });
+assert.equal(leakKey.code, "IDENTITY_LEAK");
+const leakPhrase = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), title: "Report mentions home address downtown", canonical_title_norm: canonicalTitleNorm("Report mentions home address downtown") }] });
+assert.equal(leakPhrase.code, "IDENTITY_LEAK");
+const badTitle = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), title: "Different title entirely" }] });
+assert.equal(badTitle.code, "AZNEWS-EVENT");
+const badLabel = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), impact_label: "global" }] });
+assert.equal(badLabel.code, "AZNEWS-IMPACT");
+const outDate = "2026-12-01";
+const outId = await mintEventId({ event_date: outDate, canonical_title_norm: built.canonical_title_norm, primary_source: built.primary_source });
+const outWindow = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), event_date: outDate, event_id: outId }] });
+assert.equal(outWindow.code, "AZNEWS-WINDOW");
+const extraKey = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), unexpected: true }] });
+assert.equal(extraKey.code, "AZNEWS-ITEM");
+const liveWeek = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), window: { ...built.window, week: 1 } }] });
+assert.equal(liveWeek.code, "AZNEWS-WINDOW");
+const backfillBuilt = await buildEventRow({
+  title: "Tokyo Japan earthquake damages parliament district",
+  event_date: "2026-12-22",
+  origin: "backfill",
+  week: 1,
+  anchor: "2026-12-29",
+  sources: [{ outlet: "Reuters", url: "https://example.org/backfill", title: "Tokyo Japan earthquake damages parliament district", published: "2026-12-22T12:00:00Z" }],
+  recorded_at: "2026-12-22T15:00:00Z",
+});
+assert.equal(backfillBuilt.origin, "backfill");
+assert.ok(backfillBuilt.window.week >= 1);
+const backfillWeek0 = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(backfillBuilt), window: { ...backfillBuilt.window, week: 0 } }] });
+assert.equal(backfillWeek0.code, "AZNEWS-WINDOW");
+assert.equal(canonicalTitleNorm("国会通过国家预算"), "国会通过国家预算");
+assert.equal(canonicalTitleNorm("हिन्दी समाचार"), "हिन्दी समाचार");
+assert.equal(canonicalTitleNorm("Café society election"), "café society election");
+assert.equal(canonicalTitleNorm("Parliament passes national budget"), "parliament passes national budget");
+const hindiNorm = canonicalTitleNorm("हिन्दी समाचार");
+const hindiEventId = await mintEventId({
+  event_date: "2026-12-22",
+  canonical_title_norm: hindiNorm,
+  primary_source: "reuters",
+});
+assert.match(hindiEventId, /^ev-[a-f0-9]{16}$/);
+const hindi = await buildEventRow({
+  title: "हिन्दी समाचार",
+  event_date: "2026-12-22",
+  primary_source: "reuters",
+  origin: "live",
+  sources: [{ outlet: "Reuters", url: "https://example.org/hindi", title: "हिन्दी समाचार", published: "2026-12-22T12:00:00Z" }],
+  recorded_at: "2026-12-22T15:00:00Z",
+});
+assert.equal(hindi.canonical_title_norm, "हिन्दी समाचार");
+assert.equal(hindi.event_id, hindiEventId);
+const unicode = await buildEventRow({
+  title: "国会通过国家预算",
+  event_date: "2026-12-22",
+  primary_source: "reuters",
+  origin: "live",
+  sources: [{ outlet: "Reuters", url: "https://example.org/unicode", title: "国会通过国家预算", published: "2026-12-22T12:00:00Z" }],
+  recorded_at: "2026-12-22T15:00:00Z",
+});
+assert.equal(unicode.canonical_title_norm, "国会通过国家预算");
+assert.match(unicode.event_id, /^ev-[a-f0-9]{16}$/);
+const multi = await buildEventRow({
+  title: GOLDEN_EVENT_INPUT.title,
+  event_date: GOLDEN_EVENT_INPUT.event_date,
+  primary_source: "bbc",
+  origin: "live",
+  sources: [
+    { outlet: "Reuters", url: "https://example.org/a", title: GOLDEN_EVENT_INPUT.title, published: "2026-12-22T12:00:00Z" },
+    { outlet: "BBC", url: "https://example.org/b", title: GOLDEN_EVENT_INPUT.title, published: "2026-12-22T13:00:00Z" },
+  ],
+  recorded_at: "2026-12-22T15:00:00Z",
+});
+assert.equal(multi.primary_source, "bbc");
+const listedAfter = await readDaily(repo, "news_events_list", { limit: 50 });
+assert.ok(listedAfter.events.every((e) => e.title && e.kind !== "news_hist_pin"));
+assert.equal(listedAfter.events.filter((e) => e.event_id === built.event_id).length, 1);
+const histPins = [];
+const weekStarts = (status.news_daily && status.news_daily.weeks_committed) || [];
+for (const start of weekStarts) {
+  const idx = (await repo.metaGet("news_week:" + start)) || [];
+  for (const seq of idx) {
+    const row = await repo.rowGet(seq);
+    if (row && row.kind === "news_hist_pin") histPins.push(row);
+  }
+}
+assert.ok(histPins.length >= 1, "daily backfill writes news_hist_pin rows");
+assert.equal(listedAfter.events.some((e) => histPins.some((p) => p.seq === e.seq)), false);
+const malformedRepo = memoryRepo();
+const malBatch = await openBatch(malformedRepo);
+const malRow = await malBatch.add("news_annotation", { ...publicEvent(built), categories: 5, event_id: built.event_id });
+malBatch.meta.idx_news_events = [malRow.seq];
+await malBatch.commit();
+const malformedList = await readDaily(malformedRepo, "news_events_list", { limit: 20 });
+assert.equal(malformedList.ok, true);
+assert.equal(malformedList.events.length, 0);
+const malformedRun = await runNewsDaily(malformedRepo, {
+  persist_confirmed: true,
+  today: "2026-12-29",
+  fixture: { live: [], backfill: [] },
+}, { now: Date.parse("2026-12-29T12:00:00Z"), fetchImpl: null });
+assert.equal(malformedRun.ok, true);
+const longTitle = "A".repeat(TITLE_MAX + 1);
+const tooLong = await importNewsEvents(repo, { persist_confirmed: true, events: [{ ...publicEvent(built), title: longTitle, canonical_title_norm: canonicalTitleNorm(longTitle) }] });
+assert.equal(tooLong.ok, false);
+const storeSrc = readFileSync(new URL("../src/engines/4dmap/aznews-daily-store.js", import.meta.url), "utf8");
+assert.equal(storeSrc.includes("weekIdx.slice(-500)"), false);
+assert.equal(storeSrc.includes("idx.slice(-500)"), false);
+const internalBypass = await runNewsDaily(memoryRepo(), { internal: true, today: "2026-12-29" }, { now: Date.parse("2026-12-29T12:00:00Z") });
+assert.equal(internalBypass.code, "MCP-CONFIRM-REQUIRED");
+const { aznewsPageHtml } = await import("../src/aznews-page.js");
+assert.match(aznewsPageHtml(), /\(e\.categories\|\|\[\]\)\.map\(esc\)/);
+
 console.log(JSON.stringify({
   ok: true,
   spec: DAILY_SPEC,
@@ -342,4 +478,5 @@ console.log(JSON.stringify({
   domains: PATTERN_MESH_DOMAINS,
   receipt_h: GOLDEN_RECEIPT_H,
   standalone_cross_h: STANDALONE_GOLDEN_H,
+  hindi_event_id: hindiEventId,
 }));
