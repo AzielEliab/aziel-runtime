@@ -1,5 +1,7 @@
 # aziel-runtime
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-azieleliab-aziel-runtime-a5552e43/badge.svg)](https://www.tensorblock.co/mcp/servers/github-azieleliab-aziel-runtime-a5552e43)
+
 Aziel Runtime starts at Softwares, FragGate, and the library. Softwares picks a slug. FragGate is the single exec door. library_lookup searches library papers and cites. Install on Glama, then call Softwares, pick a slug, and fraggate_call. 40+ research tools run through that one door. Every call can leave a receipt.
 
 ## Install (remote first)
