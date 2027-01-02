@@ -5782,6 +5782,8 @@ async function handleRequest(request, env, ctx) {
         "/v1/memory/resolve": "resolve",
         "/v1/memory/calibrate": "calibrate",
         "/v1/memory/recall": "recall",
+        "/v1/memory/supersede": "supersede",
+        "/v1/memory/consolidate": "consolidate",
         "/v1/memory/rebuild-index": "rebuild-index",
       };
       if (memPost[memPath] && request.method === "POST") {
@@ -5790,6 +5792,7 @@ async function handleRequest(request, env, ctx) {
           "/v1/memory/resolve": "memory_resolve",
           "/v1/memory/calibrate": "memory_calibrate",
           "/v1/memory/recall": "memory_recall",
+          "/v1/memory/supersede": "memory_observe",
         }[memPath];
         const skipMem = memPath === "/v1/memory/observe" && (await import("./production.js")).scopeMutantSkips("memory-observe");
         if (!skipMem && memTool) {
@@ -5844,7 +5847,7 @@ async function handleRequest(request, env, ctx) {
         }
         const registry = registryFor(PRODUCTS);
         const fgArgs = { slug: "memory", name: "memory", op: memPost[memPath], payload };
-        const sideTool = { observe: "memory_observe", resolve: "memory_resolve", calibrate: "memory_calibrate", "rebuild-index": "memory_rebuild_index" }[memPost[memPath]];
+        const sideTool = { observe: "memory_observe", resolve: "memory_resolve", calibrate: "memory_calibrate", supersede: "memory_supersede", "rebuild-index": "memory_rebuild_index" }[memPost[memPath]];
         let envelope;
         if (sideTool) {
           const shot = await dispatchSideEffect(
@@ -5874,6 +5877,28 @@ async function handleRequest(request, env, ctx) {
         request,
         json(out.body, out.status, authorityLinkHeaders(origin, url.pathname)),
       );
+    }
+
+    if (routePath(url.pathname) === "/v1/provenance/lookup" || routePath(url.pathname) === "/v1/provenance/receipts" || routePath(url.pathname).startsWith("/v1/provenance/")) {
+      let payload = {};
+      if (request.method === "POST") {
+        try {
+          payload = await request.json();
+        } catch {
+          payload = {};
+        }
+      } else {
+        payload = Object.fromEntries(url.searchParams.entries());
+      }
+      if (routePath(url.pathname) === "/v1/provenance/receipts" && request.method === "POST") {
+        const safeguard = evaluateMutateSafeguard("memory_observe", payload);
+        if (safeguard.gated) {
+          return asHead(request, json({ ...safeguard.envelope, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)));
+        }
+      }
+      const { dispatchProvenanceHttp } = await import("./provenance-soft-bind.js");
+      const out = await dispatchProvenanceHttp(request.method, url.pathname, payload);
+      return asHead(request, json(out.body, out.status, authorityLinkHeaders(origin, url.pathname)));
     }
 
     if (url.pathname === "/v1/azpipe/arch" || url.pathname === "/v1/azpipe" || url.pathname.startsWith("/v1/azpipe/")) {

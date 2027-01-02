@@ -1122,6 +1122,11 @@ export async function callFraggateTool(name, args, products, bySlug, env, reques
     const body = await runMemoryMcp(name, args, env);
     return wrapMemoryDisplay(name, body);
   }
+  if (name === "provenance_lookup") {
+    const { provenanceLookup } = await import("./provenance-soft-bind.js");
+    const body = await provenanceLookup(args);
+    return wrapFraggateEnvelope(name, body, { name: "Provenance lookup", slug: "provenance" }, "lookup");
+  }
   return null;
 }
 

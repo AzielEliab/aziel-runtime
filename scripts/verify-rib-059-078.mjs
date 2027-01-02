@@ -469,4 +469,46 @@ async function fresh() {
   n++;
 }
 
+// RIB-078 regression: the very next MCP call after back-channel logout is SESSION_REVOKED
+// with a verifiable sealed refusal receipt.
+{
+  resetDelegatedSidState();
+  const handler = (await import("../src/index.js")).default.fetch;
+  const store = memoryDelegatedSidStore();
+  bindDelegatedSidStore(store);
+  const env = {
+    SESSION: memorySessionNamespace({}),
+    CHAINLOCK: memoryChainWriterNamespace({}),
+    RUNTIME_TOKEN: SECRET,
+    __delegated_sid_store: store,
+  };
+  env.SESSION = memorySessionNamespace(env);
+  const sid = "rib078next1";
+  const token = await mintDelegatedToken({ sid, agent_id: "agent.next" }, SECRET);
+  const call = async () => {
+    const res = await handler(new Request("https://aziel-runtime.example/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-Aziel-Delegated-Token": token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "fraggate_list", arguments: {} } }),
+    }), env);
+    return res.json();
+  };
+  const sc = (r) => r.result.structuredContent || JSON.parse(r.result.content[0].text);
+  const before = sc(await call());
+  assert.notEqual(before.code, SESSION_REVOKED);
+  const logged = await backchannelLogout({ session_id: sid, reason: "backchannel_logout", at: T, env });
+  assert.equal(logged.ok, true);
+  const next = sc(await call());
+  assert.equal(next.code, SESSION_REVOKED);
+  assert.equal(next.executed, false);
+  assert.ok(next.refusal_receipt, "sealed refusal receipt missing");
+  assert.equal(next.refusal_receipt.sealed, true);
+  const refusalHash = next.refusal_receipt.hash || next.refusal_receipt.h;
+  assert.equal(typeof refusalHash, "string");
+  assert.match(refusalHash, /^[a-f0-9]{64}$/);
+  const { verifyRevocationLog } = await import("../src/delegated-sid.js");
+  assert.equal((await verifyRevocationLog()).ok, true);
+  n++;
+}
+
 console.log(`verify-rib-059-078: ${n} checks ok (RIB-059 + RIB-078; hash-linked; not LIVE)`);

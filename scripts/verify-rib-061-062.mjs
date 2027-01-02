@@ -245,4 +245,47 @@ async function fresh() {
   n++;
 }
 
+// #428 P2-1: unwired witness + caps + sync cadence. Exec 2+ must not fail CAP-LOG-CORRUPT.
+{
+  const { resetAnchorTierState } = await import("../src/anchor-tier.js");
+  resetAnchorTierState();
+  const s = await fresh();
+  await applyPolicy(s, { write_ahead_limit: { key: "send", limit: 8, windowMs: 60_000, cooldownMs: 0 }, anchor_cadence: true }, T);
+  for (let i = 0; i < 3; i++) {
+    const r = await exec(s, { op: "fold-append", payload: { note: "p2-sync-" + i } });
+    assert.equal(r.event, "exec");
+    const rebuilt = await rebuildCapsFromLog(s, { now: Date.parse(T) });
+    assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt));
+  }
+  const v = await verifyChainStrict(s.receipts);
+  assert.equal(v.errors.some((e) => e.error === "SYNC-ANCHOR-PENDING"), true);
+  n++;
+}
+
+// #428 P2-2: capped sync-tier call with 2 free slots fails receipt_cap and leaves no orphan intent.
+{
+  const { resetAnchorTierState } = await import("../src/anchor-tier.js");
+  const { RECEIPT_CAP } = await import("../src/production.js");
+  resetAnchorTierState();
+  const s = await fresh();
+  await applyPolicy(s, { write_ahead_limit: { key: "p2", limit: 40, windowMs: 60_000, cooldownMs: 0 }, anchor_cadence: true }, T);
+  while (s.receipts.length < RECEIPT_CAP - 2 - 2) {
+    await appendReceipt(s, "note", { fill: s.receipts.length }, T);
+  }
+  assert.equal(s.receipts.length, 60);
+  const before = s.receipts.length;
+  let blocked = null;
+  try {
+    await recordIntent(s, { slug: "foldlock", op: "fold-append", payload: { note: "boundary" }, payloadText: "{\"note\":\"boundary\"}" }, T);
+  } catch (err) {
+    blocked = err;
+  }
+  assert.ok(blocked, "boundary must fail closed");
+  assert.equal(blocked.code, "receipt_cap");
+  assert.equal(s.receipts.length, before);
+  assert.equal(s.receipts.some((r) => r.event === "intent" && r.payload && r.payload.op === "fold-append" && r.payload.slug === "foldlock" && String(r.payload.intent_id || "").includes("boundary")), false);
+  assert.equal(s.receipts.filter((r) => r.event === "intent").length, 0);
+  n++;
+}
+
 console.log(`verify-rib-061-062: ${n} checks ok (RIB-061 + RIB-062; hash-linked; not LIVE)`);

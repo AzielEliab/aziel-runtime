@@ -1,0 +1,114 @@
+/**
+ * RIB-083 — RFC 3161 tokens on RIB-077 async Merkle checkpoint roots,
+ * included in the RIB-068 offline proof bundle.
+ *
+ * leaf -> Merkle path -> root -> RFC 3161 messageImprint == root.
+ * TSA outage records tsa_status pending and never blocks writes.
+ *
+ * Receipts are hash-linked, sealed, and tamper-evident. Not LIVE.
+ * Author: Aziel Eliab. Identity is Aziel Eliab only.
+ */
+
+import { canonicalize, sha256Hex } from "./session-core.js";
+import { ANCHOR_TIER_SPEC, merkleRootOf } from "./anchor-tier.js";
+import {
+  RFC3161_SPEC,
+  stampCheckpointRoot,
+  verifyRfc3161Imprint,
+} from "./rfc3161.js";
+
+export const CHECKPOINT_TSA_SPEC = RFC3161_SPEC;
+export const CHECKPOINT_PROOF_SPEC = "AZRT-CHECKPOINT-PROOF-1.0";
+
+const HEX64 = /^[a-f0-9]{64}$/;
+
+export async function merklePathOf(hashes, index) {
+  const leaves = [];
+  for (const h of hashes || []) {
+    if (typeof h !== "string" || !HEX64.test(h)) return null;
+    leaves.push(h);
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= leaves.length) return null;
+  const path = [];
+  let level = leaves.slice();
+  let idx = index;
+  while (level.length > 1) {
+    const sibling = idx % 2 === 0 ? (level[idx + 1] || level[idx]) : level[idx - 1];
+    path.push({ side: idx % 2 === 0 ? "right" : "left", hash: sibling });
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) {
+      const left = level[i];
+      const right = level[i + 1] || left;
+      next.push(await sha256Hex(canonicalize({ spec: ANCHOR_TIER_SPEC, left, right })));
+    }
+    level = next;
+    idx = Math.floor(idx / 2);
+  }
+  return { leaf: leaves[index], path, root: level[0] || (await merkleRootOf(leaves)) };
+}
+
+export async function attachCheckpointTsa(checkpoint, opts = {}) {
+  return stampCheckpointRoot(checkpoint, opts);
+}
+
+export async function buildCheckpointProof({ hashes, index = 0, checkpoint = null } = {}) {
+  const leaves = Array.isArray(hashes) ? hashes : (checkpoint && checkpoint.hashes) || [];
+  const walked = await merklePathOf(leaves, index);
+  if (!walked) return { ok: false, code: "CHECKPOINT-PROOF-LEAF" };
+  const root = (checkpoint && checkpoint.merkle_root) || walked.root;
+  return {
+    ok: true,
+    spec: CHECKPOINT_PROOF_SPEC,
+    live: false,
+    leaf: walked.leaf,
+    index,
+    merkle_path: walked.path,
+    merkle_root: root,
+    hashes: leaves.slice(),
+    rfc3161: checkpoint && checkpoint.rfc3161 ? checkpoint.rfc3161 : null,
+    tsa_status: checkpoint && checkpoint.tsa_status ? checkpoint.tsa_status : (checkpoint && checkpoint.rfc3161 && checkpoint.rfc3161.tsa_status) || null,
+  };
+}
+
+async function walkPath(leaf, path) {
+  let acc = leaf;
+  let idx = 0;
+  // Reconstruct using the same pairing as merklePathOf: side tells where the sibling sat.
+  // We recompute from recorded sides.
+  for (const step of path || []) {
+    if (!step || !HEX64.test(step.hash)) return null;
+    const left = step.side === "left" ? step.hash : acc;
+    const right = step.side === "right" ? step.hash : acc;
+    acc = await sha256Hex(canonicalize({ spec: ANCHOR_TIER_SPEC, left, right }));
+    idx += 1;
+  }
+  return acc;
+}
+
+export async function verifyCheckpointProof(bundle) {
+  const errors = [];
+  if (!bundle || typeof bundle !== "object") return { ok: false, errors: ["bundle_missing"] };
+  if (!HEX64.test(String(bundle.leaf || ""))) errors.push("leaf_invalid");
+  if (!HEX64.test(String(bundle.merkle_root || ""))) errors.push("root_invalid");
+  const leaves = Array.isArray(bundle.hashes) ? bundle.hashes : [];
+  if (leaves.length) {
+    let want;
+    try {
+      want = await merkleRootOf(leaves);
+    } catch {
+      want = null;
+    }
+    if (!want || want !== bundle.merkle_root) errors.push("root_mismatch");
+    if (Number.isInteger(bundle.index) && leaves[bundle.index] !== bundle.leaf) errors.push("leaf_mismatch");
+  }
+  const walked = await walkPath(bundle.leaf, bundle.merkle_path || []);
+  if (!walked || walked !== bundle.merkle_root) errors.push("path_mismatch");
+  if (bundle.rfc3161 && bundle.rfc3161.tsa_status === "stamped") {
+    const tsa = await verifyRfc3161Imprint(bundle.merkle_root, bundle.rfc3161);
+    if (!tsa.ok) errors.push(tsa.code || "tsa_invalid");
+  } else if (bundle.rfc3161 && (bundle.rfc3161.der_b64 || bundle.rfc3161.token_b64)) {
+    const tsa = await verifyRfc3161Imprint(bundle.merkle_root, bundle.rfc3161);
+    if (!tsa.ok) errors.push(tsa.code || "tsa_invalid");
+  }
+  return { ok: errors.length === 0, errors, live: false, spec: CHECKPOINT_PROOF_SPEC };
+}
