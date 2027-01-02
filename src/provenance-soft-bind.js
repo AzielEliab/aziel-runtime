@@ -10,6 +10,7 @@
  * Author: Aziel Eliab. Identity is Aziel Eliab only.
  */
 
+import { isTruthyFlag } from "./mcp-safeguard.js";
 import { canonicalize, sha256Hex, ZERO_HASH } from "./session-core.js";
 import {
   DEFAULT_SOFT_BIND_THRESHOLD,
@@ -28,8 +29,35 @@ export const SOFT_BIND_LIVE = PERCEPTUAL_LIVE;
 export const SOFT_BIND_KIND = "aziel-runtime.provenance-receipt";
 
 const HEX64 = /^[a-f0-9]{64}$/;
+export const PROVENANCE_BYTES_CAP = 512 * 1024;
 
 let receipts = [];
+
+function provenanceUrlOk(url) {
+  if (url == null || url === "") return true;
+  const s = String(url).trim();
+  if (!s) return true;
+  if (s.startsWith("/") && !s.startsWith("//") && !s.toLowerCase().startsWith("/\\")) return true;
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function decodeB64(b64) {
+  const raw = String(b64 || "").replace(/\s+/g, "");
+  if (!raw) return null;
+  try {
+    const bin = atob(raw);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 export function resetProvenanceSoftBindForTests() {
   receipts = [];
@@ -72,21 +100,59 @@ export async function verifyProvenanceChain(rows = receipts) {
 export async function registerProvenanceReceipt(input = {}) {
   const src = input && typeof input === "object" ? input : {};
   let sha256 = typeof src.sha256 === "string" ? src.sha256.trim().toLowerCase() : "";
+  if (src.perceptual_fingerprint != null && !normalizeFingerprint(src.perceptual_fingerprint)) {
+    return { ok: false, status: 400, code: "PROVENANCE-FINGERPRINT-INVALID", message: "perceptual_fingerprint is malformed. Nothing was written.", written: false };
+  }
   let fingerprint = normalizeFingerprint(src.perceptual_fingerprint);
+  let suppliedBytes = null;
   if (src.bytes_b64) {
-    const fp = await fingerprintFromB64(src.bytes_b64);
-    if (!sha256) sha256 = fp.sha256;
-    if (!fingerprint) fingerprint = fp.perceptual_fingerprint;
+    suppliedBytes = decodeB64(src.bytes_b64);
+    if (!suppliedBytes) {
+      return { ok: false, status: 400, code: "PROVENANCE-BYTES-INVALID", message: "bytes_b64 could not be decoded. Nothing was written.", written: false };
+    }
   } else if (src.bytes) {
-    const fp = await fingerprintFromBytes(src.bytes);
+    suppliedBytes = src.bytes instanceof Uint8Array ? src.bytes : new Uint8Array(src.bytes);
+  }
+  if (suppliedBytes && suppliedBytes.length > PROVENANCE_BYTES_CAP) {
+    return { ok: false, status: 400, code: "PROVENANCE-BYTES-TOO-LARGE", message: `bytes exceed ${PROVENANCE_BYTES_CAP} bytes. Nothing was written.`, written: false };
+  }
+  if (suppliedBytes) {
+    const fp = await fingerprintFromBytes(suppliedBytes);
+    if (sha256 && sha256 !== fp.sha256) {
+      return { ok: false, status: 400, code: "PROVENANCE-SHA256-MISMATCH", message: "supplied sha256 does not match the supplied bytes. Nothing was written.", written: false };
+    }
     if (!sha256) sha256 = fp.sha256;
     if (!fingerprint) fingerprint = fp.perceptual_fingerprint;
   }
   if (!HEX64.test(sha256)) {
-    return { ok: false, code: "PROVENANCE-SHA256-REQUIRED", message: "sha256 (64 hex) is required. Nothing was written.", written: false };
+    return { ok: false, status: 400, code: "PROVENANCE-SHA256-REQUIRED", message: "sha256 (64 hex) is required. Nothing was written.", written: false };
+  }
+  if (src.provenance_url != null && src.provenance_url !== "" && !provenanceUrlOk(src.provenance_url)) {
+    return { ok: false, status: 400, code: "PROVENANCE-URL-INVALID", message: "provenance_url must be http(s) or a local path. Nothing was written.", written: false };
+  }
+  const receipt_id = src.receipt_id || `prv_${sha256.slice(0, 16)}`;
+  if (receipts.some((row) => row.receipt_id === receipt_id)) {
+    return { ok: false, status: 409, code: "PROVENANCE-RECEIPT-DUPLICATE", message: "receipt_id is already registered. Nothing was written.", written: false };
+  }
+  const preview = {
+    receipt_id,
+    sha256,
+    perceptual_fingerprint: fingerprint,
+    creator_attribution: src.creator_attribution ? String(src.creator_attribution).slice(0, 160) : "Aziel Eliab",
+    provenance_url: src.provenance_url ? String(src.provenance_url).slice(0, 240) : `/v1/provenance/receipts/${receipt_id}`,
+  };
+  if (isTruthyFlag(src.dry_run)) {
+    return {
+      ok: true,
+      dry_run: true,
+      written: false,
+      mutated: false,
+      preview,
+      live: false,
+      spec: SOFT_BIND_SPEC,
+    };
   }
   const prev = receipts.length ? receipts[receipts.length - 1].hash : ZERO_HASH;
-  const receipt_id = src.receipt_id || `prv_${sha256.slice(0, 16)}`;
   const unsigned = {
     kind: SOFT_BIND_KIND,
     spec: SOFT_BIND_SPEC,
@@ -95,8 +161,8 @@ export async function registerProvenanceReceipt(input = {}) {
     receipt_id,
     sha256,
     perceptual_fingerprint: fingerprint,
-    creator_attribution: src.creator_attribution ? String(src.creator_attribution).slice(0, 160) : "Aziel Eliab",
-    provenance_url: src.provenance_url ? String(src.provenance_url).slice(0, 240) : `/v1/provenance/receipts/${receipt_id}`,
+    creator_attribution: preview.creator_attribution,
+    provenance_url: preview.provenance_url,
     author: "Aziel Eliab",
     identity: "Aziel Eliab",
     live: false,
@@ -233,7 +299,8 @@ export async function dispatchProvenanceHttp(method, pathname, payload) {
   }
   if (path === "/v1/provenance/receipts" && m === "POST") {
     const body = await registerProvenanceReceipt(payload || {});
-    return { status: body.ok === false ? 400 : 200, body };
+    const status = body.ok === false ? (body.status || 400) : 200;
+    return { status, body };
   }
   if (path === "/v1/provenance/receipts" && (m === "GET" || m === "HEAD")) {
     const chain = await verifyProvenanceChain(receipts);

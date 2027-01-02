@@ -16,6 +16,7 @@ import { merkleRootOf, resetAnchorTierState, sessionMerkleCheckpoint } from "../
 import { attachCheckpointTsa, buildCheckpointProof, verifyCheckpointProof } from "../src/checkpoint-tsa.js";
 import {
   encodeMockTimeStampToken,
+  parseTimeStampToken,
   resetTsaState,
   setTsaEnabled,
   setTsaFetcher,
@@ -118,7 +119,94 @@ setTsaFetcher(async (_url, _req, root) => encodeMockTimeStampToken(root));
   for (let i = 0; i < token.length; i++) b64 += String.fromCharCode(token[i]);
   badRoot.rfc3161 = { ...proof.rfc3161, der_b64: btoa(b64), tsa_status: "stamped" };
   assert.equal((await verifyCheckpointProof(badRoot)).ok, false);
-  assert.equal((await verifyCheckpointProof(imprintTamper)).ok || imprintTamper.rfc3161.imprint_hex !== proof.merkle_root, true);
+  assert.equal((await verifyCheckpointProof(imprintTamper)).ok, false);
+  n++;
+}
+
+// Round 2: policy.rfc3161 stamps with injected fetcher; hermetic no-fetcher records pending.
+{
+  resetTsaState();
+  setTsaFetcher(async (_url, _req, root) => encodeMockTimeStampToken(root));
+  const s = await freshCadence();
+  await exec(s, "health");
+  const closed = await applyClose(s, T, {});
+  assert.equal(closed.receipt.merkle_checkpoint.tsa_status, "stamped");
+  assert.ok(closed.receipt.merkle_checkpoint.rfc3161 && closed.receipt.merkle_checkpoint.rfc3161.der_b64);
+  n++;
+}
+
+{
+  resetTsaState();
+  const prev = process.env.AZIEL_HERMETIC;
+  process.env.AZIEL_HERMETIC = "1";
+  const s = await freshCadence();
+  await exec(s, "health");
+  const closed = await applyClose(s, T, {});
+  assert.equal(closed.receipt.merkle_checkpoint.tsa_status, "pending");
+  assert.equal(closed.receipt.merkle_checkpoint.rfc3161.tsa_status, "pending");
+  if (prev == null) delete process.env.AZIEL_HERMETIC;
+  else process.env.AZIEL_HERMETIC = prev;
+  n++;
+}
+
+// Parser rejects rejected PKIStatus, handmade blobs, and trailing garbage.
+{
+  const { parseTimeStampToken } = await import("../src/rfc3161.js");
+  const root = "ab".repeat(32);
+  const good = encodeMockTimeStampToken(root);
+  assert.equal(parseTimeStampToken(good).ok, true);
+  assert.equal(parseTimeStampToken(good).signature_verified, false);
+  const rejected = encodeMockTimeStampToken(root, { status: 2 });
+  assert.equal(parseTimeStampToken(rejected).ok, false);
+  assert.equal(parseTimeStampToken(rejected).code, "TSA-PKI-STATUS");
+  const handmade = new Uint8Array(52);
+  handmade[0] = 0x30;
+  handmade[1] = 0x32;
+  assert.equal(parseTimeStampToken(handmade).ok, false);
+  const trailing = new Uint8Array(good.length + 3);
+  trailing.set(good, 0);
+  trailing[good.length] = 0xff;
+  assert.equal(parseTimeStampToken(trailing).ok, false);
+  n++;
+}
+
+// Proof bundle fail-closed cases.
+{
+  resetTsaState();
+  setTsaFetcher(async (_url, _req, root) => encodeMockTimeStampToken(root));
+  const s = await freshCadence();
+  await exec(s, "health");
+  const closed = await applyClose(s, T, {});
+  const checkpoint = closed.receipt.merkle_checkpoint;
+  const proof = await buildCheckpointProof({ hashes: checkpoint.hashes, index: 0, checkpoint });
+  const { verifyBoundCheckpointTsa } = await import("../src/checkpoint-tsa.js");
+  const base = {
+    record: closed.receipt,
+    checkpoint_root: checkpoint.merkle_root,
+    checkpoint_proof: proof,
+    rfc3161: checkpoint.rfc3161,
+  };
+  assert.equal((await verifyBoundCheckpointTsa(base)).ok, true);
+
+  const pendingProof = { ...proof, tsa_status: "pending", rfc3161: { tsa_status: "pending", der_b64: null, imprint_hex: checkpoint.merkle_root } };
+  assert.equal((await verifyBoundCheckpointTsa({ ...base, checkpoint_proof: pendingProof, rfc3161: pendingProof.rfc3161 })).ok, false);
+
+  const noToken = { ...proof, tsa_status: "stamped", rfc3161: { tsa_status: "stamped", der_b64: null, imprint_hex: checkpoint.merkle_root } };
+  assert.equal((await verifyBoundCheckpointTsa({ ...base, checkpoint_proof: noToken, rfc3161: noToken.rfc3161 })).ok, false);
+
+  const other = encodeMockTimeStampToken("cd".repeat(32));
+  let otherB64 = "";
+  for (let i = 0; i < other.length; i++) otherB64 += String.fromCharCode(other[i]);
+  const unrelated = { ...proof, rfc3161: { ...proof.rfc3161, der_b64: btoa(otherB64), tsa_status: "stamped" } };
+  assert.equal((await verifyBoundCheckpointTsa({ ...base, checkpoint_proof: unrelated, rfc3161: unrelated.rfc3161 })).ok, false);
+
+  const foreign = { ...proof, merkle_root: "11".repeat(32) };
+  assert.equal((await verifyBoundCheckpointTsa({ ...base, checkpoint_proof: foreign })).ok, false);
+
+  const swapped = { ...base, rfc3161: { ...checkpoint.rfc3161, imprint_hex: "22".repeat(32) } };
+  assert.equal((await verifyBoundCheckpointTsa(swapped)).ok, false);
+
+  assert.equal((await verifyBoundCheckpointTsa({ rfc3161: checkpoint.rfc3161, checkpoint_root: checkpoint.merkle_root })).ok, false);
   n++;
 }
 

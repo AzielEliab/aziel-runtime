@@ -103,12 +103,60 @@ export async function verifyCheckpointProof(bundle) {
   }
   const walked = await walkPath(bundle.leaf, bundle.merkle_path || []);
   if (!walked || walked !== bundle.merkle_root) errors.push("path_mismatch");
-  if (bundle.rfc3161 && bundle.rfc3161.tsa_status === "stamped") {
-    const tsa = await verifyRfc3161Imprint(bundle.merkle_root, bundle.rfc3161);
-    if (!tsa.ok) errors.push(tsa.code || "tsa_invalid");
-  } else if (bundle.rfc3161 && (bundle.rfc3161.der_b64 || bundle.rfc3161.token_b64)) {
-    const tsa = await verifyRfc3161Imprint(bundle.merkle_root, bundle.rfc3161);
-    if (!tsa.ok) errors.push(tsa.code || "tsa_invalid");
+  const status = bundle.tsa_status || (bundle.rfc3161 && bundle.rfc3161.tsa_status) || null;
+  if (status === "pending") {
+    errors.push("tsa_pending");
+  } else if (status === "stamped" || (bundle.rfc3161 && (bundle.rfc3161.der_b64 || bundle.rfc3161.token_b64))) {
+    if (!bundle.rfc3161 || !(bundle.rfc3161.der_b64 || bundle.rfc3161.der_hex || bundle.rfc3161.token_b64)) {
+      errors.push("tsa_token_missing");
+    } else {
+      const tsa = await verifyRfc3161Imprint(bundle.merkle_root, bundle.rfc3161);
+      if (!tsa.ok) errors.push(tsa.code || "tsa_invalid");
+    }
+  } else if (bundle.rfc3161) {
+    errors.push("tsa_token_missing");
   }
-  return { ok: errors.length === 0, errors, live: false, spec: CHECKPOINT_PROOF_SPEC };
+  return { ok: errors.length === 0, errors, live: false, spec: CHECKPOINT_PROOF_SPEC, signature_verified: false };
+}
+
+function rfc3161Equal(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return String(a.tsa_status || "") === String(b.tsa_status || "")
+    && String(a.der_b64 || "") === String(b.der_b64 || "")
+    && String(a.imprint_hex || "") === String(b.imprint_hex || "");
+}
+
+export async function verifyBoundCheckpointTsa(bundle) {
+  if (!bundle || typeof bundle !== "object") return { ok: false, reason: "bundle missing" };
+  if (!bundle.checkpoint_proof) return { ok: false, reason: "checkpoint_proof is required when rfc3161 is present" };
+  const closeRoot = bundle.checkpoint_root
+    || (bundle.record && bundle.record.merkle_checkpoint && bundle.record.merkle_checkpoint.merkle_root)
+    || null;
+  if (!closeRoot) return { ok: false, reason: "close receipt merkle_checkpoint root is missing" };
+  if (bundle.checkpoint_proof.merkle_root !== closeRoot) {
+    return { ok: false, reason: "checkpoint_proof.merkle_root does not match the close receipt merkle_checkpoint root" };
+  }
+  if (bundle.record && bundle.record.event === "close") {
+    const recRoot = bundle.record.merkle_checkpoint && bundle.record.merkle_checkpoint.merkle_root;
+    if (!recRoot || recRoot !== bundle.checkpoint_proof.merkle_root) {
+      return { ok: false, reason: "checkpoint_proof.merkle_root does not match the close receipt merkle_checkpoint root" };
+    }
+  }
+  if (bundle.rfc3161 && !rfc3161Equal(bundle.rfc3161, bundle.checkpoint_proof.rfc3161)) {
+    return { ok: false, reason: "top-level rfc3161 disagrees with checkpoint_proof" };
+  }
+  const status = bundle.checkpoint_proof.tsa_status
+    || (bundle.checkpoint_proof.rfc3161 && bundle.checkpoint_proof.rfc3161.tsa_status)
+    || (bundle.rfc3161 && bundle.rfc3161.tsa_status)
+    || null;
+  if (status === "pending") {
+    return { ok: false, reason: "tsa_status is pending; checkpoint is not timestamped", pending: true };
+  }
+  if (status !== "stamped") {
+    return { ok: false, reason: "tsa_status is not stamped" };
+  }
+  const checked = await verifyCheckpointProof(bundle.checkpoint_proof);
+  if (!checked.ok) return { ok: false, reason: "checkpoint Merkle path or RFC 3161 imprint failed", errors: checked.errors };
+  return { ok: true, reason: "RFC 3161 imprint matches the checkpoint root", signature_verified: false };
 }

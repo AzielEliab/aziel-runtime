@@ -134,7 +134,7 @@ function generalizedTime(iso) {
 }
 
 /** Deterministic mock token for hermetic tests. Structure is RFC 3161-shaped. */
-export function encodeMockTimeStampToken(rootHex, { genTime = "2026-12-22T00:00:00Z" } = {}) {
+export function encodeMockTimeStampToken(rootHex, { genTime = "2026-12-22T00:00:00Z", status = 0 } = {}) {
   const hash = hexToBytes(rootHex);
   if (!hash) return null;
   const alg = derSeq([derOidRaw(SHA256_OID), derTlv(0x05, new Uint8Array(0))]);
@@ -149,8 +149,8 @@ export function encodeMockTimeStampToken(rootHex, { genTime = "2026-12-22T00:00:
   const encap = derSeq([derOidRaw(TST_OID), derTlv(0xa0, derOctet(tstInfo))]);
   const signed = derSeq([derInt(3), derTlv(0x31, new Uint8Array(0)), encap, derTlv(0x31, new Uint8Array(0))]);
   const token = derSeq([derOidRaw(SIGNED_DATA_OID), derTlv(0xa0, signed)]);
-  const status = derSeq([derInt(0)]);
-  return derSeq([status, token]);
+  const statusInfo = derSeq([derInt(status)]);
+  return derSeq([statusInfo, token]);
 }
 
 function readLen(buf, off) {
@@ -175,52 +175,117 @@ function readTlv(buf, off) {
   return { tag, start, end, body: buf.subarray(start, end), next: end };
 }
 
-function findSha256Imprint(buf) {
-  const oid = SHA256_OID;
-  for (let i = 0; i + oid.length + 2 < buf.length; i++) {
-    let match = true;
-    for (let j = 0; j < oid.length; j++) {
-      if (buf[i + j] !== oid[j]) {
-        match = false;
-        break;
-      }
-    }
-    if (!match) continue;
-    for (let k = i + oid.length; k + 34 <= buf.length && k < i + oid.length + 16; k++) {
-      if (buf[k] === 0x04 && buf[k + 1] === 0x20) {
-        return bytesToHex(buf.subarray(k + 2, k + 34));
-      }
-    }
+function childrenOf(tlv) {
+  if (!tlv || !tlv.body) return null;
+  const out = [];
+  let off = 0;
+  while (off < tlv.body.length) {
+    const child = readTlv(tlv.body, off);
+    if (!child) return null;
+    out.push(child);
+    off = child.next;
   }
-  return null;
+  return out;
 }
 
-function findGenTime(buf) {
-  for (let i = 0; i + 16 < buf.length; i++) {
-    if (buf[i] !== 0x18) continue;
-    const lr = readLen(buf, i + 1);
-    if (!lr || lr.len < 13 || lr.len > 20) continue;
-    const text = new TextDecoder().decode(buf.subarray(lr.next, lr.next + lr.len));
-    if (/^\d{14}Z$/.test(text)) {
-      return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}Z`;
-    }
-  }
-  return null;
+function oidEquals(tlv, oidTlv) {
+  if (!tlv || tlv.tag !== 0x06 || !oidTlv || oidTlv[0] !== 0x06) return false;
+  const oidBody = oidTlv.subarray(2);
+  if (tlv.body.length !== oidBody.length) return false;
+  for (let i = 0; i < oidBody.length; i++) if (tlv.body[i] !== oidBody[i]) return false;
+  return true;
+}
+
+function intValue(tlv) {
+  if (!tlv || tlv.tag !== 0x02 || tlv.body.length < 1 || tlv.body.length > 4) return null;
+  let n = 0;
+  for (let i = 0; i < tlv.body.length; i++) n = (n << 8) | tlv.body[i];
+  return n;
+}
+
+function genTimeOf(tlv) {
+  if (!tlv || tlv.tag !== 0x18) return null;
+  const text = new TextDecoder().decode(tlv.body);
+  if (!/^\d{14}Z$/.test(text)) return null;
+  return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}Z`;
+}
+
+function parseTstInfo(bytes) {
+  const top = readTlv(bytes, 0);
+  if (!top || top.tag !== 0x30 || top.next !== bytes.length) return { ok: false, code: "TSA-TSTINFO-MALFORMED" };
+  const kids = childrenOf(top);
+  if (!kids || kids.length < 5) return { ok: false, code: "TSA-TSTINFO-MALFORMED" };
+  const imprint = kids[2];
+  if (!imprint || imprint.tag !== 0x30) return { ok: false, code: "TSA-IMPRINT-MISSING" };
+  const parts = childrenOf(imprint);
+  if (!parts || parts.length < 2) return { ok: false, code: "TSA-IMPRINT-MISSING" };
+  const alg = childrenOf(parts[0]);
+  if (!alg || !oidEquals(alg[0], SHA256_OID)) return { ok: false, code: "TSA-IMPRINT-ALG" };
+  if (!parts[1] || parts[1].tag !== 0x04 || parts[1].body.length !== 32) return { ok: false, code: "TSA-IMPRINT-MISSING" };
+  return {
+    ok: true,
+    imprint_alg: "sha256",
+    imprint_hex: bytesToHex(parts[1].body),
+    gen_time: genTimeOf(kids[4]),
+  };
+}
+
+function parseSignedDataToken(tokenTlv) {
+  if (!tokenTlv || tokenTlv.tag !== 0x30) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
+  const kids = childrenOf(tokenTlv);
+  if (!kids || kids.length < 2 || !oidEquals(kids[0], SIGNED_DATA_OID)) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
+  if (kids[1].tag !== 0xa0) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
+  const signedWrap = readTlv(kids[1].body, 0);
+  if (!signedWrap || signedWrap.tag !== 0x30 || signedWrap.next !== kids[1].body.length) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
+  const signed = childrenOf(signedWrap);
+  if (!signed || signed.length < 3) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
+  const encap = signed[2];
+  if (!encap || encap.tag !== 0x30) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
+  const encapKids = childrenOf(encap);
+  if (!encapKids || encapKids.length < 2 || !oidEquals(encapKids[0], TST_OID)) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
+  if (encapKids[1].tag !== 0xa0) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
+  const octet = readTlv(encapKids[1].body, 0);
+  if (!octet || octet.tag !== 0x04 || octet.next !== encapKids[1].body.length) return { ok: false, code: "TSA-TSTINFO-MALFORMED" };
+  return parseTstInfo(octet.body);
 }
 
 export function parseTimeStampToken(der) {
   const buf = der instanceof Uint8Array ? der : new Uint8Array(der || []);
-  if (buf.length < 16) return { ok: false, code: "TSA-TOKEN-SHORT" };
+  if (buf.length < 16) return { ok: false, code: "TSA-TOKEN-SHORT", signature_verified: false };
   const top = readTlv(buf, 0);
-  if (!top || top.tag !== 0x30) return { ok: false, code: "TSA-TOKEN-MALFORMED" };
-  const imprint = findSha256Imprint(buf);
-  if (!imprint) return { ok: false, code: "TSA-IMPRINT-MISSING" };
+  if (!top || top.tag !== 0x30 || top.next !== buf.length) {
+    return { ok: false, code: "TSA-TOKEN-MALFORMED", signature_verified: false };
+  }
+  const kids = childrenOf(top);
+  if (!kids || kids.length < 1) return { ok: false, code: "TSA-TOKEN-MALFORMED", signature_verified: false };
+
+  let tokenTlv = null;
+  let pki_status = null;
+  if (kids[0].tag === 0x30) {
+    const statusKids = childrenOf(kids[0]);
+    pki_status = statusKids && statusKids[0] ? intValue(statusKids[0]) : null;
+    if (pki_status !== 0 && pki_status !== 1) {
+      return { ok: false, code: "TSA-PKI-STATUS", pki_status, signature_verified: false };
+    }
+    if (kids.length < 2) return { ok: false, code: "TSA-TOKEN-ABSENT", pki_status, signature_verified: false };
+    tokenTlv = kids[1];
+  } else if (kids[0].tag === 0x06) {
+    tokenTlv = top;
+  } else {
+    return { ok: false, code: "TSA-TOKEN-MALFORMED", signature_verified: false };
+  }
+
+  const parsed = parseSignedDataToken(tokenTlv);
+  if (!parsed.ok) return { ...parsed, pki_status, signature_verified: false };
   return {
     ok: true,
-    imprint_alg: "sha256",
-    imprint_hex: imprint,
-    gen_time: findGenTime(buf),
+    pki_status,
+    imprint_alg: parsed.imprint_alg,
+    imprint_hex: parsed.imprint_hex,
+    gen_time: parsed.gen_time,
     bytes: buf.length,
+    signature_verified: false,
+    scope: "structural ASN.1 imprint match; CMS signature and TSA certificate are not verified",
   };
 }
 
@@ -258,7 +323,15 @@ export async function verifyRfc3161Imprint(rootHex, stored) {
   if (parsed.imprint_hex !== String(rootHex || "").toLowerCase()) {
     return { ok: false, code: "TSA-IMPRINT-MISMATCH", expected: rootHex, got: parsed.imprint_hex };
   }
-  return { ok: true, ...parsed };
+  if (stored && typeof stored === "object" && stored.imprint_hex && String(stored.imprint_hex).toLowerCase() !== parsed.imprint_hex) {
+    return { ok: false, code: "TSA-IMPRINT-MISMATCH", expected: parsed.imprint_hex, got: stored.imprint_hex };
+  }
+  return {
+    ok: true,
+    ...parsed,
+    signature_verified: false,
+    scope: "structural ASN.1 imprint match; CMS signature and TSA certificate are not verified",
+  };
 }
 
 async function defaultFetcher(url, reqBytes) {
@@ -271,11 +344,17 @@ async function defaultFetcher(url, reqBytes) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-export async function requestTimestamp(rootHex, { fetcher = null, url = DEFAULT_TSA_URL, timeoutMs = TSA_TIMEOUT_MS } = {}) {
+function hermeticNoNetwork() {
+  return process.env.AZIEL_HERMETIC === "1";
+}
+
+export async function requestTimestamp(rootHex, { fetcher = null, url = DEFAULT_TSA_URL, timeoutMs = TSA_TIMEOUT_MS, session = null, force = false } = {}) {
   const req = encodeTimeStampReq(rootHex);
   if (!req) return { ok: false, status: TSA_PENDING, reason: "bad_root" };
   const fn = fetcher || injectedFetcher;
-  if (!fn && !tsaEnabled) return { ok: false, status: TSA_SKIPPED, reason: "tsa_opt_out" };
+  const opted = force === true || tsaOptedIn(session) || Boolean(fn);
+  if (!opted) return { ok: false, status: TSA_SKIPPED, reason: "tsa_opt_out" };
+  if (!fn && hermeticNoNetwork()) return { ok: false, status: TSA_PENDING, reason: "hermetic_no_fetcher" };
   const run = fn || ((u, body) => defaultFetcher(u, body));
   try {
     const out = await Promise.race([
@@ -314,7 +393,7 @@ export async function stampCheckpointRoot(checkpoint, opts = {}) {
   if (!tsaOptedIn(opts.session) && opts.force !== true && !opts.fetcher && !injectedFetcher) {
     return checkpoint;
   }
-  const stamped = await requestTimestamp(root, opts);
+  const stamped = await requestTimestamp(root, { ...opts, session: opts.session, force: opts.force === true || tsaOptedIn(opts.session) });
   const next = { ...checkpoint };
   if (stamped.ok) {
     next.tsa_status = TSA_STAMPED;
@@ -327,6 +406,7 @@ export async function stampCheckpointRoot(checkpoint, opts = {}) {
       imprint_hex: stamped.imprint_hex,
       gen_time: stamped.gen_time,
       tsa_url: stamped.tsa_url,
+      signature_verified: false,
       live: false,
     };
   } else if (stamped.status === TSA_SKIPPED) {
@@ -340,6 +420,7 @@ export async function stampCheckpointRoot(checkpoint, opts = {}) {
       der_b64: null,
       imprint_hex: root,
       reason: stamped.reason || "tsa_unavailable",
+      signature_verified: false,
       live: false,
     };
   }

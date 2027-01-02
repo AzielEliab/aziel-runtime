@@ -568,7 +568,7 @@ const HEAD_KEYS = new Set([
   "witness_n", "witness_stamp", "witness_covers_tip", "time_role", "witness_source", "head_hash",
 ]);
 const ANCHOR_KEYS = new Set(["location", "time", "head_hash", "witness_covers_tip", "time_role", "witness_source"]);
-const BUNDLE_KEYS = new Set(["spec", "live", "rib", "rib_note", "proves", "does_not_prove", "cap7_is_icann", "paid_sat", "record", "record_hash", "links", "merkle", "head", "anchor", "rfc3161", "checkpoint_proof"]);
+const BUNDLE_KEYS = new Set(["spec", "live", "rib", "rib_note", "proves", "does_not_prove", "cap7_is_icann", "paid_sat", "record", "record_hash", "links", "merkle", "head", "anchor", "rfc3161", "checkpoint_proof", "checkpoint_root"]);
 const LINKS_KEYS = new Set(["prev", "next"]);
 const MERKLE_KEYS = new Set(["index", "leaf", "root", "path"]);
 const PATH_STEP_KEYS = new Set(["side", "hash"]);
@@ -686,6 +686,7 @@ export async function buildReceiptProof({ receipts, seq = null, hash = null, cha
     const close = [...receipts].reverse().find((row) => row && row.event === "close" && row.merkle_checkpoint);
     if (close && close.merkle_checkpoint && close.merkle_checkpoint.rfc3161) {
       bundle.rfc3161 = close.merkle_checkpoint.rfc3161;
+      bundle.checkpoint_root = close.merkle_checkpoint.merkle_root;
       const { buildCheckpointProof } = await import("./checkpoint-tsa.js");
       const built = await buildCheckpointProof({
         hashes: close.merkle_checkpoint.hashes,
@@ -829,17 +830,11 @@ export async function verifyReceiptProof(bundle, { expectHead = undefined } = {}
       : step("expect", true, supplied ? "head_hash matches the independent value" : "no independent head was supplied; this pass is internal consistency only"));
 
     if (bundle.checkpoint_proof || bundle.rfc3161) {
-      const { verifyCheckpointProof } = await import("./checkpoint-tsa.js");
-      const { verifyRfc3161Imprint } = await import("./rfc3161.js");
-      let tsaReason = null;
-      if (bundle.checkpoint_proof) {
-        const checked = await verifyCheckpointProof(bundle.checkpoint_proof);
-        if (!checked.ok) tsaReason = "checkpoint Merkle path or RFC 3161 imprint failed";
-      } else if (bundle.rfc3161 && bundle.rfc3161.imprint_hex) {
-        const checked = await verifyRfc3161Imprint(bundle.rfc3161.imprint_hex, bundle.rfc3161);
-        if (!checked.ok) tsaReason = "RFC 3161 imprint failed";
-      }
-      steps.push(tsaReason ? step("rfc3161", false, tsaReason) : step("rfc3161", true, "RFC 3161 imprint matches the checkpoint root"));
+      const { verifyBoundCheckpointTsa } = await import("./checkpoint-tsa.js");
+      const checked = await verifyBoundCheckpointTsa(bundle);
+      steps.push(checked.ok
+        ? step("rfc3161", true, "RFC 3161 imprint matches the checkpoint root")
+        : step("rfc3161", false, checked.reason || "RFC 3161 checkpoint proof failed"));
     }
 
     const ok = steps.every((row) => row.ok === true);

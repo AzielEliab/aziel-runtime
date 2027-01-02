@@ -5895,6 +5895,11 @@ async function handleRequest(request, env, ctx) {
         if (safeguard.gated) {
           return asHead(request, json({ ...safeguard.envelope, ...confirmConsentHonesty() }, 400, authorityLinkHeaders(origin, url.pathname)));
         }
+        if (safeguard.dry_run) {
+          const { registerProvenanceReceipt } = await import("./provenance-soft-bind.js");
+          const preview = await registerProvenanceReceipt({ ...(payload || {}), dry_run: true });
+          return asHead(request, json({ ...preview, ...confirmConsentHonesty() }, preview.ok === false ? (preview.status || 400) : 200, authorityLinkHeaders(origin, url.pathname)));
+        }
       }
       const { dispatchProvenanceHttp } = await import("./provenance-soft-bind.js");
       const out = await dispatchProvenanceHttp(request.method, url.pathname, payload);

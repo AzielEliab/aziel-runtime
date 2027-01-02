@@ -12,6 +12,7 @@ import {
   resetProvenanceSoftBindForTests,
   tamperProvenanceReceiptForTests,
   verifyProvenanceChain,
+  listProvenanceReceipts,
 } from "../src/provenance-soft-bind.js";
 
 let n = 0;
@@ -116,6 +117,112 @@ n++;
   const lookup = await provenanceLookup({ sha256: originalFp.sha256 });
   assert.equal(lookup.ok, false);
   assert.equal(lookup.code, "PROVENANCE-CHAIN-CORRUPT");
+  n++;
+}
+
+// Round 2: dry_run does not write; sha256 must match bytes; caps and URL checks.
+{
+  resetProvenanceSoftBindForTests();
+  const before = listProvenanceReceipts().length;
+  const previewTrue = await registerProvenanceReceipt({
+    bytes: originalPng,
+    receipt_id: "prv_dry_true",
+    dry_run: true,
+  });
+  assert.equal(previewTrue.ok, true);
+  assert.equal(previewTrue.written, false);
+  assert.equal(previewTrue.dry_run, true);
+  const previewStr = await registerProvenanceReceipt({
+    bytes: originalPng,
+    receipt_id: "prv_dry_str",
+    dry_run: "true",
+  });
+  assert.equal(previewStr.written, false);
+  assert.equal(previewStr.dry_run, true);
+  assert.equal(listProvenanceReceipts().length, before);
+  n++;
+}
+
+{
+  resetProvenanceSoftBindForTests();
+  const hello = new TextEncoder().encode("hello world");
+  const mismatch = await registerProvenanceReceipt({
+    sha256: "bb".repeat(32),
+    bytes_b64: b64(hello),
+    receipt_id: "prv_mismatch",
+  });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.code, "PROVENANCE-SHA256-MISMATCH");
+  assert.equal(listProvenanceReceipts().length, 0);
+  const badUrl = await registerProvenanceReceipt({
+    bytes: originalPng,
+    provenance_url: "javascript:alert(1)",
+    receipt_id: "prv_js",
+  });
+  assert.equal(badUrl.ok, false);
+  assert.equal(badUrl.code, "PROVENANCE-URL-INVALID");
+  const badFp = await registerProvenanceReceipt({
+    bytes: originalPng,
+    perceptual_fingerprint: { algorithm: "ahash-8x8", digest: "zz", bit_length: 64 },
+    receipt_id: "prv_badfp",
+  });
+  assert.equal(badFp.ok, false);
+  assert.equal(badFp.code, "PROVENANCE-FINGERPRINT-INVALID");
+  const first = await registerProvenanceReceipt({ bytes: originalPng, receipt_id: "prv_dup" });
+  assert.equal(first.ok, true);
+  const dup = await registerProvenanceReceipt({ bytes: originalPng, receipt_id: "prv_dup" });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.status, 409);
+  const huge = new Uint8Array(512 * 1024 + 1);
+  const tooBig = await registerProvenanceReceipt({ bytes: huge, receipt_id: "prv_huge" });
+  assert.equal(tooBig.ok, false);
+  assert.equal(tooBig.code, "PROVENANCE-BYTES-TOO-LARGE");
+  n++;
+}
+
+{
+  const handler = (await import("../src/index.js")).default.fetch;
+  resetProvenanceSoftBindForTests();
+  const post = async (body) => {
+    const res = await handler(new Request("https://aziel-runtime.example/v1/provenance/receipts", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }), {});
+    return { status: res.status, data: await res.json() };
+  };
+  const dry = await post({ confirm: true, dry_run: true, bytes_b64: b64(originalPng), receipt_id: "prv_http_dry" });
+  assert.equal(dry.data.written, false);
+  assert.equal(dry.data.dry_run, true);
+  const dryStr = await post({ confirm: true, dry_run: "true", bytes_b64: b64(originalPng), receipt_id: "prv_http_dry2" });
+  assert.equal(dryStr.data.written, false);
+  const listed = await handler(new Request("https://aziel-runtime.example/v1/provenance/receipts"), {});
+  const listedBody = await listed.json();
+  assert.equal((listedBody.receipts || []).length, 0);
+  n++;
+}
+
+{
+  const handler = (await import("../src/index.js")).default.fetch;
+  const mcp = async (name, args) => {
+    const res = await handler(new Request("https://aziel-runtime.example/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), {});
+    return res.json();
+  };
+  const listed = await handler(new Request("https://aziel-runtime.example/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  }), {});
+  const listBody = await listed.json();
+  assert.equal(listBody.result.tools.length, 37);
+  const looked = await mcp("provenance_lookup", { sha256: originalFp.sha256 });
+  const sc = looked.result && (looked.result.structuredContent || JSON.parse(looked.result.content[0].text));
+  assert.equal(looked.error == null, true, JSON.stringify(looked));
+  assert.notEqual(sc && sc.code, "SCHEMA-INPUT-ABORT");
   n++;
 }
 

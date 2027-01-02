@@ -132,4 +132,41 @@ n++;
   n++;
 }
 
+// Round 2: MCP tools/call aliases are accepted without listing them.
+{
+  const handler = (await import("../src/index.js")).default.fetch;
+  const { memoryChainWriterNamespace } = await import("../src/chainlock/writer-do.js");
+  const env = { CHAINLOCK: memoryChainWriterNamespace({}) };
+  const mcp = async (name, args) => {
+    const res = await handler(new Request("https://aziel-runtime.example/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), env);
+    return res.json();
+  };
+  const listed = await handler(new Request("https://aziel-runtime.example/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+  }), env);
+  assert.equal((await listed.json()).result.tools.length, 37);
+  for (const name of ["memory_consolidate", "consolidate_memory"]) {
+    const body = await mcp(name, {});
+    const sc = body.result && (body.result.structuredContent || JSON.parse(body.result.content[0].text));
+    assert.equal(body.error == null, true, JSON.stringify(body));
+    assert.notEqual(sc && sc.code, "SCHEMA-INPUT-ABORT");
+  }
+  const observed = await mcp("memory_observe", { fact: "alias observe", subject: "rib082-alias", confirm: true });
+  const obsSc = observed.result && (observed.result.structuredContent || JSON.parse(observed.result.content[0].text));
+  const memoryId = obsSc && (obsSc.memory_id || (obsSc.result && obsSc.result.memory_id));
+  for (const name of ["memory_supersede", "supersede_memory"]) {
+    const body = await mcp(name, { memory_id: memoryId, subject: "rib082-alias", confirm: true, tombstone_reason: "alias" });
+    const sc = body.result && (body.result.structuredContent || JSON.parse(body.result.content[0].text));
+    assert.equal(body.error == null, true, JSON.stringify(body));
+    assert.notEqual(sc && sc.code, "SCHEMA-INPUT-ABORT");
+  }
+  n++;
+}
+
 console.log(`verify-rib-082: ${n} checks ok (RIB-082; hash-linked; not LIVE)`);

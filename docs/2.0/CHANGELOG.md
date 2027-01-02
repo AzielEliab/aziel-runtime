@@ -9,6 +9,7 @@ Crawler abstract (`RUNTIME_ABSTRACT`) stays the lead on the homepage, `/cite.jso
 
 ## 2.0.0-rc1 (current)
 
+- 2027-01-02 Round 2. Provenance dry_run is non-mutating; sha256 is checked against bytes; MCP aliases validate without joining tools/list; rfc3161 policy stamps or records pending; proof RFC 3161 checks fail closed; token parse is structural ASN.1. Not LIVE. Identity Aziel Eliab only.
 - 2027-01-02. #428 P2 plus RIB-080 / RIB-082 / RIB-083. Cap rebuild treats `SYNC-ANCHOR-PENDING` and `trajectory_fail` as policy flags, not log corruption. Capped sync-tier execs reserve three slots before sealing `intent`. Optional perceptual soft-binding lookup, memory staleness warnings, append-only supersede tombstones, consolidation reports, and RFC 3161 tokens on Merkle checkpoint roots. `tools/list` stays 37. Not LIVE. Identity Aziel Eliab only.
 
 - 2026-12-18. RIB-076 (AZRT-SCOPE-COVERAGE-1.0, @WahlSteve): audit and check receipts may carry an optional hash-linked `scope_coverage` (`declared_scope`, `required_targets`, `targets_checked`, `targets_missing`, `targets_skipped`, `checked_count`, `coverage_status`). The runtime computes `coverage_status`: `vacuous` when a scope was declared and nothing was checked, `partial` when a required target is missing or skipped, `complete` otherwise. Verify flags `SCOPE-COVERAGE-VACUOUS` when a passing receipt has vacuous coverage. Receipts without `scope_coverage` are unchanged. Not LIVE. Not a new MCP tool. Identity Aziel Eliab only.
