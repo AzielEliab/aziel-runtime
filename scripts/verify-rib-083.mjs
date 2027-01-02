@@ -180,8 +180,15 @@ setTsaFetcher(async (_url, _req, root) => encodeMockTimeStampToken(root));
   const checkpoint = closed.receipt.merkle_checkpoint;
   const proof = await buildCheckpointProof({ hashes: checkpoint.hashes, index: 0, checkpoint });
   const { verifyBoundCheckpointTsa } = await import("../src/checkpoint-tsa.js");
+  const { merkleProof } = await import("../src/checkpoints/merkle.js");
+  const closeIndex = closed.session.receipts.length - 1;
+  const closeTree = await merkleProof(closed.session.receipts.map((row) => row.hash), closeIndex);
   const base = {
     record: closed.receipt,
+    head: { merkle_root: closeTree.root, tip_hash: closed.receipt.hash },
+    close_receipt: closed.receipt,
+    close_record_hash: closed.receipt.hash,
+    close_merkle: { index: closeIndex, leaf: closed.receipt.hash, root: closeTree.root, path: closeTree.proof },
     checkpoint_root: checkpoint.merkle_root,
     checkpoint_proof: proof,
     rfc3161: checkpoint.rfc3161,
@@ -207,6 +214,56 @@ setTsaFetcher(async (_url, _req, root) => encodeMockTimeStampToken(root));
   assert.equal((await verifyBoundCheckpointTsa(swapped)).ok, false);
 
   assert.equal((await verifyBoundCheckpointTsa({ rfc3161: checkpoint.rfc3161, checkpoint_root: checkpoint.merkle_root })).ok, false);
+
+  const emptyHashes = { ...proof, hashes: [] };
+  assert.equal((await verifyCheckpointProof(emptyHashes)).ok, false);
+  n++;
+}
+
+// Round 3: non-close proof binds to the verified close receipt; stripped TSA fields fail closed.
+{
+  resetTsaState();
+  setTsaFetcher(async (_url, _req, root) => encodeMockTimeStampToken(root));
+  const s = await freshCadence();
+  const execReceipt = await exec(s, "health");
+  const closed = await applyClose(s, T, {});
+  const { buildReceiptProof, verifyReceiptProof } = await import("../src/receipt-proof.js");
+  const receipts = closed.session.receipts;
+  const tip = { seq: receipts.length, hash: receipts[receipts.length - 1].hash, chain: "session" };
+  const built = await buildReceiptProof({
+    receipts,
+    hash: execReceipt.hash,
+    sealed: true,
+    tip,
+    anchor: { location: "https://example.com/receipt-proof/anchor", time: "2026-12-22T00:00:00.000Z" },
+  });
+  assert.equal(built.ok, true, built.error || built.code);
+  assert.equal((await verifyReceiptProof(built.bundle)).ok, true, JSON.stringify((await verifyReceiptProof(built.bundle)).steps));
+
+  const foreign = await freshCadence();
+  await exec(foreign, "health");
+  const foreignClosed = await applyClose(foreign, T, {});
+  const foreignCheckpoint = foreignClosed.receipt.merkle_checkpoint;
+  const foreignProof = await buildCheckpointProof({ hashes: foreignCheckpoint.hashes, index: 0, checkpoint: foreignCheckpoint });
+  const swapped = {
+    ...built.bundle,
+    checkpoint_proof: foreignProof,
+    rfc3161: foreignCheckpoint.rfc3161,
+    checkpoint_root: foreignCheckpoint.merkle_root,
+  };
+  assert.equal((await verifyReceiptProof(swapped)).ok, false);
+
+  const emptied = {
+    ...built.bundle,
+    checkpoint_proof: { ...built.bundle.checkpoint_proof, hashes: [] },
+  };
+  assert.equal((await verifyReceiptProof(emptied)).ok, false);
+
+  const stripped = { ...built.bundle };
+  delete stripped.checkpoint_proof;
+  delete stripped.rfc3161;
+  assert.equal(typeof stripped.checkpoint_root, "string");
+  assert.equal((await verifyReceiptProof(stripped)).ok, false);
   n++;
 }
 

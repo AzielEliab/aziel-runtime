@@ -177,6 +177,35 @@ n++;
   const tooBig = await registerProvenanceReceipt({ bytes: huge, receipt_id: "prv_huge" });
   assert.equal(tooBig.ok, false);
   assert.equal(tooBig.code, "PROVENANCE-BYTES-TOO-LARGE");
+  const badPath = await registerProvenanceReceipt({
+    bytes: originalPng,
+    provenance_url: "/v1/provenance/\nreceipts",
+    receipt_id: "prv_ctrl",
+  });
+  assert.equal(badPath.ok, false);
+  assert.equal(badPath.code, "PROVENANCE-URL-INVALID");
+  n++;
+}
+
+{
+  resetProvenanceSoftBindForTests();
+  const jobs = [];
+  for (let i = 0; i < 6; i++) {
+    jobs.push(registerProvenanceReceipt({ bytes: originalPng, receipt_id: "prv_race_" + i }));
+  }
+  jobs.push(registerProvenanceReceipt({ bytes: originalPng, receipt_id: "prv_race_dup" }));
+  jobs.push(registerProvenanceReceipt({ bytes: originalPng, receipt_id: "prv_race_dup" }));
+  const outs = await Promise.all(jobs);
+  const written = outs.filter((row) => row.ok && row.written);
+  const dups = outs.filter((row) => row.code === "PROVENANCE-RECEIPT-DUPLICATE");
+  assert.equal(written.length, 7);
+  assert.equal(dups.length, 1);
+  const chain = await verifyProvenanceChain();
+  assert.equal(chain.ok, true, JSON.stringify(chain));
+  const listed = listProvenanceReceipts();
+  assert.equal(listed.length, 7);
+  const lookup = await provenanceLookup({ sha256: originalFp.sha256 });
+  assert.notEqual(lookup.code, "PROVENANCE-CHAIN-CORRUPT");
   n++;
 }
 

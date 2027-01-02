@@ -11,6 +11,7 @@
 
 import { canonicalize, sha256Hex } from "./session-core.js";
 import { ANCHOR_TIER_SPEC, merkleRootOf } from "./anchor-tier.js";
+import { verifyMerkleInclusion } from "./checkpoints/merkle.js";
 import {
   RFC3161_SPEC,
   stampCheckpointRoot,
@@ -91,7 +92,9 @@ export async function verifyCheckpointProof(bundle) {
   if (!HEX64.test(String(bundle.leaf || ""))) errors.push("leaf_invalid");
   if (!HEX64.test(String(bundle.merkle_root || ""))) errors.push("root_invalid");
   const leaves = Array.isArray(bundle.hashes) ? bundle.hashes : [];
-  if (leaves.length) {
+  if (!leaves.length) {
+    errors.push("hashes_empty");
+  } else {
     let want;
     try {
       want = await merkleRootOf(leaves);
@@ -127,21 +130,56 @@ function rfc3161Equal(a, b) {
     && String(a.imprint_hex || "") === String(b.imprint_hex || "");
 }
 
+async function closeReceiptHash(record) {
+  if (!record || typeof record !== "object") return null;
+  const { hash: _hash, signature: _signature, ...unsigned } = record;
+  try {
+    return await sha256Hex(canonicalize(unsigned));
+  } catch {
+    return null;
+  }
+}
+
+export async function verifiedCloseCheckpointRoot(bundle) {
+  const close = bundle && bundle.close_receipt;
+  if (!close || close.event !== "close" || !close.merkle_checkpoint || typeof close.merkle_checkpoint !== "object") {
+    return { ok: false, reason: "verified sealed close receipt is missing" };
+  }
+  const recomputed = await closeReceiptHash(close);
+  if (!recomputed || recomputed !== close.hash || (bundle.close_record_hash && bundle.close_record_hash !== close.hash)) {
+    return { ok: false, reason: "close receipt hash does not recompute" };
+  }
+  const head = bundle.head;
+  const merkle = bundle.close_merkle;
+  if (!head || !HEX64.test(String(head.merkle_root || "")) || !HEX64.test(String(head.tip_hash || ""))) {
+    return { ok: false, reason: "bundle head is missing" };
+  }
+  if (close.hash !== head.tip_hash) {
+    return { ok: false, reason: "close receipt is not the sealed session tip" };
+  }
+  if (!merkle || merkle.leaf !== close.hash || merkle.root !== head.merkle_root || !Number.isInteger(merkle.index) || !Array.isArray(merkle.path)) {
+    return { ok: false, reason: "close receipt inclusion proof is missing or mismatched" };
+  }
+  const included = await verifyMerkleInclusion(head.merkle_root, close.hash, merkle.index, merkle.path);
+  if (!included.ok || included.root !== head.merkle_root) {
+    return { ok: false, reason: "close receipt is not included under the session head" };
+  }
+  const root = close.merkle_checkpoint.merkle_root;
+  if (!HEX64.test(String(root || ""))) return { ok: false, reason: "close receipt merkle_checkpoint root is missing" };
+  return { ok: true, root, close };
+}
+
 export async function verifyBoundCheckpointTsa(bundle) {
   if (!bundle || typeof bundle !== "object") return { ok: false, reason: "bundle missing" };
   if (!bundle.checkpoint_proof) return { ok: false, reason: "checkpoint_proof is required when rfc3161 is present" };
-  const closeRoot = bundle.checkpoint_root
-    || (bundle.record && bundle.record.merkle_checkpoint && bundle.record.merkle_checkpoint.merkle_root)
-    || null;
-  if (!closeRoot) return { ok: false, reason: "close receipt merkle_checkpoint root is missing" };
+  const verified = await verifiedCloseCheckpointRoot(bundle);
+  if (!verified.ok) return verified;
+  const closeRoot = verified.root;
   if (bundle.checkpoint_proof.merkle_root !== closeRoot) {
     return { ok: false, reason: "checkpoint_proof.merkle_root does not match the close receipt merkle_checkpoint root" };
   }
-  if (bundle.record && bundle.record.event === "close") {
-    const recRoot = bundle.record.merkle_checkpoint && bundle.record.merkle_checkpoint.merkle_root;
-    if (!recRoot || recRoot !== bundle.checkpoint_proof.merkle_root) {
-      return { ok: false, reason: "checkpoint_proof.merkle_root does not match the close receipt merkle_checkpoint root" };
-    }
+  if (bundle.checkpoint_root != null && bundle.checkpoint_root !== closeRoot) {
+    return { ok: false, reason: "top-level checkpoint_root does not match the verified close receipt" };
   }
   if (bundle.rfc3161 && !rfc3161Equal(bundle.rfc3161, bundle.checkpoint_proof.rfc3161)) {
     return { ok: false, reason: "top-level rfc3161 disagrees with checkpoint_proof" };

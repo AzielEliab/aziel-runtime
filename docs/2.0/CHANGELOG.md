@@ -9,6 +9,7 @@ Crawler abstract (`RUNTIME_ABSTRACT`) stays the lead on the homepage, `/cite.jso
 
 ## 2.0.0-rc1 (current)
 
+- 2027-01-02 Round 3. Proof RFC 3161 checks bind to a verified close receipt; provenance registrations serialize; local provenance URLs reject control characters. Not LIVE. Identity Aziel Eliab only.
 - 2027-01-02 Round 2. Provenance dry_run is non-mutating; sha256 is checked against bytes; MCP aliases validate without joining tools/list; rfc3161 policy stamps or records pending; proof RFC 3161 checks fail closed; token parse is structural ASN.1. Not LIVE. Identity Aziel Eliab only.
 - 2027-01-02. #428 P2 plus RIB-080 / RIB-082 / RIB-083. Cap rebuild treats `SYNC-ANCHOR-PENDING` and `trajectory_fail` as policy flags, not log corruption. Capped sync-tier execs reserve three slots before sealing `intent`. Optional perceptual soft-binding lookup, memory staleness warnings, append-only supersede tombstones, consolidation reports, and RFC 3161 tokens on Merkle checkpoint roots. `tools/list` stays 37. Not LIVE. Identity Aziel Eliab only.
 

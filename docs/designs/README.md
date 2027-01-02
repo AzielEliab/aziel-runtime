@@ -29,6 +29,8 @@ LIVE fabric on this Worker (not Softwares-tab): CL-WP-0.4, AP-WP-0.2, SG-WP-0.1,
 
 Round 2 (2027-01-02): provenance `dry_run` writes nothing; register binds `sha256` to bytes; MCP aliases have validator schemas and stay off `tools/list`; `policy.rfc3161` stamps or records `pending`; proof RFC 3161 checks fail closed; token parse is structural ASN.1 with `signature_verified: false`. Not LIVE.
 
+Round 3 (2027-01-02): offline proof RFC 3161 checks bind to a verified sealed close receipt and inclusion proof; empty checkpoint hashes fail closed; provenance registrations serialize. Not LIVE.
+
 **AZRT-GROUP-D-RECEIPTS-1.0** ([`AZRT-GROUP-D-RECEIPTS-1.0.md`](AZRT-GROUP-D-RECEIPTS-1.0.md)) is RIB-048 through RIB-051 on the session receipt chain: witnessed build attestation checked before exec, a sealed second-mint refusal, a runtime writer fence and stop, and harness-only receipt seals. Not live. Receipts are hash-linked and sealed, not signed. Cap-7 is not ICANN. Paid satellite stays HELD. No new MCP tool.
 
 **AZRT-X-REPLY-POLICY-1.0** ([`AZRT-X-REPLY-POLICY-1.0.md`](AZRT-X-REPLY-POLICY-1.0.md)) is the Nov 6–19 reply plane on the existing session, MCP, and ChainLock paths: caller attribution inside tool-call and refused receipts, deterministic pre-action hooks with an append-only decision chain, write-ahead rate and cooldown journals, fail-closed MCP policy refresh, pinned runtime MCP / peer manifests, and a guardian that refuses audit-clearing writes. DRAFT. Receipts are hash-linked and sealed, not signed. Cap-7 is not ICANN. Paid satellite stays HELD. Remain-OFF stays refused. No new MCP tool.

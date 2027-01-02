@@ -37,7 +37,8 @@ function provenanceUrlOk(url) {
   if (url == null || url === "") return true;
   const s = String(url).trim();
   if (!s) return true;
-  if (s.startsWith("/") && !s.startsWith("//") && !s.toLowerCase().startsWith("/\\")) return true;
+  if (/[\u0000-\u001f\u007f\\]/.test(s)) return false;
+  if (s.startsWith("/") && !s.startsWith("//")) return true;
   try {
     const parsed = new URL(s);
     return parsed.protocol === "http:" || parsed.protocol === "https:";
@@ -97,7 +98,15 @@ export async function verifyProvenanceChain(rows = receipts) {
   return { ok: errors.length === 0, errors, count: (rows || []).length, head: prev === ZERO_HASH ? null : prev };
 }
 
+let registerTail = Promise.resolve();
+
 export async function registerProvenanceReceipt(input = {}) {
+  const run = registerTail.then(() => registerProvenanceReceiptUnlocked(input), () => registerProvenanceReceiptUnlocked(input));
+  registerTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function registerProvenanceReceiptUnlocked(input = {}) {
   const src = input && typeof input === "object" ? input : {};
   let sha256 = typeof src.sha256 === "string" ? src.sha256.trim().toLowerCase() : "";
   if (src.perceptual_fingerprint != null && !normalizeFingerprint(src.perceptual_fingerprint)) {
