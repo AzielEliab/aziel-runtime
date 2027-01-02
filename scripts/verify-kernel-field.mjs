@@ -37,7 +37,8 @@ assert.equal(list.kernel_repo_url, "https://github.com/AzielEliab/fraggate");
 // and with the AZContinuum in-runtime placement (adds slug azcontinuum and 12 refused stub ops; stub_op_count 372 -> 384; FragGate registry live_count 43 -> 44; tools/list stays 37).
 // and with the AZBrowser digest (unconfirmed ethical_search / lamb_lens_search skip persistent receipt writes; counts unchanged).
 // and with the 4dmap digest and op list (AZNEWS-DAILY-1.0 added news_events_list, news_backfill_status, news_issues_list, news_daily_run, news_events_import; additive; counts unchanged).
-assert.equal(list.registry_digest, "a8ee4c1c64a4abff37e03752aeaa79e743321a51535099d261d40a2659df98ca");
+// and with the memory op list (RIB-082 added consolidate, additive; tools/list stays 37).
+assert.equal(list.registry_digest, "b1ab7c88f3a2e58fbb0522408752943ccdc4125dbebbafbf247cc9d4165b226b");
 // and with the FragGate door prototype-pollution guard for azconsequence (aziel-runtime#429 Round 1 P2-1) and pattern-chain seq/empty/promotion checks (counts unchanged).
 assert.equal(list.stub_op_count, 384);
 assert.equal(list.live_count, 44);

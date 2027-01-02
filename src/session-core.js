@@ -326,7 +326,9 @@ export async function appendReceipt(session, event, payload, nowIso, extra = {})
       partial.anchor_result = extra.anchor_result;
     }
     if (event === "close") {
-      partial.merkle_checkpoint = await sessionMerkleCheckpoint(session.receipts || []);
+      const checkpoint = await sessionMerkleCheckpoint(session.receipts || []);
+      const { attachCheckpointTsa } = await import("./checkpoint-tsa.js");
+      partial.merkle_checkpoint = await attachCheckpointTsa(checkpoint, { session });
     }
   }
   // RIB-071: stamp only after the isolate registers MCP instructions and the tool schema.
@@ -692,6 +694,9 @@ export function mergePolicy(current, incoming) {
   if (incoming.anchor_cadence !== undefined) {
     next.anchor_cadence = incoming.anchor_cadence === true;
   }
+  if (incoming.rfc3161 !== undefined) {
+    next.rfc3161 = incoming.rfc3161 === true;
+  }
   if (incoming.lamb_banners !== undefined) {
     next.lamb_banners = incoming.lamb_banners !== false;
   }
@@ -830,6 +835,30 @@ function requireReceiptRoom(session) {
       receipt_count: (session.receipts || []).length,
       receipt_cap: RECEIPT_CAP,
       close_reserve: reserve,
+    });
+  }
+}
+
+/**
+ * RIB-061 + RIB-077: a capped sync-tier exec seals intent, then exec, then
+ * anchor_result. Require all three free slots before sealing intent so the
+ * boundary fails receipt_cap without leaving an orphan intent.
+ */
+async function requireIntentRoom(session, args) {
+  requireReceiptRoom(session);
+  const { capsConfigured } = await import("./log-caps.js");
+  if (!capsConfigured(session)) return;
+  const payload = { intent: { op: args && args.op } };
+  const syncPair = await syncAnchorPairNeeded(session, "exec", payload);
+  if (!syncPair) return;
+  if (roomLeft(session) < 3) {
+    const reserve = closeReserveFor(session);
+    throw sessionError(409, "receipt_cap", `session receipt cap ${RECEIPT_CAP} reached (the last ${reserve} slots are reserved for close)`, {
+      receipt_count: (session.receipts || []).length,
+      receipt_cap: RECEIPT_CAP,
+      close_reserve: reserve,
+      slots_needed: 3,
+      written: false,
     });
   }
 }
@@ -1014,7 +1043,7 @@ export async function recordIntent(session, args, nowIso) {
   // These two cannot seal: the session is sealed/expired, or has no receipt room. They stay as before.
   try {
     requireOpen(session, nowIso);
-    requireReceiptRoom(session);
+    await requireIntentRoom(session, args);
   } catch (err) {
     err.extra = { ...(err.extra || {}), refused_receipt: { sealed: false, reason: err.code === "receipt_cap" ? "receipt cap reached; no room to seal" : "session is not open; no receipt possible" } };
     throw err;

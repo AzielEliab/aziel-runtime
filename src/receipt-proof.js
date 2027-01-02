@@ -568,7 +568,7 @@ const HEAD_KEYS = new Set([
   "witness_n", "witness_stamp", "witness_covers_tip", "time_role", "witness_source", "head_hash",
 ]);
 const ANCHOR_KEYS = new Set(["location", "time", "head_hash", "witness_covers_tip", "time_role", "witness_source"]);
-const BUNDLE_KEYS = new Set(["spec", "live", "rib", "rib_note", "proves", "does_not_prove", "cap7_is_icann", "paid_sat", "record", "record_hash", "links", "merkle", "head", "anchor"]);
+const BUNDLE_KEYS = new Set(["spec", "live", "rib", "rib_note", "proves", "does_not_prove", "cap7_is_icann", "paid_sat", "record", "record_hash", "links", "merkle", "head", "anchor", "rfc3161", "checkpoint_proof", "checkpoint_root", "close_receipt", "close_record_hash", "close_merkle"]);
 const LINKS_KEYS = new Set(["prev", "next"]);
 const MERKLE_KEYS = new Set(["index", "leaf", "root", "path"]);
 const PATH_STEP_KEYS = new Set(["side", "hash"]);
@@ -683,6 +683,32 @@ export async function buildReceiptProof({ receipts, seq = null, hash = null, cha
         witness_source: witnessSource,
       },
     };
+    const close = [...receipts].reverse().find((row) => row && row.event === "close" && row.merkle_checkpoint);
+    if (close && close.merkle_checkpoint && close.merkle_checkpoint.rfc3161) {
+      let closeRecord;
+      try {
+        closeRecord = redactRecord(close);
+      } catch (err) {
+        return fail(400, err && err.code === "PROOF-LIMIT" ? "PROOF-LIMIT" : "PROOF-REDACT", "close receipt could not be reduced safely");
+      }
+      const closeAgain = await chainHashOf(closeRecord);
+      if (closeAgain !== close.hash) return fail(400, "PROOF-REDACT", "close receipt redaction would drop a hashed field");
+      const closeIndex = receipts.findIndex((row) => row && row.hash === close.hash);
+      const closeTree = await merkleProof(leaves, closeIndex);
+      if (!closeTree.ok) return fail(400, "PROOF-MERKLE-MISMATCH", "close receipt Merkle path could not be built");
+      bundle.rfc3161 = close.merkle_checkpoint.rfc3161;
+      bundle.checkpoint_root = close.merkle_checkpoint.merkle_root;
+      bundle.close_receipt = closeRecord;
+      bundle.close_record_hash = close.hash;
+      bundle.close_merkle = { index: closeIndex, leaf: close.hash, root: closeTree.root, path: closeTree.proof };
+      const { buildCheckpointProof } = await import("./checkpoint-tsa.js");
+      const built = await buildCheckpointProof({
+        hashes: close.merkle_checkpoint.hashes,
+        index: 0,
+        checkpoint: close.merkle_checkpoint,
+      });
+      if (built && built.ok) bundle.checkpoint_proof = built;
+    }
     const leaked = collectTaint(bundle);
     if (leaked.overflow) return fail(400, "PROOF-LIMIT", "bundle is too deep or too wide");
     if (leaked.username || leaked.secret) return fail(400, "PROOF-REDACT", "export still held a username or a secret field");
@@ -816,6 +842,14 @@ export async function verifyReceiptProof(bundle, { expectHead = undefined } = {}
     steps.push(expectReason
       ? step("expect", false, expectReason)
       : step("expect", true, supplied ? "head_hash matches the independent value" : "no independent head was supplied; this pass is internal consistency only"));
+
+    if (bundle.checkpoint_proof || bundle.rfc3161 || bundle.checkpoint_root || bundle.close_receipt || bundle.close_merkle) {
+      const { verifyBoundCheckpointTsa } = await import("./checkpoint-tsa.js");
+      const checked = await verifyBoundCheckpointTsa(bundle);
+      steps.push(checked.ok
+        ? step("rfc3161", true, "RFC 3161 imprint matches the checkpoint root")
+        : step("rfc3161", false, checked.reason || "RFC 3161 checkpoint proof failed"));
+    }
 
     const ok = steps.every((row) => row.ok === true);
     return {

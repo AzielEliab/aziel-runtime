@@ -55,7 +55,7 @@ export function catalogArgsForTool(name, args) {
     const op = String(src.op || "search").trim() || "search";
     return { slug: "aziel-corpus", name: "aziel-corpus", op, payload: src.payload };
   }
-  if (tool === "decisiongate_check" || tool.startsWith("mesh_") || tool.startsWith("memory_")) {
+  if (tool === "decisiongate_check" || tool.startsWith("mesh_") || tool.startsWith("memory_") || tool === "supersede_memory" || tool === "consolidate_memory") {
     return { name: tool };
   }
   return null;

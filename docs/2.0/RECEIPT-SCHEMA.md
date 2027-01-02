@@ -497,3 +497,27 @@ Runtime session receipts remain `aziel-runtime.receipt` and stay hash-linked und
 Event schema `azc.event.v1`. Envelope fields: `core`, `id`, `sig`. Core fields (11): `schema`, `node`, `scope`, `seq`, `prev`, `refs`, `software`, `kind`, `commitment`, `projection`, `consent`. Checkpoint schema `azc.checkpoint.v1`. Snapshot schema `azc.snapshot.v1`. Refusal schema `azc.refusal.v1` fields: `schema`, `ok`, `refused`, `code`, `message`.
 
 `node = SHA-256(raw Ed25519 public key)`. `event_id = SHA-256(AZC-EVENT-ID-V1 || 0x00 || canonical core)`. Signatures are verified only against an explicitly pinned public key. Private is the default. Shared scope is TARGET and refused. Public projection requires explicit consent and zero private refs. 4DMap export is read-only. Federation, telemetry, and user-data collection stay refused. Receipts described here are hash-linked and sealed. Not LIVE.
+
+## 22. Cross-feature cap rebuild and intent room (#428 P2, not live)
+
+Cap rebuild from the sealed log fails closed on structural chain-integrity errors (`hash_mismatch`, `prev_hash_mismatch`, truncation, missing `open`). Policy/verdict flags `SYNC-ANCHOR-PENDING` and `trajectory_fail` do not make the log corrupt. When caps and `anchor_cadence` are both set, a sync-tier exec needs three free receipt slots (`intent` + `exec` + `anchor_result`) before `intent` is sealed. Hitting the boundary fails `receipt_cap` and leaves no orphan `intent`. Not LIVE.
+
+## 23. Perceptual fingerprint soft-binding (RIB-080, not live)
+
+Media/artifact provenance receipts keep the primary `sha256` byte digest. An optional `perceptual_fingerprint` `{ algorithm, digest, bit_length }` is a soft binding for re-encoded copies. Lookup returns `{ match_confidence, matched_receipt_id, provenance_url, creator_attribution, match_kind }` where `match_kind` is `exact_sha256` or `perceptual_soft_binding`. Attribution is suppressed below a configurable confidence threshold. Re-encoded bytes are soft-bound, not bit-identical. Exact SHA-256 verification is unchanged. Not LIVE.
+
+## 24. Memory staleness, supersede tombstones, consolidation (RIB-082, not live)
+
+`memory_observe` may store optional `artifact_refs[]` (`path_or_uri`, `hash_alg` of `sha256` or `git_blob_sha1`, `digest`) inside the hash-linked ChainLock learn entry. `memory_recall` may accept `current_artifact_hashes` and attach an advisory `stale_warning` without hiding or deleting the sealed row. `supersede_memory` / `memory_supersede` append a hash-linked tombstone edge and flag the old row `superseded: true`. `consolidate_memory` / `memory_consolidate` report stale and contradicted/superseded candidates without mutating history. Not LIVE.
+
+## 25. RFC 3161 tokens on Merkle checkpoint roots (RIB-083, not live)
+
+When a session sets `rfc3161: true`, an async Merkle checkpoint may carry an RFC 3161 TimeStampToken over the checkpoint root SHA-256. The token is additive. TSA failure or timeout records `tsa_status: "pending"` and never blocks the write. Offline verification checks leaf → Merkle path → root → RFC 3161 messageImprint == root. The RIB-068 proof bundle may include the token. Tests inject a mock TSA and make no network call. Not LIVE.
+
+## 26. Round 2 review fixes (RIB-080 / RIB-083, not live)
+
+`POST /v1/provenance/receipts` with `dry_run: true` or `"true"` returns a preview with `written: false` and writes nothing. Registering both `sha256` and bytes refuses on mismatch. `bytes_b64` is capped at 512 KB. Duplicate `receipt_id` is 409. Non-http(s) `provenance_url` values other than a local path are refused. A malformed `perceptual_fingerprint` is refused rather than dropped. RFC 3161 stamping runs when `policy.rfc3161 === true`; hermetic tests use an injected fetcher or record `pending`. Offline proof verification binds `checkpoint_proof.merkle_root` to the close receipt checkpoint root, requires a DER token when `tsa_status` is `stamped`, reports `pending` as not timestamped, and rejects a top-level `rfc3161` that is missing `checkpoint_proof` or disagrees with it. Token parsing walks TimeStampResp / SignedData / TSTInfo, requires PKIStatus 0 or 1, and reports `signature_verified: false`. `tools/call` aliases stay off `tools/list` (37) and have validator schemas. Not LIVE.
+
+## 27. Round 3 review fixes (RIB-080 / RIB-083, not live)
+
+Offline proof verification binds the checkpoint root to a verified sealed `close` receipt carried in the bundle, with a Merkle inclusion proof under the same session head. An unauthenticated top-level `checkpoint_root` is never trusted. `checkpoint_proof.hashes` must be non-empty. A bundle that keeps `checkpoint_root` after `checkpoint_proof` and `rfc3161` are removed fails closed. Provenance registrations are serialized so concurrent writes cannot fork the hash chain. Local `provenance_url` paths reject control characters and backslashes. Not LIVE.

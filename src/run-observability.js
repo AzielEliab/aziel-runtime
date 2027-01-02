@@ -687,6 +687,30 @@ async function toolSchemas() {
   for (const tool of buildMcpToolList({ sessionTools: sessionMcpTools() })) {
     map.set(tool.name, { input: tool.inputSchema || null, output: tool.outputSchema || null });
   }
+  // RIB-080 / RIB-082 tools/call aliases stay off tools/list (freeze remains 37)
+  // but still need input schemas so validation does not SCHEMA-INPUT-ABORT.
+  const aliasInput = {
+    type: "object",
+    additionalProperties: true,
+    properties: {
+      sha256: { type: "string" },
+      bytes_b64: { type: "string" },
+      perceptual_fingerprint: { type: "object" },
+      confidence_threshold: { type: "number" },
+      include_sidecar: { type: "boolean" },
+      memory_id: { type: "string" },
+      subject: { type: "string" },
+      fact: { type: "string" },
+      replacement_memory_id: { type: "string" },
+      tombstone_reason: { type: "string" },
+      current_artifact_hashes: {},
+      confirm: { type: "boolean" },
+      dry_run: {},
+    },
+  };
+  for (const alias of ["provenance_lookup", "memory_supersede", "supersede_memory", "memory_consolidate", "consolidate_memory"]) {
+    map.set(alias, { input: aliasInput, output: null });
+  }
   toolSchemaMemo = map;
   return map;
 }

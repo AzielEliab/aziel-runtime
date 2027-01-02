@@ -87,6 +87,7 @@ export const MEMORY_CANONICAL_OPS = Object.freeze([
   "health",
   "skill",
   "lattice-learn",
+  "consolidate",
 ]);
 
 export const MEMORY_STUB_OPS = Object.freeze([
@@ -103,6 +104,14 @@ export const MEMORY_MCP_TOOLS = Object.freeze([
   "memory_calibrate",
   "memory_recall",
   "memory_get",
+]);
+
+/** tools/call aliases. Not added to tools/list (freeze stays 37). */
+export const MEMORY_MCP_ALIASES = Object.freeze([
+  "memory_supersede",
+  "supersede_memory",
+  "memory_consolidate",
+  "consolidate_memory",
 ]);
 
 /** Write ops that must not persist when dry_run is set (HTTP or payload). */
@@ -385,6 +394,12 @@ async function observePrevented(env, packet) {
   return out.ok ? { ...out, prevented: true, edge: { ...edge, valid_to: null, active: true } } : out;
 }
 
+async function artifactRefsField(packet) {
+  const { normalizeArtifactRefs } = await import("./memory-stale.js");
+  const refs = normalizeArtifactRefs(packet && packet.artifact_refs);
+  return refs.length ? { artifact_refs: refs } : {};
+}
+
 export async function observe(env, src = {}) {
   const packet = src && typeof src === "object" ? src : {};
   if (packet.kind === "prevented") return observePrevented(env, packet);
@@ -407,6 +422,7 @@ export async function observe(env, src = {}) {
       relation_key: packet.relation_key || null,
       object_key: packet.object_key || null,
       use_case: classifyUseCase(packet, "observe").id,
+      ...(await artifactRefsField(packet)),
     },
   });
 }
@@ -476,6 +492,8 @@ async function kindEvent(env, src, kind, factDefault) {
       memory_id,
       kind,
       supersedes: packet.supersedes || (kind === "memory_supersede" ? memory_id : null),
+      replacement_memory_id: packet.replacement_memory_id || packet.successor_memory_id || null,
+      tombstone_reason: packet.tombstone_reason || packet.reason || null,
       useful: packet.useful,
       relevant: packet.relevant,
     },
@@ -492,7 +510,7 @@ export async function contradict(env, src = {}) {
 
 export async function supersede(env, src = {}) {
   const packet = src && typeof src === "object" ? src : {};
-  const marked = await kindEvent(env, packet, "memory_supersede", "supersede");
+  const marked = await kindEvent(env, packet, "memory_supersede", packet.tombstone_reason || packet.reason || "supersede");
   if (!marked.ok) return marked;
   if (packet.successor_fact || packet.successor_subject) {
     const successor = await observe(env, {
@@ -500,14 +518,52 @@ export async function supersede(env, src = {}) {
       fact: packet.successor_fact || packet.fact,
       use_case: packet.use_case,
       capabilities: packet.capabilities,
+      artifact_refs: packet.artifact_refs,
     });
     return {
       ...marked,
       successor: successor.ok ? successor : null,
       successor_error: successor.ok ? undefined : successor,
+      superseded: true,
+      original_kept: true,
     };
   }
-  return marked;
+  return { ...marked, superseded: true, original_kept: true };
+}
+
+export async function consolidateMemory(env, src = {}) {
+  const packet = src && typeof src === "object" ? src : {};
+  const verified = await chainVerify(env, { c: "learn" });
+  if (!verified.ok) return refuse("CHAIN_VERIFY_FAIL", "ChainLock verify failed. Consolidation is closed.", { verify: verified });
+  await hydrateBeliefList(env);
+  const { currentHashMap, staleWarningFor } = await import("./memory-stale.js");
+  const current = currentHashMap(packet.current_artifact_hashes);
+  const stale = [];
+  const contradicted = [];
+  const superseded = [];
+  for (const node of allNodes()) {
+    const warning = staleWarningFor(node.artifact_refs, current);
+    if (warning) stale.push({ memory_id: node.memory_id, status: node.status, stale_warning: warning });
+    if (node.status === "CONTESTED" || (node.contradicted_by && node.contradicted_by.length)) {
+      contradicted.push({ memory_id: node.memory_id, status: node.status, contradicted_by: node.contradicted_by });
+    }
+    if (node.status === "SUPERSEDED" || node.superseded === true) {
+      superseded.push({ memory_id: node.memory_id, status: node.status, superseded: true, superseded_by: node.superseded_by, tombstone_reason: node.tombstone_reason });
+    }
+  }
+  return {
+    ok: true,
+    spec: "AZRT-MEMORY-STALE-1.0",
+    live: false,
+    mutated: false,
+    deleted: false,
+    stale,
+    contradicted,
+    superseded,
+    review: [...stale, ...contradicted, ...superseded],
+    note: "Read-only consolidation report. History is not mutated or deleted.",
+    ...memoryLedgerHonesty({ rebuilt: true }),
+  };
 }
 
 export async function revoke(env, src = {}) {
@@ -626,6 +682,8 @@ export async function adaptiveRecall(storeOrEnv, input = {}) {
   if (!raw.ok) return prevented ? { ...raw, prevented } : raw;
   const useCase = classifyUseCase(src, src.operation || "recall");
   const history = Boolean(src.history);
+  const { currentHashMap, staleWarningFor } = await import("./memory-stale.js");
+  const currentHashes = currentHashMap(src.current_artifact_hashes);
   const ranked = [];
   for (const card of raw.facts) {
     const node = byChainHash(card.h) || bySubject(card.s);
@@ -656,7 +714,11 @@ export async function adaptiveRecall(storeOrEnv, input = {}) {
       score: scored.score,
       retrieval: scored,
       belief_is_not_truth: true,
+      superseded: Boolean(node && (node.superseded === true || node.status === "SUPERSEDED")),
+      artifact_refs: node && Array.isArray(node.artifact_refs) ? node.artifact_refs : [],
     });
+    const warning = node ? staleWarningFor(node.artifact_refs, currentHashes) : null;
+    if (warning) ranked[ranked.length - 1].stale_warning = warning;
   }
   ranked.sort((a, b) => b.score - a.score);
   const cap = Math.min(MEMORY_CONTEXT_CAP, Number(src.limit) || MEMORY_CONTEXT_CAP);
@@ -700,6 +762,10 @@ export async function explain(memoryId, view = "get", env = null) {
     authorizes_action: false,
     memory_id: node.memory_id,
     status: node.status,
+    superseded: node.superseded === true || node.status === "SUPERSEDED",
+    superseded_by: node.superseded_by || null,
+    tombstone_reason: node.tombstone_reason || null,
+    artifact_refs: Array.isArray(node.artifact_refs) ? node.artifact_refs : [],
   };
   if (view === "history") {
     return { ...base, events: node.events, source_chain_hashes: node.source_chain_hashes, resolutions: node.resolutions };
@@ -789,7 +855,8 @@ export async function runMemoryOp(op, payload, env, request = null) {
   if (action === "recall") return adaptiveRecall(env, src);
   if (action === "support") return support(env, src);
   if (action === "contradict") return contradict(env, src);
-  if (action === "supersede") return supersede(env, src);
+  if (action === "supersede" || action === "supersede-memory") return supersede(env, src);
+  if (action === "consolidate" || action === "consolidate-memory") return consolidateMemory(env, src);
   if (action === "revoke") return revoke(env, src);
   if (action === "feedback") return feedback(env, src);
   if (action === "get") return explain(src.memory_id || src.id, src.view || "get", env);
@@ -800,17 +867,27 @@ export async function runMemoryOp(op, payload, env, request = null) {
 }
 
 export function isMemoryMcpTool(name) {
-  return MEMORY_MCP_TOOLS.includes(String(name || "").trim());
+  const n = String(name || "").trim();
+  return MEMORY_MCP_TOOLS.includes(n) || MEMORY_MCP_ALIASES.includes(n);
 }
 
 export function parseMemoryOp(name, args) {
   const n = String(name || "");
+  if (n === "supersede_memory" || n === "memory_supersede") return "supersede";
+  if (n === "consolidate_memory" || n === "memory_consolidate") return "consolidate";
   if (n.startsWith("memory_")) return n.slice("memory_".length).replace(/_/g, "-");
   return String((args && (args.op || args.verb)) || "health");
 }
 
 export async function runMemoryMcp(name, args, env) {
   const op = parseMemoryOp(name, args);
+  const src = args && typeof args === "object" ? args : {};
+  if (op === "supersede" && !isTruthyFlag(src.dry_run) && src.confirm !== true) {
+    return refuse("MCP-CONFIRM-REQUIRED", "supersede_memory writes an append-only tombstone. Pass confirm=true or dry_run=true.", {
+      executed: false,
+      written: false,
+    });
+  }
   return runMemoryOp(op, args, env, null);
 }
 
@@ -1059,6 +1136,8 @@ export async function dispatchMemoryHttp(method, pathname, payload, env, request
     "/v1/memory/resolve": "resolve",
     "/v1/memory/calibrate": "calibrate",
     "/v1/memory/recall": "recall",
+    "/v1/memory/supersede": "supersede",
+    "/v1/memory/consolidate": "consolidate",
     "/v1/memory/rebuild-index": "rebuild-index",
     "/v1/memory/delete": "delete_history",
     "/v1/memory/update": "rewrite",

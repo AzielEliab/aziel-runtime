@@ -71,10 +71,21 @@ export const PUBLIC_SOFTWARE_TOOL = "Softwares";
  */
 export const SOFTWARE_TOOL_ALIASES = Object.freeze(["runtime_software", "softwares"]);
 
+/** tools/call aliases that stay off tools/list so the 2.0 freeze remains 37. */
+export const MCP_CALL_ALIASES = Object.freeze([
+  "provenance_lookup",
+  "memory_supersede",
+  "supersede_memory",
+  "memory_consolidate",
+  "consolidate_memory",
+]);
+
 export function resolvePublicToolName(name) {
   const raw = String(name || "").trim();
   if (raw === PUBLIC_SOFTWARE_TOOL) return raw;
   if (SOFTWARE_TOOL_ALIASES.includes(raw)) return PUBLIC_SOFTWARE_TOOL;
+  if (raw === "supersede_memory") return "memory_supersede";
+  if (raw === "consolidate_memory") return "memory_consolidate";
   return raw;
 }
 
@@ -85,7 +96,8 @@ export function resolvePublicToolName(name) {
  */
 export function isListedMcpTool(name) {
   if (typeof name !== "string") return false;
-  return PUBLIC_MCP_TOOL_SET.has(resolvePublicToolName(name));
+  const resolved = resolvePublicToolName(name);
+  return PUBLIC_MCP_TOOL_SET.has(resolved) || MCP_CALL_ALIASES.includes(resolved) || MCP_CALL_ALIASES.includes(name);
 }
 
 export const PUBLIC_HELPER_TOOLS = [

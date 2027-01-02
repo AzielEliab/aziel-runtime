@@ -101,6 +101,17 @@ function journalFingerprint(entries) {
   return JSON.stringify((entries || []).map((e) => ({ type: e.type, key: e.key, at: e.at, until: e.until ?? null })));
 }
 
+/** Policy/verdict flags from verifyChainStrict. These are not chain corruption. */
+const POLICY_VERDICT_ERRORS = new Set([
+  "SYNC-ANCHOR-PENDING",
+  "trajectory_fail",
+]);
+
+function isPolicyVerdictError(entry) {
+  const code = entry && (entry.error || entry.code);
+  return POLICY_VERDICT_ERRORS.has(String(code || ""));
+}
+
 /**
  * Rebuild remaining quota from sealed receipts. Does not trust session.exec_count
  * or an in-memory journal.
@@ -118,8 +129,15 @@ export async function rebuildCapsFromLog(session, { now = Date.now() } = {}) {
   } catch {
     return { ok: false, code: CAP_LOG_UNREADABLE, fail_closed: true, executed: false, spec: LOG_CAPS_SPEC };
   }
-  if (!verdict || verdict.ok !== true) {
+  // Structural chain-integrity errors fail closed. Policy/verdict flags such as
+  // SYNC-ANCHOR-PENDING and trajectory_fail do not mean the log is corrupt:
+  // an unwired witness leaves every production sync receipt anchor_pending.
+  if (!verdict || !Array.isArray(verdict.errors)) {
     return { ok: false, code: CAP_LOG_CORRUPT, fail_closed: true, executed: false, spec: LOG_CAPS_SPEC, errors: verdict && verdict.errors };
+  }
+  const structural = verdict.errors.filter((e) => !isPolicyVerdictError(e));
+  if (structural.length > 0) {
+    return { ok: false, code: CAP_LOG_CORRUPT, fail_closed: true, executed: false, spec: LOG_CAPS_SPEC, errors: structural };
   }
   const parsed = journalEntriesFromReceipts(session.receipts);
   if (parsed.malformed) {

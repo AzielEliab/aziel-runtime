@@ -75,6 +75,10 @@ function emptyNode(memoryId, stamp, memory) {
     index_hash: null,
     resolutions: [],
     events: [],
+    artifact_refs: [],
+    superseded: false,
+    superseded_by: null,
+    tombstone_reason: null,
   };
 }
 
@@ -136,6 +140,9 @@ export function applyStampToNode(node, stamp) {
     node.provenance_refs.push(stamp.provenance_hash);
   }
   if (stamp.rose_transition_hash) node.latest_state_rose_hash = stamp.rose_transition_hash;
+  if (Array.isArray(memory.artifact_refs) && memory.artifact_refs.length) {
+    node.artifact_refs = memory.artifact_refs.slice(0, 12);
+  }
   node.events.push({ k: kind, h: stamp.stamp_sha256, t: stamp.t, id: stamp.id });
 
   if (kind === "memory_support") {
@@ -161,6 +168,9 @@ export function applyStampToNode(node, stamp) {
   if (kind === "memory_supersede") {
     node.status = "SUPERSEDED";
     node.supersedes = memory.supersedes || node.memory_id;
+    node.superseded = true;
+    node.superseded_by = memory.replacement_memory_id || memory.superseded_by || null;
+    node.tombstone_reason = memory.tombstone_reason || memory.reason || null;
   }
   if (kind === "memory_revoke") {
     node.status = "REVOKED";
